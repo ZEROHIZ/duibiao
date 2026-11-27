@@ -9,3 +9,17 @@ playwright==1.61.0
 requests>=2.31.0
 pyyaml>=6.0
 
+# DouYin_Spider 协议采集依赖
+curl_cffi
+loguru
+python-dotenv
+cryptography
+ecdsa
+retry
+lxml
+openpyxl
+protobuf>=5.27
+backports.zstd ; python_version<'3.14'
+jsbeautifier==2.0.3
+
+

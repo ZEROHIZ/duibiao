@@ -182,11 +182,21 @@ def trigger_agent_cli(blogger, auto_agent=None):
     google_model = settings.get("google_model", "gemini-2.5-pro")
     openai_model = settings.get("openai_model", "gpt-4o")
 
+    AGY_MODEL_MAP = {
+        "gemini-2.5-pro":           "Gemini 2.5 Pro",
+        "gemini-3.5-flash-medium":  "Gemini 3.5 Flash (Medium)",
+        "gemini-3.5-flash-high":    "Gemini 3.5 Flash (High)",
+        "gemini-3.5-flash-low":     "Gemini 3.5 Flash (Low)",
+        "gemini-3.1-pro-low":       "Gemini 3.1 Pro (Low)",
+        "gemini-3.1-pro-high":      "Gemini 3.1 Pro (High)",
+    }
+    agy_model_name = AGY_MODEL_MAP.get(google_model, google_model)
+
     if agent_cmd == "agy":
         cmd = [
             agent_cmd,
             "--dangerously-skip-permissions",
-            "--model", google_model,
+            "--model", agy_model_name,
             "-p",
             f"请加载项目并执行该蒸馏任务中的全部指令，严格按照里面规定的格式和质量红线生成最终报告与文件夹：{task_file}"
         ]
@@ -255,9 +265,24 @@ def process_single_blogger(blogger, max_videos, whisper_url, url=None, platform=
         print(f" 监控链接: {url}")
     print(f"##################################################")
 
-    # 1. 爬虫抓取原始数据
+    # 1. 爬虫抓取原始数据（抖音支持在系统设置中切换 协议方式 / 旧版浏览器方式）
     raw_data_path = os.path.join(ROOT_DIR, "data", "raw", blogger, f"{platform}_data.json")
-    crawler_script = os.path.join(ROOT_DIR, "scripts", "pachopngjiaoben", f"{platform}_crawler.py")
+    douyin_crawl_mode = "protocol"
+    if platform == "douyin":
+        cfg_path = os.path.join(ROOT_DIR, "data", "config.json")
+        if os.path.exists(cfg_path):
+            try:
+                with open(cfg_path, "r", encoding="utf-8") as cf:
+                    douyin_crawl_mode = json.load(cf).get("douyin_crawl_mode", "protocol")
+            except Exception:
+                douyin_crawl_mode = "protocol"
+
+    if platform == "douyin" and douyin_crawl_mode == "protocol":
+        crawler_script = os.path.join(ROOT_DIR, "scripts", "pachopngjiaoben", "douyin_protocol_crawler.py")
+        mode_desc = "协议方式"
+    else:
+        crawler_script = os.path.join(ROOT_DIR, "scripts", "pachopngjiaoben", f"{platform}_crawler.py")
+        mode_desc = "浏览器方式"
     
     crawler_cmd = [
         PYTHON_EXE,
@@ -270,7 +295,7 @@ def process_single_blogger(blogger, max_videos, whisper_url, url=None, platform=
     if headless:
         crawler_cmd.extend(["--headless", headless])
         
-    if not run_step(crawler_cmd, f"1. {platform} 网页数据爬取 ({blogger})"):
+    if not run_step(crawler_cmd, f"1. {platform} 数据爬取 [{mode_desc}] ({blogger})"):
         return False
 
     # 检查数据库中该博主的名称是否在爬取过程中被自动更新了

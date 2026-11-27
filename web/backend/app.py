@@ -2,7 +2,10 @@
 .venv/Scripts/python.exe web/backend/app.py
 FastAPI 后端应用入口 (app.py)
 核心职责：启动 Web 服务，连接 SQLite，提供各项监控 API 接口，并挂载静态前端网页与物理蒸馏输出目录（/output）。
-更新说明：支持在前端直观展示已绑定的 CLI 账号名而不进行隐藏，且在断开连接时自动清理本地 CLI 证书文件。
+更新说明：
+- 接入全链路任务日志中心 (`task_runs` / `routers/task_runs.py`)，统一记录采集、转录、得到自动化、蒸馏与 AI/CLI 运行记录；
+- 统一 CLI 运行时与默认模型选择 (`services/cli_runtime.py`)，去除重复 `/api/auth/cli/models` 路由与部分保存清空模型字段的覆盖缺陷；
+- Get 笔记默认切换为纯协议引擎 (`scripts/biji_protocol.py`)，支持多账号凭证管理、连通性验证、浏览器沙箱提参与协议/浏览器双模切换。
 """
 
 import os
@@ -30,8 +33,46 @@ if SCRIPTS_DIR not in sys.path:
 from database import get_db_connection, init_db
 from seed import seed_all
 from importer import run_full_import
+from routers.explore import router as explore_router
+from routers.cli_diag import router as cli_diag_router
+from routers.spider_updater import router as spider_updater_router, start_spider_update_monitor
+from routers.trending import router as trending_router, start_trending_sync_monitor
+from routers.my_accounts import router as my_accounts_router, start_my_accounts_monitor
+from routers.task_runs import router as task_runs_router
+from services.cli_runtime import (
+    build_cli_env,
+    build_cli_prompt_cmd,
+    fetch_agy_models,
+    fetch_openai_cli_models,
+    select_cli_agent,
+)
+from services.task_logger import (
+    create_task_run,
+    finish_task_run,
+    recover_stale_runs_and_backfill_logs,
+    register_live_process,
+    unregister_live_process,
+    update_task_run,
+)
+from services.blogger_artifacts import (
+    get_blogger_report_info,
+    get_blogger_skill_md,
+    save_blogger_distill_artifacts,
+    sync_legacy_artifacts_to_db,
+)
 
 app = FastAPI(title="博主蒸馏器 Web 看板", description="信息源监控仪表盘 API")
+
+# 挂载模块化子路由（AI 探索发散 / 抖音协议实搜 / CLI 诊断升级 / 协议库自动更新 / 飞书热点 / 我的账号选题工坊 / 全链路任务日志中心）
+app.include_router(explore_router)
+app.include_router(cli_diag_router)
+app.include_router(spider_updater_router)
+app.include_router(trending_router)
+app.include_router(my_accounts_router)
+app.include_router(task_runs_router)
+start_spider_update_monitor()
+start_my_accounts_monitor()
+start_trending_sync_monitor()
 
 # 支持跨域访问 (CORS)
 app.add_middleware(
@@ -71,7 +112,36 @@ def upgrade_db_schema():
                 cursor.execute("ALTER TABLE bloggers ADD COLUMN name_verified INTEGER DEFAULT 1;")
                 cursor.execute("UPDATE bloggers SET name_verified = 0 WHERE name LIKE '未命名_%' OR name LIKE '待爬取博主_%';")
                 modified = True
-                
+
+            # 升级 trending_topics 表结构以支持飞书近 3 天热点与结构化维度
+            cursor.execute("PRAGMA table_info(trending_topics);")
+            t_cols = [col[1] for col in cursor.fetchall()]
+            if t_cols:
+                t_migrations = [
+                    ("unique_key", "TEXT"),
+                    ("heat_num", "INTEGER DEFAULT 0"),
+                    ("platform_code", "TEXT DEFAULT ''"),
+                    ("platform_tier", "TEXT DEFAULT 'mainstream'"),
+                    ("rank_num", "INTEGER DEFAULT 999"),
+                    ("date_str", "TEXT DEFAULT ''"),
+                    ("domain", "TEXT DEFAULT ''"),
+                    ("keywords", "TEXT DEFAULT ''"),
+                    ("crowd_words", "TEXT DEFAULT ''"),
+                    ("emotion", "TEXT DEFAULT ''"),
+                    ("hot_reason", "TEXT DEFAULT ''"),
+                    ("topic_value", "TEXT DEFAULT ''"),
+                    ("graft_angle", "TEXT DEFAULT ''"),
+                ]
+                for col_name, col_def in t_migrations:
+                    if col_name not in t_cols:
+                        print(f"[Database Upgrade] Adding '{col_name}' to 'trending_topics'...")
+                        cursor.execute(f"ALTER TABLE trending_topics ADD COLUMN {col_name} {col_def};")
+                        modified = True
+                # 清理旧的空日期假占位热搜并建立唯一去重索引
+                cursor.execute("DELETE FROM trending_topics WHERE date_str = '' OR date_str IS NULL;")
+                cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_trending_unique_date ON trending_topics(date_str, unique_key);")
+                modified = True
+
             if modified:
                 conn.commit()
                 print("[Database Upgrade] Success.")
@@ -99,6 +169,22 @@ def ensure_database_initialized():
         upgrade_db_schema()
     except Exception as e:
         print(f"[DB AutoInit] upgrade_db_schema failed: {e}")
+
+    try:
+        conn_sync = get_db_connection()
+        synced_cnt = sync_legacy_artifacts_to_db(conn_sync)
+        conn_sync.close()
+        if synced_cnt:
+            print(f"[ArtifactsSync] 已关联同步 {synced_cnt} 份历史博主 SKILL.md / 报告至 SQLite 与 output/bloggers/")
+    except Exception as e:
+        print(f"[ArtifactsSync] sync skipped: {e}")
+
+    try:
+        backfilled_cnt = recover_stale_runs_and_backfill_logs()
+        if backfilled_cnt:
+            print(f"[TaskRunsSync] 启动自检与历史运行日志回填/恢复: {backfilled_cnt} 条")
+    except Exception as e:
+        print(f"[TaskRunsSync] startup backfill skipped: {e}")
 
 ensure_database_initialized()
 
@@ -281,6 +367,8 @@ def transcription_worker_loop():
                     log_path = os.path.join(log_dir, f"{task_id}.log")
                     
                     # 注册/更新内存任务状态为 running
+                    tx_t0 = time.time()
+                    tx_now_iso = datetime.now().isoformat()
                     with tasks_lock:
                         active_transcribe_tasks[task_id] = {
                             "id": task_id,
@@ -289,11 +377,30 @@ def transcription_worker_loop():
                             "blogger": f"{blogger_name}",
                             "status": "running",
                             "log_path": log_path,
-                            "created_at": datetime.now().isoformat(),
-                            "started_at": datetime.now().isoformat(),
+                            "created_at": tx_now_iso,
+                            "started_at": tx_now_iso,
                             "finished_at": None,
                             "current_step": f"正在转录视频 [{retry_count + 1}/3 次重试]"
                         }
+
+                    create_task_run(
+                        task_id=task_id,
+                        category="crawl",
+                        task_type="transcribe",
+                        task_label="后台语音转录",
+                        target_name=f"{blogger_name} · {(title or note_id)[:28]}",
+                        engine="whisper",
+                        model_name=str(whisper_model or ""),
+                        status="running",
+                        input_data={
+                            "note_id": note_id,
+                            "blogger": blogger_name,
+                            "title": title,
+                            "retry": retry_count + 1,
+                            "whisper_url": whisper_url,
+                        },
+                        log_path=log_path,
+                    )
                     
                     success = False
                     text = ""
@@ -328,6 +435,13 @@ def transcription_worker_loop():
                             active_transcribe_tasks[task_id]["status"] = "success"
                             active_transcribe_tasks[task_id]["finished_at"] = datetime.now().isoformat()
                             active_transcribe_tasks[task_id]["current_step"] = "转录成功，正文回填完成"
+                        finish_task_run(
+                            task_id,
+                            status="success",
+                            summary=f"转录成功，正文 {len(final_text)} 字（第 {retry_count + 1} 次）",
+                            output_data={"nav_tab": "bloggers", "blogger": blogger_name, "note_id": note_id, "text_len": len(final_text)},
+                            started_ts=tx_t0,
+                        )
                     else:
                         if retry_count < 3:
                             # 允许重试，更新状态标记为下一轮重试
@@ -338,6 +452,14 @@ def transcription_worker_loop():
                                 active_transcribe_tasks[task_id]["status"] = "failed"
                                 active_transcribe_tasks[task_id]["finished_at"] = datetime.now().isoformat()
                                 active_transcribe_tasks[task_id]["current_step"] = f"本轮转录失败: {text}"
+                            finish_task_run(
+                                task_id,
+                                status="failed",
+                                summary=f"第 {retry_count + 1} 次转录失败（待重试）",
+                                error_msg=str(text),
+                                output_data={"nav_tab": "bloggers", "blogger": blogger_name, "note_id": note_id},
+                                started_ts=tx_t0,
+                            )
                         else:
                             # 达到上限，放弃重试
                             final_text = f"[转录失败_已达上限]: {video_url}"
@@ -347,6 +469,14 @@ def transcription_worker_loop():
                                 active_transcribe_tasks[task_id]["status"] = "failed"
                                 active_transcribe_tasks[task_id]["finished_at"] = datetime.now().isoformat()
                                 active_transcribe_tasks[task_id]["current_step"] = "转录失败已达上限"
+                            finish_task_run(
+                                task_id,
+                                status="failed",
+                                summary="转录失败已达上限（3 次）",
+                                error_msg=str(text),
+                                output_data={"nav_tab": "bloggers", "blogger": blogger_name, "note_id": note_id},
+                                started_ts=tx_t0,
+                            )
                                 
                     conn.commit()
                     
@@ -448,6 +578,14 @@ class BijiTopicCreate(BaseModel):
     topic_name: str
 
 
+class BijiCredentialsUpdate(BaseModel):
+    refresh_token: Optional[str] = None
+    device_id: Optional[str] = None
+    access_token: Optional[str] = None
+    proxy_url: Optional[str] = None
+    verify: bool = True
+
+
 class BloggerShortcutCreate(BaseModel):
     name: str = ""
     text: str
@@ -474,14 +612,24 @@ def get_dashboard_summary():
         cursor.execute("SELECT COUNT(*) as cnt FROM bloggers;")
         bloggers_count = cursor.fetchone()["cnt"]
 
-        cursor.execute("SELECT COUNT(*) as cnt FROM trending_topics;")
+        cursor.execute("SELECT COUNT(*) as cnt FROM trending_topics WHERE date_str != '' AND platform_tier != 'geek' AND topic_value != '过滤-低价值噪音';")
         trending_count = cursor.fetchone()["cnt"]
+
+        niches_count = 0
+        exploration_path = os.path.join(ROOT_DIR, "data", "niches_exploration.json")
+        if os.path.exists(exploration_path):
+            try:
+                with open(exploration_path, "r", encoding="utf-8") as ef:
+                    niches_count = len((json.load(ef) or {}).get("niches", []))
+            except Exception:
+                niches_count = 0
 
         return {
             "status": "success",
             "data": {
                 "knowledge_count": knowledge_count,
                 "news_count": news_count,
+                "niches_count": niches_count,
                 "bloggers_count": bloggers_count,
                 "trending_count": trending_count
             }
@@ -557,25 +705,7 @@ def get_industry_news():
         conn.close()
 
 
-@app.get("/api/trending")
-def get_trending_topics():
-    """获取全网热度资讯 (自动按标题去重并保留最新热度)"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-
-    try:
-        cursor.execute("""
-            SELECT MIN(id) as id, title, heat, source, url, MAX(synced_at) as synced_at 
-            FROM trending_topics 
-            GROUP BY title 
-            ORDER BY id ASC;
-        """)
-        rows = cursor.fetchall()
-        return [dict(row) for row in rows]
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        conn.close()
+# (全网热点近 3 天飞书同步与分析路由已拆分至 web/backend/routers/trending.py)
 
 
 @app.get("/api/bloggers")
@@ -732,10 +862,16 @@ def update_blogger_platform(blogger_id: int, body: BloggerPlatformUpdate):
 
 @app.get("/api/biji/accounts")
 def get_biji_accounts():
-    """获取所有已配置的得到浏览器账号列表"""
+    """获取所有已配置的得到账号列表（含协议凭证脱敏状态，不返回明文 Token）"""
     conn = get_db_connection()
     cursor = conn.cursor()
-    sql = "SELECT account_id, nickname, alias_name, status, last_login_at FROM biji_browser_accounts ORDER BY account_id ASC;"
+    sql = """
+        SELECT account_id, nickname, alias_name, user_id, status, last_login_at,
+               refresh_token, access_token, device_id, token_expire_at,
+               refresh_token_expire_at, proxy_url, credential_updated_at
+        FROM biji_browser_accounts
+        ORDER BY account_id ASC;
+    """
     try:
         try:
             cursor.execute(sql)
@@ -749,14 +885,32 @@ def get_biji_accounts():
             cursor.execute(sql)
 
         rows = cursor.fetchall()
-        accounts = [dict(r) for r in rows]
-        if not accounts:
+        if not rows:
             cursor.execute("""
                 INSERT INTO biji_browser_accounts (account_id, nickname, alias_name, status)
-                VALUES ('account_01', '默认账号', '得到账号_01', 'LOGGED_IN')
+                VALUES ('account_01', '默认账号', '得到账号_01', 'NEW')
             """)
             conn.commit()
-            accounts = [{"account_id": "account_01", "nickname": "默认账号", "alias_name": "得到账号_01", "status": "LOGGED_IN"}]
+            cursor.execute(sql)
+            rows = cursor.fetchall()
+
+        from biji_protocol import mask_secret
+        accounts = []
+        for r in rows:
+            d = dict(r)
+            rt = (d.pop("refresh_token", None) or "").strip()
+            at = (d.pop("access_token", None) or "").strip()
+            d["has_credentials"] = bool(rt or at)
+            d["has_refresh_token"] = bool(rt)
+            d["refresh_token_preview"] = mask_secret(rt) if rt else (mask_secret(at) if at else "")
+            d["device_id"] = d.get("device_id") or ""
+            d["proxy_url"] = d.get("proxy_url") or ""
+            d["user_id"] = d.get("user_id") or ""
+            d["token_expire_at"] = int(d.get("token_expire_at") or 0)
+            d["refresh_token_expire_at"] = int(d.get("refresh_token_expire_at") or 0)
+            d["credential_updated_at"] = d.get("credential_updated_at") or ""
+            accounts.append(d)
+
         return {"status": "success", "accounts": accounts}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -857,6 +1011,115 @@ def delete_biji_account(account_id: str):
         conn.close()
 
 
+@app.put("/api/biji/accounts/{account_id}/credentials")
+def update_biji_account_credentials(account_id: str, body: BijiCredentialsUpdate):
+    """保存或更新指定得到账号的协议凭证（refresh_token / device_id / 独立代理），并可选立即验证连通性。"""
+    db_path = os.path.join(ROOT_DIR, "data", "distiller.db")
+    try:
+        from biji_protocol import BijiProtocolEngine, load_account_credentials, mask_secret, save_account_credentials
+
+        rt = body.refresh_token.strip() if (body.refresh_token is not None and body.refresh_token.strip()) else None
+        at = body.access_token.strip() if (body.access_token is not None and body.access_token.strip()) else None
+        dev = body.device_id.strip() if body.device_id is not None else None
+        proxy = body.proxy_url.strip() if body.proxy_url is not None else None
+
+        existing = load_account_credentials(account_id, db_path)
+        if not rt and not at and not existing.get("refresh_token") and not existing.get("access_token") and dev is None and proxy is None:
+            raise HTTPException(status_code=400, detail="请至少填写 refresh_token 或其他有效配置项")
+
+        save_account_credentials(
+            account_id,
+            refresh_token=rt,
+            access_token=at,
+            device_id=dev,
+            proxy_url=proxy,
+            db_path=db_path,
+        )
+
+        verify_res = None
+        verified = False
+        verify_error = ""
+        if body.verify:
+            try:
+                verify_res = BijiProtocolEngine(account_id=account_id, db_path=db_path).verify_account()
+                verified = True
+            except Exception as vex:
+                verify_error = str(vex)
+
+        creds_after = load_account_credentials(account_id, db_path)
+        rt_now = creds_after.get("refresh_token") or ""
+        at_now = creds_after.get("access_token") or ""
+
+        return {
+            "status": "success" if (verified or not body.verify) else "warning",
+            "verified": verified,
+            "verify": verify_res,
+            "verify_error": verify_error,
+            "account_id": account_id,
+            "has_credentials": bool(rt_now or at_now),
+            "refresh_token_preview": mask_secret(rt_now) if rt_now else mask_secret(at_now),
+            "device_id": creds_after.get("device_id") or "",
+            "proxy_url": creds_after.get("proxy_url") or "",
+            "message": (
+                f"凭证已保存并验证通过（知识库 {verify_res.get('topics_count', 0)} 个）"
+                if verified
+                else (f"配置已保存，但连通性验证未通过: {verify_error}" if verify_error else "账号配置已保存")
+            ),
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"保存账号凭证失败: {str(e)}")
+
+
+@app.post("/api/biji/accounts/{account_id}/verify")
+def verify_biji_account_api(account_id: str):
+    """验证指定得到账号的协议凭证有效性并刷新账号元数据。"""
+    db_path = os.path.join(ROOT_DIR, "data", "distiller.db")
+    try:
+        from biji_protocol import BijiProtocolEngine
+        res = BijiProtocolEngine(account_id=account_id, db_path=db_path).verify_account()
+        return {
+            "status": "success",
+            **res,
+            "message": f"账号 [{account_id}] 协议验证通过！昵称: {res.get('nickname') or '-'}，知识库: {res.get('topics_count', 0)} 个",
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"账号 [{account_id}] 协议验证失败: {str(e)}")
+
+
+@app.post("/api/biji/accounts/{account_id}/extract-credentials")
+def extract_biji_credentials_api(account_id: str):
+    """从指定账号已登录的 Playwright 浏览器沙箱无头提取 localStorage 凭证并验证连通性。"""
+    db_path = os.path.join(ROOT_DIR, "data", "distiller.db")
+    try:
+        from biji_protocol import BijiProtocolEngine, extract_credentials_from_browser_session
+
+        ext_res = extract_credentials_from_browser_session(account_id=account_id, headless=True)
+        if not ext_res.get("ok"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"未在账号 [{account_id}] 的浏览器沙箱中检测到有效登录凭证，请先在远程桌面打开浏览器扫码登录得到账号",
+            )
+
+        verify_res = BijiProtocolEngine(account_id=account_id, db_path=db_path).verify_account()
+        return {
+            "status": "success",
+            "extracted": {
+                "has_refresh_token": bool(ext_res.get("has_refresh_token")),
+                "has_access_token": bool(ext_res.get("has_access_token")),
+                "device_id": ext_res.get("device_id") or "",
+                "nickname": ext_res.get("nickname") or "",
+            },
+            "verify": verify_res,
+            "message": f"成功从浏览器提取凭证并验证通过！知识库: {verify_res.get('topics_count', 0)} 个",
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"提取或验证凭证失败: {str(e)}")
+
+
 class BrowserLaunchRequest(BaseModel):
     account_id: str = "account_01"
     platform: Optional[str] = "biji"
@@ -927,22 +1190,40 @@ def get_active_browser_sessions_api():
 
 @app.get("/api/biji/topics/{account_id}")
 def get_biji_topics(account_id: str):
-    """获取指定得到账号下的知识库列表"""
+    """获取指定得到账号下的知识库列表（协议模式优先实时拉取云端，失败时优雅降级本地缓存）"""
+    warning_msg = ""
+    if get_biji_sync_mode() == "protocol":
+        try:
+            from biji_protocol import BijiProtocolEngine
+            db_path = os.path.join(ROOT_DIR, "data", "distiller.db")
+            topics = BijiProtocolEngine(account_id=account_id, db_path=db_path).list_topics()
+            return {"status": "success", "source": "protocol", "topics": topics}
+        except Exception as e:
+            warning_msg = str(e)
+
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
         cursor.execute("""
-            SELECT DISTINCT biji_topic_alias, biji_topic_name 
+            SELECT DISTINCT biji_topic_id, biji_topic_alias, biji_topic_name 
             FROM bloggers 
             WHERE biji_browser_id = ? AND biji_topic_alias IS NOT NULL AND biji_topic_alias != '';
         """, (account_id,))
         rows = cursor.fetchall()
-        topics = [{"alias": r["biji_topic_alias"], "name": r["biji_topic_name"] or r["biji_topic_alias"]} for r in rows]
-        
-        # 默认示例兜底
+        topics = [
+            {
+                "id": r["biji_topic_id"],
+                "alias": r["biji_topic_alias"],
+                "name": r["biji_topic_name"] or r["biji_topic_alias"],
+            }
+            for r in rows
+        ]
         if not topics:
-            topics = [{"alias": "40Dk9QrY", "name": "默认知识库 (40Dk9QrY)"}]
-        return {"status": "success", "topics": topics}
+            topics = [{"id": None, "alias": "40Dk9QrY", "name": "默认知识库 (40Dk9QrY)"}]
+        resp = {"status": "success", "source": "local_cache", "topics": topics}
+        if warning_msg:
+            resp["warning"] = warning_msg
+        return resp
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
@@ -951,28 +1232,45 @@ def get_biji_topics(account_id: str):
 
 @app.post("/api/biji/topics/create")
 def create_biji_topic_api(body: BijiTopicCreate):
-    """触发后端 Playwright 自动在得到创建知识库"""
+    """在得到创建知识库（根据全局设置走协议模式或浏览器兜底模式）"""
     account_id = body.account_id or "account_01"
     topic_name = body.topic_name.strip()
     if not topic_name:
         raise HTTPException(status_code=400, detail="知识库名称不能为空")
-        
+
+    sync_mode = get_biji_sync_mode()
     try:
-        from biji_browser import BijiBrowserEngine
-        engine = BijiBrowserEngine(account_id=account_id, headless=True)
-        res = engine.create_biji_topic(topic_name)
+        if sync_mode == "protocol":
+            from biji_protocol import BijiProtocolEngine
+            db_path = os.path.join(ROOT_DIR, "data", "distiller.db")
+            res = BijiProtocolEngine(account_id=account_id, db_path=db_path).create_biji_topic(topic_name)
+        else:
+            from biji_browser import BijiBrowserEngine
+            engine = BijiBrowserEngine(account_id=account_id, headless=True)
+            res = engine.create_biji_topic(topic_name)
+
         if res and res.get("alias"):
             return {
                 "status": "success",
+                "source": sync_mode,
                 "topic": {
+                    "id": res.get("id"),
                     "alias": res["alias"],
-                    "name": res.get("name") or topic_name
+                    "name": res.get("name") or topic_name,
                 }
             }
-        else:
-            raise HTTPException(status_code=500, detail="得到建库失败，未能从页面获取新知识库的 topic_alias")
+        raise HTTPException(status_code=500, detail="得到建库失败，未能获取新知识库的 topic_alias")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"自动建库异常: {str(e)}")
+
+
+def get_biji_sync_mode() -> str:
+    """读取得到知识库同步模式：protocol（默认纯协议）或 browser（旧版浏览器兜底）"""
+    settings = load_settings()
+    mode = str(settings.get("biji_sync_mode") or "protocol").strip().lower()
+    return mode if mode in ("protocol", "browser") else "protocol"
 
 
 def get_headless_setting() -> bool:
@@ -1219,6 +1517,11 @@ def create_blogger(body: BloggerCreate):
             log_path = os.path.join(log_dir, f"{task_id}.log")
             now_iso = datetime.now().isoformat()
 
+            biji_add_t0 = time.time()
+            sync_mode = get_biji_sync_mode()
+            task_engine_name = "biji_protocol" if sync_mode == "protocol" else "playwright"
+            task_model_name = "http_api" if sync_mode == "protocol" else "chromium"
+
             with tasks_lock:
                 active_crawl_tasks[task_id] = {
                     "id": task_id,
@@ -1232,6 +1535,26 @@ def create_blogger(body: BloggerCreate):
                     "task_type": "biji_add"
                 }
 
+            create_task_run(
+                task_id=task_id,
+                category="crawl",
+                task_type="biji_add",
+                task_label="得到建库与关注",
+                target_name=f"{blogger_name} ({b_account})",
+                engine=task_engine_name,
+                model_name=task_model_name,
+                status="running",
+                input_data={
+                    "mode": sync_mode,
+                    "account_id": b_account,
+                    "blogger": blogger_name,
+                    "home_url": clean_home_url,
+                    "topic_name": b_topic_name,
+                    "topic_alias": b_topic_alias,
+                },
+                log_path=log_path,
+            )
+
             def log_msg(msg: str):
                 ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 formatted = f"[{ts}] {msg}\n"
@@ -1244,45 +1567,96 @@ def create_blogger(body: BloggerCreate):
 
             def async_biji_pipeline():
                 try:
-                    from biji_browser import BijiBrowserEngine
-                    headless_mode = get_headless_setting()
-                    log_msg(f"🚀 [得到自动化任务启动] TaskID: {task_id} | 账号: {b_account} | 无头模式: {headless_mode}")
-                    log_msg(f"📌 博主名称: {blogger_name} | 主页链接: {clean_home_url}")
-                    
-                    engine = BijiBrowserEngine(account_id=b_account, headless=headless_mode, log_func=log_msg)
-                    target_alias = b_topic_alias
-                    
-                    # 1. 若为新建知识库模式
-                    if target_alias == "new" or (not target_alias and b_topic_name):
-                        log_msg(f"📁 [步骤 1/2] 正在为博主『{blogger_name}』在得到自动创建知识库: 『{b_topic_name}』...")
-                        create_res = engine.create_biji_topic(b_topic_name or "默认知识库")
-                        if create_res and create_res.get("alias"):
-                            target_alias = create_res["alias"]
-                            log_msg(f"✅ [得到建库成功] 知识库: 『{b_topic_name}』 | Alias: {target_alias}")
-                            if new_id:
-                                db_conn = get_db_connection()
-                                db_conn.cursor().execute("UPDATE bloggers SET biji_topic_alias = ?, biji_topic_name = ? WHERE id = ?;", (target_alias, b_topic_name, new_id))
-                                db_conn.commit()
-                                db_conn.close()
-                        else:
-                            log_msg(f"⚠️ [建库提示] 抓取完成，尝试继续关联页面...")
+                    log_msg(f"🚀 [得到自动化任务启动] TaskID: {task_id} | 模式: {sync_mode} | 账号: {b_account}")
+                    log_msg(f"📌 博主名称: {blogger_name} | 平台: {platform_val} | 主页链接: {clean_home_url}")
 
-                    # 2. 若存在知识库 Alias 且有主页 URL，进行得到关注
-                    if target_alias and target_alias != "new" and clean_home_url:
-                        log_msg(f"👤 [步骤 2/2] 正在打开得到知识库 (Alias: {target_alias}) 关注博主...")
-                        engine.add_blogger_to_biji(target_alias, clean_home_url, blogger_name=blogger_name)
-                        log_msg(f"🎉 [完成] 博主『{blogger_name}』已成功处理完毕！")
+                    target_alias = b_topic_alias
+                    target_topic_id = None
+
+                    if sync_mode == "protocol":
+                        from biji_protocol import BijiProtocolEngine
+                        db_path_local = os.path.join(ROOT_DIR, "data", "distiller.db")
+                        engine = BijiProtocolEngine(account_id=b_account, log_func=log_msg, db_path=db_path_local)
+
+                        if target_alias == "new" or (not target_alias and b_topic_name):
+                            log_msg(f"📁 [步骤 1/2] 正在通过协议为博主『{blogger_name}』创建知识库: 『{b_topic_name}』...")
+                            create_res = engine.create_biji_topic(b_topic_name or "默认知识库")
+                            if create_res and create_res.get("alias"):
+                                target_alias = create_res["alias"]
+                                target_topic_id = create_res.get("id")
+                                log_msg(f"✅ [得到建库成功] 知识库: 『{b_topic_name}』 | ID: {target_topic_id} | Alias: {target_alias}")
+                                if new_id:
+                                    db_conn = get_db_connection()
+                                    db_conn.cursor().execute(
+                                        "UPDATE bloggers SET biji_topic_id = ?, biji_topic_alias = ?, biji_topic_name = ? WHERE id = ?;",
+                                        (target_topic_id, target_alias, b_topic_name, new_id),
+                                    )
+                                    db_conn.commit()
+                                    db_conn.close()
+                            else:
+                                log_msg("⚠️ [建库提示] 未拿到新知识库 Alias，跳过后续订阅。")
+
+                        if target_alias and target_alias != "new" and clean_home_url:
+                            log_msg(f"👤 [步骤 2/2] 正在通过协议向知识库 (Alias: {target_alias}) 订阅博主...")
+                            engine.add_blogger_to_biji(
+                                target_alias,
+                                clean_home_url,
+                                blogger_name=blogger_name,
+                                topic_id=target_topic_id,
+                                platform=platform_val,
+                            )
+                            log_msg(f"🎉 [完成] 博主『{blogger_name}』已通过协议处理完毕！")
+                    else:
+                        from biji_browser import BijiBrowserEngine
+                        headless_mode = get_headless_setting()
+                        log_msg(f"🌐 [浏览器兜底模式] 无头模式: {headless_mode}")
+                        engine = BijiBrowserEngine(account_id=b_account, headless=headless_mode, log_func=log_msg)
+
+                        # 1. 若为新建知识库模式
+                        if target_alias == "new" or (not target_alias and b_topic_name):
+                            log_msg(f"📁 [步骤 1/2] 正在为博主『{blogger_name}』在得到自动创建知识库: 『{b_topic_name}』...")
+                            create_res = engine.create_biji_topic(b_topic_name or "默认知识库")
+                            if create_res and create_res.get("alias"):
+                                target_alias = create_res["alias"]
+                                log_msg(f"✅ [得到建库成功] 知识库: 『{b_topic_name}』 | Alias: {target_alias}")
+                                if new_id:
+                                    db_conn = get_db_connection()
+                                    db_conn.cursor().execute("UPDATE bloggers SET biji_topic_alias = ?, biji_topic_name = ? WHERE id = ?;", (target_alias, b_topic_name, new_id))
+                                    db_conn.commit()
+                                    db_conn.close()
+                            else:
+                                log_msg(f"⚠️ [建库提示] 抓取完成，尝试继续关联页面...")
+
+                        # 2. 若存在知识库 Alias 且有主页 URL，进行得到关注
+                        if target_alias and target_alias != "new" and clean_home_url:
+                            log_msg(f"👤 [步骤 2/2] 正在打开得到知识库 (Alias: {target_alias}) 关注博主...")
+                            engine.add_blogger_to_biji(target_alias, clean_home_url, blogger_name=blogger_name)
+                            log_msg(f"🎉 [完成] 博主『{blogger_name}』已成功处理完毕！")
 
                     with tasks_lock:
                         if task_id in active_crawl_tasks:
                             active_crawl_tasks[task_id]["status"] = "success"
                             active_crawl_tasks[task_id]["finished_at"] = datetime.now().isoformat()
+                    finish_task_run(
+                        task_id,
+                        status="success",
+                        summary=f"已关联得到知识库 {target_alias or b_topic_name or ''} 并关注『{blogger_name}』",
+                        output_data={"nav_tab": "bloggers", "blogger": blogger_name, "alias": target_alias or ""},
+                        started_ts=biji_add_t0,
+                    )
                 except Exception as err:
                     log_msg(f"❌ [得到自动化流程异常]: {err}")
                     with tasks_lock:
                         if task_id in active_crawl_tasks:
                             active_crawl_tasks[task_id]["status"] = "failed"
                             active_crawl_tasks[task_id]["finished_at"] = datetime.now().isoformat()
+                    finish_task_run(
+                        task_id,
+                        status="failed",
+                        summary=f"得到自动化流程异常: {str(err)[:140]}",
+                        error_msg=str(err),
+                        started_ts=biji_add_t0,
+                    )
             
             threading.Thread(target=async_biji_pipeline, daemon=True).start()
 
@@ -1559,12 +1933,20 @@ def delete_blogger(blogger_id: int):
 
 @app.get("/api/notes/all")
 def get_all_notes_timeline(limit: int = Query(50)):
-    """获取所有博主的作品总览时间轴，按发布时间倒序排列"""
+    """获取所有博主的作品总览时间轴，按发布时间倒序排列（含 AI 摘要与得到原文链接）"""
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
         cursor.execute("""
-        SELECT n.id, n.title, n.desc, n.type, n.likes, n.collects, n.comments, n.shares, n.category, n.comments_json, n.published_at, b.name as blogger_name, b.is_transcribe
+        SELECT n.id, n.title, n.desc, n.type, n.likes, n.collects, n.comments, n.shares, n.category,
+               n.comments_json, n.published_at,
+               COALESCE(n.summary, '') as summary,
+               COALESCE(n.cleaned_summary, '') as cleaned_summary,
+               COALESCE(n.cover_url, '') as cover_url,
+               COALESCE(n.original_video_url, '') as original_video_url,
+               COALESCE(n.biji_post_alias, '') as biji_post_alias,
+               COALESCE(n.biji_post_url, '') as biji_post_url,
+               b.name as blogger_name, b.is_transcribe
         FROM blogger_notes n
         JOIN bloggers b ON n.blogger_id = b.id
         ORDER BY n.published_at DESC, n.likes DESC
@@ -1580,6 +1962,9 @@ def get_all_notes_timeline(limit: int = Query(50)):
             except Exception:
                 r_dict["comments_list"] = []
             r_dict.pop("comments_json", None)
+            for str_col in ("summary", "cleaned_summary", "cover_url", "original_video_url", "biji_post_alias", "biji_post_url"):
+                if r_dict.get(str_col) is None:
+                    r_dict[str_col] = ""
             notes.append(r_dict)
         return notes
     except Exception as e:
@@ -1639,8 +2024,8 @@ def get_blogger_distillation(name: str):
 
 
 @app.get("/api/bloggers/{name}/notes")
-def get_blogger_notes(name: str, limit: int = Query(50)):
-    """获取单个博主的爆款笔记列表"""
+def get_blogger_notes(name: str, limit: int = Query(50), sort: str = Query("likes")):
+    """获取单个博主的笔记/作品列表（支持 likes / latest / collects / comments 排序，含 AI 摘要字段）"""
     conn = get_db_connection()
     cursor = conn.cursor()
 
@@ -1652,13 +2037,28 @@ def get_blogger_notes(name: str, limit: int = Query(50)):
             raise HTTPException(status_code=404, detail=f"Blogger '{name}' not found.")
         
         blogger_id = blogger_row["id"]
+        sort_map = {
+            "likes": "n.likes DESC, n.published_at DESC",
+            "latest": "n.published_at DESC, n.likes DESC",
+            "collects": "n.collects DESC, n.published_at DESC",
+            "comments": "n.comments DESC, n.published_at DESC",
+        }
+        order_sql = sort_map.get((sort or "likes").strip().lower(), sort_map["likes"])
 
-        cursor.execute("""
-        SELECT n.id, n.title, n.desc, n.type, n.likes, n.collects, n.comments, n.shares, n.category, n.tags_json, n.comments_json, n.published_at, b.is_transcribe
+        cursor.execute(f"""
+        SELECT n.id, n.title, n.desc, n.type, n.likes, n.collects, n.comments, n.shares, n.category,
+               n.tags_json, n.comments_json, n.published_at,
+               COALESCE(n.summary, '') as summary,
+               COALESCE(n.cleaned_summary, '') as cleaned_summary,
+               COALESCE(n.cover_url, '') as cover_url,
+               COALESCE(n.original_video_url, '') as original_video_url,
+               COALESCE(n.biji_post_alias, '') as biji_post_alias,
+               COALESCE(n.biji_post_url, '') as biji_post_url,
+               b.is_transcribe
         FROM blogger_notes n
         JOIN bloggers b ON n.blogger_id = b.id
         WHERE n.blogger_id = ?
-        ORDER BY n.likes DESC
+        ORDER BY {order_sql}
         LIMIT ?;
         """, (blogger_id, limit))
         
@@ -1678,6 +2078,9 @@ def get_blogger_notes(name: str, limit: int = Query(50)):
             # 删除多余的 json 字符串字段减小传输体积
             r_dict.pop("tags_json", None)
             r_dict.pop("comments_json", None)
+            for str_col in ("summary", "cleaned_summary", "cover_url", "original_video_url", "biji_post_alias", "biji_post_url"):
+                if r_dict.get(str_col) is None:
+                    r_dict[str_col] = ""
             notes.append(r_dict)
             
         return notes
@@ -1691,63 +2094,62 @@ def get_blogger_notes(name: str, limit: int = Query(50)):
 
 @app.get("/api/bloggers/{name}/files_status")
 def get_blogger_files_status(name: str, mode: str = "A"):
-    """检测博主的物理蒸馏文件存在性，并根据当前 mode 返回静态访问路径"""
-    import urllib.parse
-    
-    output_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "output")
-    
-    # 模式 A: 对标分析
-    a_report = f"{name}_蒸馏报告.html"
-    a_skill = f"{name}_创作指南.skill/SKILL.md"
-    a_soul = f"{name}_创作指南.skill/SOUL.md"
-    
-    # 模式 B: 自我诊断
-    b_report = f"{name}_诊断报告.html"
-    b_skill = f"{name}_创作基因.skill/SKILL.md"
-    b_soul = f"{name}_创作基因.skill/SOUL.md"
-    
-    a_report_exists = os.path.exists(os.path.join(output_dir, a_report))
-    b_report_exists = os.path.exists(os.path.join(output_dir, b_report))
-    
-    # 按照当前请求的 mode 决定主要返回哪个
-    if mode == "B":
-        report_filename = b_report
-        skill_filename = b_skill
-        soul_filename = b_soul
-    else:
-        report_filename = a_report
-        skill_filename = a_skill
-        soul_filename = a_soul
-        
-    report_exists = os.path.exists(os.path.join(output_dir, report_filename))
-    skill_exists = os.path.exists(os.path.join(output_dir, skill_filename))
-    soul_exists = os.path.exists(os.path.join(output_dir, soul_filename))
-    
-    def get_url(path_str):
-        path_str = path_str.replace("\\", "/")
-        parts = path_str.split("/")
-        encoded_parts = [urllib.parse.quote(part) for part in parts]
-        return "/output/" + "/".join(encoded_parts)
+    """检测博主的蒸馏文件存在性（优先读取 SQLite 主库与规范目录 output/bloggers/，向下兼容历史路径）"""
+    conn = get_db_connection()
+    try:
+        report_a = get_blogger_report_info(conn, None, name, mode="A")
+        report_b = get_blogger_report_info(conn, None, name, mode="B")
+        active_report = report_b if mode.upper() == "B" else report_a
+        active_skill = get_blogger_skill_md(conn, None, name, mode=mode)
 
-    return {
-        "status": "success",
-        "data": {
-            "report": {
-                "exists": report_exists,
-                "url": get_url(report_filename) if report_exists else None
+        skill_url = None
+        if active_skill["has_skill_md"] and active_skill["file_path"]:
+            output_dir = os.path.join(ROOT_DIR, "output")
+            try:
+                rel = os.path.relpath(active_skill["file_path"], output_dir).replace("\\", "/")
+                if not rel.startswith(".."):
+                    import urllib.parse
+                    skill_url = "/output/" + "/".join(urllib.parse.quote(p) for p in rel.split("/") if p)
+            except Exception:
+                skill_url = None
+
+        return {
+            "status": "success",
+            "data": {
+                "report": {
+                    "exists": active_report["exists"],
+                    "url": active_report["url"],
+                },
+                "skill": {
+                    "exists": active_skill["has_skill_md"],
+                    "url": skill_url,
+                },
+                "soul": {
+                    "exists": False,
+                    "url": None,
+                },
+                "has_mode_a": report_a["exists"],
+                "has_mode_b": report_b["exists"],
             },
-            "skill": {
-                "exists": skill_exists,
-                "url": get_url(skill_filename) if skill_exists else None
-            },
-            "soul": {
-                "exists": soul_exists,
-                "url": get_url(soul_filename) if soul_exists else None
-            },
-            "has_mode_a": a_report_exists,
-            "has_mode_b": b_report_exists
         }
-    }
+    finally:
+        conn.close()
+
+
+@app.get("/api/bloggers/{name}/skill_md")
+def get_blogger_skill_content(name: str, mode: str = "A"):
+    """直接从 SQLite / 规范归档目录返回博主的创作指南 SKILL.md（改名永不断联）"""
+    conn = get_db_connection()
+    try:
+        info = get_blogger_skill_md(conn, None, name, mode=mode)
+        return {
+            "status": "success",
+            "exists": info["has_skill_md"],
+            "content": info["content"],
+            "file_path": info["file_path"],
+        }
+    finally:
+        conn.close()
 
 @app.get("/api/distill/pending_tasks/{blogger_name}/content")
 def get_blogger_distill_task_content(blogger_name: str):
@@ -1829,223 +2231,54 @@ class DistillUploadRequest(BaseModel):
     report_html: str
     skill_md: str
     soul_md: Optional[str] = None
+    is_transcribe: Optional[int] = None
+    platform: Optional[str] = None
+
 
 @app.post("/api/distill/upload")
 def upload_distill_result(body: DistillUploadRequest):
-    """保存 Agent 回传的 HTML 报告与 Skill Markdown 文件"""
-    blogger_name = body.blogger
-    mode = body.mode.upper()
-    
-    output_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "output")
-    os.makedirs(output_dir, exist_ok=True)
-    
-    if mode == "B":
-        report_filename = f"{blogger_name}_诊断报告.html"
-        skill_dir = os.path.join(output_dir, f"{blogger_name}_创作基因.skill")
-    else:
-        report_filename = f"{blogger_name}_蒸馏报告.html"
-        skill_dir = os.path.join(output_dir, f"{blogger_name}_创作指南.skill")
-        
-    os.makedirs(skill_dir, exist_ok=True)
-    
-    # 写入 HTML 报告
-    report_path = os.path.join(output_dir, report_filename)
-    with open(report_path, "w", encoding="utf-8") as f:
-        f.write(body.report_html)
-        
-    # 写入 SKILL.md
-    skill_path = os.path.join(skill_dir, "SKILL.md")
-    with open(skill_path, "w", encoding="utf-8") as f:
-        f.write(body.skill_md)
-        
-    # 写入 SOUL.md (如果有)
-    if body.soul_md:
-        soul_path = os.path.join(skill_dir, "SOUL.md")
-        with open(soul_path, "w", encoding="utf-8") as f:
-            f.write(body.soul_md)
-            
-    return {"status": "success", "message": f"成功回写博主『{blogger_name}』(模式 {mode}) 物理报告与 Skill 资源！"}
-
-
-# ----------------------------------------------------------
-# AI 跨界视野扩展与垂直找号探索 API 接口
-# ----------------------------------------------------------
-
-@app.get("/api/niches-exploration")
-def get_niches_exploration():
-    """获取当前已保存的领域探索发散结果"""
-    exploration_path = os.path.join(ROOT_DIR, "data", "niches_exploration.json")
-    
-    # 提取当前已覆盖分类
-    db_path = os.path.join(ROOT_DIR, "data", "distiller.db")
-    covered_categories = []
-    if os.path.exists(db_path):
-        try:
-            conn = sqlite3.connect(db_path, timeout=10.0)
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            rows = cursor.execute("SELECT DISTINCT category FROM bloggers WHERE category != '' AND category IS NOT NULL AND category != '待诊断';").fetchall()
-            covered_categories = [r["category"] for r in rows]
-            conn.close()
-        except Exception as e:
-            print(f"Query covered categories failed: {e}")
-
-    data = {"niches": []}
-    if os.path.exists(exploration_path):
-        try:
-            with open(exploration_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception as e:
-            print(f"Read exploration json failed: {e}")
-            
-    data["covered"] = covered_categories
-    return data
-
-
-@app.post("/api/niches-exploration/refresh")
-def refresh_niches_exploration():
-    """触发 AI 重新对当前已有领域分类进行发散探索，破除信息茧房"""
-    config_path = os.path.join(ROOT_DIR, "data", "config.json")
-    db_path = os.path.join(ROOT_DIR, "data", "distiller.db")
-    
-    # 1. 读取 API 密钥配置
-    api_key = ""
-    base_url = "https://api.openai.com/v1"
-    model_name = "gpt-4"
-    if os.path.exists(config_path):
-        try:
-            with open(config_path, "r", encoding="utf-8") as f:
-                cfg = json.load(f)
-                api_key = cfg.get("openai_api_key", "").strip()
-                base_url = cfg.get("openai_base_url", base_url).strip()
-                model_name = cfg.get("openai_model_name", model_name).strip()
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"加载配置文件失败: {str(e)}")
-            
-    if not api_key:
-        raise HTTPException(status_code=400, detail="未配置 OpenAI API Key，请前往系统设置中进行配置。")
-        
-    # 2. 查询当前已有分类大盘
-    categories_list = []
-    if os.path.exists(db_path):
-        try:
-            conn = sqlite3.connect(db_path, timeout=10.0)
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            rows = cursor.execute("""
-                SELECT category, COUNT(*) as cnt 
-                FROM bloggers 
-                WHERE category != '' AND category IS NOT NULL AND category != '待诊断'
-                GROUP BY category 
-                ORDER BY cnt DESC;
-            """).fetchall()
-            categories_list = [f"{r['category']}" for r in rows]
-            conn.close()
-        except Exception as e:
-            print(f"Query categories failed: {e}")
-            
-    categories_desc = ", ".join(categories_list) if categories_list else "暂无数据"
-    
-    # 3. 构造 LLM 发送的 System 和 User 提示词
-    system_prompt = (
-        "你是一个顶尖的自媒体商业洞察与流量对标专家。你非常擅长通过对比不同垂直领域的流量和变现模式，为创作者提供破茧和发散灵感。"
-        "请以严格的 JSON 格式输出，并且保证返回的 JSON 结构合法，不需要任何 ```json 包裹，直接输出 JSON 纯文本。"
-    )
-    
-    user_prompt = f"""
-用户目前在数据库里已录入的对标账号主要覆盖以下内容领域：
-{categories_desc}
-
-请帮用户分析并“扩展视野”：
-1. 识别出用户目前能力圈已覆盖的方向与特征。
-2. 探索并推荐 4 到 6 个目前数据库中**没有**录入的、具有高商业变现潜力或内容吸粉价值的垂直细分赛道。
-3. 这些推荐赛道必须严格遵循以下【双轨发散机制】进行分配：
-   - 【能力圈延展建议 (Niche Extension，占比约 60%，如 3 个推荐)】：与用户已有的商业、AI、宠物医疗等领域具有一定的技术/商业逻辑联系，采用“已有优势交叉”或“变现模式平移”来探索相关的垂直人群、垂直类目或细分产品。
-   - 【破茧跨界灵感建议 (Niche Breakout，占比约 40%，如 2 个推荐)】：与用户当前已有领域完全不相关。必须是能够提供全新跨界商业灵感的垂直细分赛道，严禁使用“娱乐八卦”、“大众新闻”、“搞笑段子”等缺乏核心商业变现闭环的泛大类。必须是有独特变现模式、高客单价或巧妙内容套路的小众细分领域（例如“中古奢侈品鉴宝”、“客制化机械键盘”等）。
-4. 对于每个推荐的细分赛道，必须提供：
-   - 领域名字 (大白话，简单易懂，杜绝空洞的形容词和形式主义大词)。
-   - 赛道属性 (如：“垂直人群”、“垂直类目” 或 “垂直产品”)。
-   - 策略类型 (必须是 “能力圈延展” 或 “破茧跨界灵感”)。
-   - 商业描述 (大白话一句话说明这个方向在做什么生意，如何变现，不搞官腔)。
-   - 5 到 8 个【专业硬核搜索词】。这些词不能是“文玩”、“医美”等宏观的类目词。必须是该赛道精准的用户、博主在交流和做内容时使用的【专业技术词、产品精细规格、具体项目名称或垂类名词】。用户在抖音/小红书搜索这些词时能极度精准地搜到这一垂直赛道的主体内容，进而顺藤摸瓜找到新对标账号。
-
-请返回如下 JSON 格式：
-{{
-  "niches": [
-    {{
-      "name": "领域名字",
-      "type": "垂直人群 / 垂直类目 / 垂直产品",
-      "strategy_type": "能力圈延展 / 破茧跨界灵感",
-      "business": "变现模式的大白话阐述",
-      "keywords": ["精准项目或产品词1", "精准项目或产品词2", "精准项目或产品词3", "精准项目或产品词4", "精准项目或产品词5"]
-    }}
-  ]
-}}
-"""
-
-    # 4. 调用配置的 OpenAI API
-    # 格式化 base_url
-    url = base_url.strip()
-    if not url.endswith("/chat/completions"):
-        if url.endswith("/"):
-            url = url + "chat/completions"
-        else:
-            url = url + "/chat/completions"
-            
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json"
-    }
-    payload = {
-        "model": model_name,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt}
-        ],
-        "temperature": 0.75,
-        "response_format": {"type": "json_object"}
-    }
-    
+    """统一接收 Agent 回传的 HTML 报告与 SKILL.md（全面停用 SOUL.md），存入 SQLite 主表与 output/bloggers/{id}_{safe_name}/"""
+    blogger_name = body.blogger.strip()
+    mode = (body.mode or "A").strip().upper()
+    conn = get_db_connection()
     try:
-        import requests
-        response = requests.post(url, headers=headers, json=payload, timeout=90.0)
-        if response.status_code != 200:
-            raise HTTPException(status_code=502, detail=f"LLM 接口返回失败 ({response.status_code}): {response.text}")
-        
-        result_json = response.json()
-        choice_content = result_json["choices"][0]["message"]["content"]
-        
-        # 5. 解析并落地保存
-        parsed_data = json.loads(choice_content)
-        
-        # 保存到 data/niches_exploration.json
-        exploration_path = os.path.join(ROOT_DIR, "data", "niches_exploration.json")
-        os.makedirs(os.path.dirname(exploration_path), exist_ok=True)
-        with open(exploration_path, "w", encoding="utf-8") as f:
-            json.dump(parsed_data, f, ensure_ascii=False, indent=4)
-            
-        return parsed_data
-        
-    except requests.exceptions.Timeout:
-        raise HTTPException(status_code=504, detail="请求大模型 API 超时，请检查 base_url 或代理网络。")
-    except json.JSONDecodeError as je:
-        raise HTTPException(status_code=502, detail=f"解析 LLM 返回的 JSON 失败: {str(je)}")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"执行探索异常: {str(e)}")
+        saved = save_blogger_distill_artifacts(
+            conn,
+            blogger_name=blogger_name,
+            mode=mode,
+            report_html=body.report_html,
+            skill_md=body.skill_md,
+        )
+        canonical_name = saved["blogger_name"]
+        try:
+            cursor = conn.cursor()
+            modified = False
+            if body.is_transcribe is not None:
+                cursor.execute("UPDATE bloggers SET is_transcribe = ? WHERE name = ?;", (body.is_transcribe, canonical_name))
+                modified = True
+            if body.platform is not None:
+                cursor.execute("UPDATE bloggers SET platform = ? WHERE name = ?;", (body.platform.strip().lower(), canonical_name))
+                modified = True
+            if modified:
+                conn.commit()
+            if saved.get("report_path"):
+                cat = extract_category_from_html(saved["report_path"])
+                if cat:
+                    cursor.execute("UPDATE bloggers SET category = ? WHERE name = ?;", (cat, canonical_name))
+                    conn.commit()
+        except Exception as se:
+            print(f"[Upload Callback] Sync metadata failed: {se}")
+
+        return {
+            "status": "success",
+            "message": f"成功保存博主『{canonical_name}』(模式 {mode}) 至数据库与规范归档目录！",
+            "canonical_dir": saved["canonical_dir"],
+        }
+    finally:
+        conn.close()
 
 
-# ----------------------------------------------------------
-# Codex AI 蒸馏集成 API 接口
-# ----------------------------------------------------------
-
-class DistillUpload(BaseModel):
-    blogger: str
-    mode: str = "A"  # "A" 或 "B"
-    report_html: str
-    skill_md: str
-    soul_md: Optional[str] = None
-    is_transcribe: Optional[int] = None
-    platform: Optional[str] = None
+# (AI 跨界视野扩展与抖音协议实搜路由已拆分至 web/backend/routers/explore.py)
 
 
 @app.get("/api/distill/pending_tasks")
@@ -2063,68 +2296,6 @@ def list_pending_distill_tasks():
                     "filepath": f"output/_过程文件/原始素材/{filename}"
                 })
     return tasks
-
-
-@app.get("/api/distill/pending_tasks/{blogger}/content")
-def get_pending_distill_task_content(blogger: str):
-    """读取指定博主的蒸馏任务底稿原始 Markdown 文本内容"""
-    task_file = os.path.join(ROOT_DIR, "output", "_过程文件", "原始素材", f"{blogger}_AI蒸馏任务.md")
-    if not os.path.exists(task_file):
-        raise HTTPException(status_code=404, detail=f"Blogger '{blogger}' AI distillation task draft file not found.")
-    try:
-        with open(task_file, "r", encoding="utf-8") as f:
-            content = f.read()
-        return {"blogger": blogger, "content": content}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.post("/api/distill/upload")
-def upload_distill_results(data: DistillUpload):
-    """接收 Codex 蒸馏产物文本，保存到 output/ 并自动完成前端渲染准备"""
-    name = data.blogger
-    mode = data.mode
-    output_dir = os.path.join(ROOT_DIR, "output")
-    
-    if mode == "B":
-        report_path = os.path.join(output_dir, f"{name}_诊断报告.html")
-        skill_dir = os.path.join(output_dir, f"{name}_创作基因.skill")
-    else:
-        report_path = os.path.join(output_dir, f"{name}_蒸馏报告.html")
-        skill_dir = os.path.join(output_dir, f"{name}_创作指南.skill")
-        
-    try:
-        # 1. 写入 HTML 报告
-        os.makedirs(os.path.dirname(report_path), exist_ok=True)
-        with open(report_path, "w", encoding="utf-8") as f:
-            f.write(data.report_html)
-            
-        # 2. 写入 SKILL.md
-        os.makedirs(skill_dir, exist_ok=True)
-        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as f:
-            f.write(data.skill_md)
-            
-        # 4. 同步更新/设置 is_transcribe/platform 并抽取写回主表 category
-        try:
-            conn = get_db_connection()
-            cursor = conn.cursor()
-            modified = False
-            if data.is_transcribe is not None:
-                cursor.execute("UPDATE bloggers SET is_transcribe = ? WHERE name = ?;", (data.is_transcribe, name))
-                modified = True
-            if data.platform is not None:
-                cursor.execute("UPDATE bloggers SET platform = ? WHERE name = ?;", (data.platform.strip().lower(), name))
-                modified = True
-            if modified:
-                conn.commit()
-            sync_blogger_category_from_html(name, conn)
-            conn.close()
-        except Exception as se:
-            print(f"[Upload Callback] Sync category, platform or is_transcribe failed: {se}")
-            
-        return {"status": "success", "message": f"Successfully written distillation outputs for blogger '{name}'"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save uploaded files: {str(e)}")
 
 
 # ----------------------------------------------------------
@@ -2166,15 +2337,24 @@ DEFAULT_SETTINGS = {
     "feishu_chat_id": "",
     "feishu_app_id": "",
     "feishu_app_secret": "",
+    "feishu_hotspots_base_token": "",
+    "feishu_hotspots_days": 3,
+    "feishu_hotspots_sync_hours": 2,
     "proxy_url": "",
+    "cli_provider": "auto",
     "google_access_token": "",
     "openai_access_token": "",
     "google_login_cmd": "opencode auth login",
     "openai_login_cmd": "codex login --device-auth",
-    "google_model": "gemini-3.5-flash-medium",
+    "google_model": "",
     "openai_model": "gpt-4o",
     "google_models_list": [],
-    "openai_models_list": []
+    "openai_models_list": [],
+    "douyin_crawl_mode": "protocol",
+    "douyin_cookie": "",
+    "douyin_max_comments": 20,
+    "douyin_skip_existing": True,
+    "biji_sync_mode": "protocol"
 }
 
 
@@ -2466,7 +2646,7 @@ def queue_worker():
                 break
                 
             with tasks_lock:
-                if task_id not in active_crawl_tasks or active_crawl_tasks[task_id].get("status") == "failed":
+                if task_id not in active_crawl_tasks or active_crawl_tasks[task_id].get("status") in ("failed", "cancelled"):
                     task_queue.task_done()
                     continue
                 task_info = active_crawl_tasks[task_id]
@@ -2475,13 +2655,22 @@ def queue_worker():
             
             blogger = task_info["blogger"]
             log_path = task_info["log_path"]
+            crawl_t0 = time.time()
             
             # 读取配置参数并支持任务级别覆盖
             settings = load_settings()
-            max_videos = task_info.get("max_videos") or settings.get("max_videos", 5)
+            max_videos = task_info.get("max_videos") if task_info.get("max_videos") is not None else settings.get("max_videos", 5)
             whisper_url = settings.get("whisper_url", "http://192.168.110.30:7211/transcribe")
             whisper_model = settings.get("whisper_model", "medium")
             headless = "true" if settings.get("headless", True) else "false"
+
+            update_task_run(
+                task_id,
+                status="running",
+                started_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                engine="pipeline",
+                model_name=f"whisper:{whisper_model}",
+            )
             
             python_exe = os.path.join(ROOT_DIR, ".venv", "Scripts", "python.exe")
             if not os.path.exists(python_exe):
@@ -2514,6 +2703,7 @@ def queue_worker():
                     env=env,
                     cwd=ROOT_DIR
                 )
+                register_live_process(task_id, process)
                 
                 with tasks_lock:
                     if task_id in active_crawl_tasks:
@@ -2530,24 +2720,56 @@ def queue_worker():
                         log_file.flush()
                         
                 process.wait()
+                unregister_live_process(task_id)
                     
                 with tasks_lock:
-                    if process.returncode == 0:
+                    was_cancelled = bool(active_crawl_tasks[task_id].get("cancelled_by_user"))
+                    if process.returncode == 0 and not was_cancelled:
                         active_crawl_tasks[task_id]["status"] = "success"
                     else:
                         active_crawl_tasks[task_id]["status"] = "failed"
                     active_crawl_tasks[task_id]["finished_at"] = datetime.now().isoformat()
                     started_at = active_crawl_tasks[task_id]["started_at"]
+
+                target_disp = "全部博主" if blogger == "all" else blogger
+                if not was_cancelled:
+                    if process.returncode == 0:
+                        finish_task_run(
+                            task_id,
+                            status="success",
+                            summary=f"博主「{target_disp}」采集同步完成",
+                            output_data={"nav_tab": "bloggers", "blogger": blogger},
+                            started_ts=crawl_t0,
+                        )
+                    else:
+                        finish_task_run(
+                            task_id,
+                            status="failed",
+                            summary=f"采集流水线退出码 {process.returncode}",
+                            error_msg=f"pipeline.py 返回退出码 {process.returncode}",
+                            output_data={"nav_tab": "bloggers", "blogger": blogger},
+                            started_ts=crawl_t0,
+                        )
                     
                 try:
                     check_and_notify_feishu_failures(task_id, started_at)
                 except Exception as fe_err:
                     print(f"[Queue Worker] 触发飞书通知失败: {fe_err}")
             except Exception as err:
+                unregister_live_process(task_id)
                 with tasks_lock:
+                    was_cancelled = bool(active_crawl_tasks.get(task_id, {}).get("cancelled_by_user"))
                     active_crawl_tasks[task_id]["status"] = "failed"
                     active_crawl_tasks[task_id]["finished_at"] = datetime.now().isoformat()
                     started_at = active_crawl_tasks[task_id].get("started_at") or datetime.now().isoformat()
+                if not was_cancelled:
+                    finish_task_run(
+                        task_id,
+                        status="failed",
+                        summary=f"采集线程异常: {str(err)[:140]}",
+                        error_msg=str(err),
+                        started_ts=crawl_t0,
+                    )
                 try:
                     with open(log_path, "a", encoding="utf-8") as log_file:
                         log_file.write(f"\n[线程错误] 运行 pipeline 异常: {err}\n")
@@ -2588,17 +2810,58 @@ class SettingsUpdate(BaseModel):
     feishu_chat_id: str = ""
     feishu_app_id: str = ""
     feishu_app_secret: str = ""
+    feishu_hotspots_base_token: str = ""
+    feishu_hotspots_days: int = 3
+    feishu_hotspots_sync_hours: int = 2
     proxy_url: str = ""
-    google_login_cmd: str = "opencode auth login"
-    openai_login_cmd: str = "codex login --device-auth"
-    google_model: str = "gemini-3.5-flash-medium"
-    openai_model: str = "gpt-4o"
-    google_models_list: Optional[List[str]] = []
-    openai_models_list: Optional[List[str]] = []
+    cli_provider: Optional[str] = None
+    google_login_cmd: Optional[str] = None
+    openai_login_cmd: Optional[str] = None
+    google_model: Optional[str] = None
+    openai_model: Optional[str] = None
+    google_models_list: Optional[List[str]] = None
+    openai_models_list: Optional[List[str]] = None
+    douyin_crawl_mode: str = "protocol"
+    douyin_cookie: str = ""
+    douyin_max_comments: int = 20
+    douyin_skip_existing: bool = True
+    biji_sync_mode: Optional[str] = None
+
+def _normalize_cookie_input(raw_cookie: str) -> str:
+    """兼容标准 Cookie 字符串及浏览器导出的 Cookie JSON 数组"""
+    text = (raw_cookie or "").strip()
+    if text.startswith("["):
+        try:
+            items = json.loads(text)
+            if isinstance(items, list):
+                seen = {}
+                for c in items:
+                    if isinstance(c, dict):
+                        name = str(c.get("name", "")).strip()
+                        if name:
+                            seen[name] = str(c.get("value", ""))
+                return "; ".join(f"{k}={v}" for k, v in seen.items())
+        except Exception:
+            pass
+    return text
+
+
+def _extract_feishu_base_token(raw_val: str) -> str:
+    """支持直接粘贴完整飞书多维表格 URL，自动正则提取 base_token"""
+    import re
+    text = (raw_val or "").strip()
+    if not text:
+        return ""
+    m = re.search(r"/base/([A-Za-z0-9]+)", text)
+    if m:
+        return m.group(1).strip()
+    return text.split("?")[0].strip()
+
 
 @app.post("/api/settings")
 def update_settings_endpoint(settings: SettingsUpdate):
     existing = load_settings()
+    normalized_dy_cookie = _normalize_cookie_input(settings.douyin_cookie) if settings.douyin_cookie is not None else existing.get("douyin_cookie", "")
     existing.update({
         "whisper_url": settings.whisper_url,
         "whisper_model": settings.whisper_model,
@@ -2616,14 +2879,33 @@ def update_settings_endpoint(settings: SettingsUpdate):
         "feishu_chat_id": settings.feishu_chat_id,
         "feishu_app_id": settings.feishu_app_id,
         "feishu_app_secret": settings.feishu_app_secret,
+        "feishu_hotspots_base_token": _extract_feishu_base_token(settings.feishu_hotspots_base_token),
+        "feishu_hotspots_days": max(1, min(7, int(settings.feishu_hotspots_days or 3))),
+        "feishu_hotspots_sync_hours": max(0, min(72, int(settings.feishu_hotspots_sync_hours if settings.feishu_hotspots_sync_hours is not None else 2))),
         "proxy_url": settings.proxy_url,
-        "google_login_cmd": settings.google_login_cmd,
-        "openai_login_cmd": settings.openai_login_cmd,
-        "google_model": settings.google_model,
-        "openai_model": settings.openai_model,
-        "google_models_list": settings.google_models_list or [],
-        "openai_models_list": settings.openai_models_list or []
+        "douyin_crawl_mode": settings.douyin_crawl_mode if settings.douyin_crawl_mode in ("protocol", "browser") else "protocol",
+        "douyin_cookie": normalized_dy_cookie,
+        "douyin_max_comments": max(0, min(200, int(settings.douyin_max_comments))),
+        "douyin_skip_existing": bool(settings.douyin_skip_existing)
     })
+    if settings.cli_provider is not None:
+        p_clean = (settings.cli_provider or "auto").strip().lower()
+        existing["cli_provider"] = p_clean if p_clean in ("auto", "agy", "codex") else "auto"
+    if settings.google_login_cmd is not None:
+        existing["google_login_cmd"] = settings.google_login_cmd
+    if settings.openai_login_cmd is not None:
+        existing["openai_login_cmd"] = settings.openai_login_cmd
+    if settings.google_model is not None:
+        existing["google_model"] = settings.google_model.strip()
+    if settings.openai_model is not None:
+        existing["openai_model"] = settings.openai_model.strip()
+    if settings.google_models_list is not None:
+        existing["google_models_list"] = settings.google_models_list
+    if settings.openai_models_list is not None:
+        existing["openai_models_list"] = settings.openai_models_list
+    if settings.biji_sync_mode is not None:
+        biji_mode = settings.biji_sync_mode.strip().lower()
+        existing["biji_sync_mode"] = biji_mode if biji_mode in ("protocol", "browser") else "protocol"
     if save_settings(existing):
         return {"status": "success"}
     else:
@@ -2633,12 +2915,13 @@ def update_settings_endpoint(settings: SettingsUpdate):
 # === Get 笔记 (biji.com) 自动化同步接口 ===
 
 class BijiSyncRequest(BaseModel):
-    account_id: str = "account_01"
+    account_id: str = "all"
     max_posts: int = 20
+    mode: Optional[str] = None
 
 @app.post("/api/biji/sync")
 def trigger_biji_sync_endpoint(body: BijiSyncRequest):
-    """手动触发 Get 笔记 (biji.com) 自动化同步"""
+    """手动或定时触发 Get 笔记 (biji.com) 自动化同步（默认走纯协议模式，支持双模切换）"""
     import subprocess
     task_id = f"biji_sync_{int(time.time())}"
     log_dir = os.path.join(ROOT_DIR, "data", "logs")
@@ -2646,34 +2929,59 @@ def trigger_biji_sync_endpoint(body: BijiSyncRequest):
     log_path = os.path.join(log_dir, f"{task_id}.log")
 
     settings = load_settings()
-    is_headless = settings.get("headless", True)
-    if isinstance(is_headless, str):
-        is_headless = (is_headless.lower() == "true")
+    req_mode = (body.mode or "").strip().lower()
+    sync_mode = req_mode if req_mode in ("protocol", "browser") else get_biji_sync_mode()
+    account_arg = (body.account_id or "all").strip()
 
-    # 优先请求该账号下运行中的手动浏览器窗口优雅关闭，规避沙箱冲突
-    try:
-        from biji_browser import manual_browser_mgr
-        manual_browser_mgr.close_session(body.account_id)
-        time.sleep(0.3)
-    except Exception:
-        pass
+    python_exe = os.path.join(ROOT_DIR, ".venv", "Scripts", "python.exe")
+    if not os.path.exists(python_exe):
+        python_exe = sys.executable
 
-    cmd = [
-        sys.executable,
-        os.path.join(ROOT_DIR, "scripts", "biji_browser.py"),
-        "--account", body.account_id,
-        "--max-posts", str(body.max_posts)
-    ]
-    if not is_headless:
-        cmd.append("--headful")
+    if sync_mode == "protocol":
+        script_name = "biji_protocol.py"
+        cmd = [
+            python_exe,
+            os.path.join(ROOT_DIR, "scripts", script_name),
+            "--account", account_arg,
+            "--max-posts", str(body.max_posts),
+        ]
+        task_engine = "biji_protocol"
+        task_model = "http_api"
+    else:
+        script_name = "biji_browser.py"
+        browser_account = "account_01" if account_arg.lower() == "all" else account_arg
+        is_headless = settings.get("headless", True)
+        if isinstance(is_headless, str):
+            is_headless = (is_headless.lower() == "true")
+
+        # 仅在浏览器模式下，请求该账号下运行中的手动浏览器窗口优雅关闭，规避沙箱冲突
+        try:
+            from biji_browser import manual_browser_mgr
+            manual_browser_mgr.close_session(browser_account)
+            time.sleep(0.3)
+        except Exception:
+            pass
+
+        cmd = [
+            python_exe,
+            os.path.join(ROOT_DIR, "scripts", script_name),
+            "--account", browser_account,
+            "--max-posts", str(body.max_posts),
+        ]
+        if not is_headless:
+            cmd.append("--headful")
+        account_arg = browser_account
+        task_engine = "playwright"
+        task_model = "chromium"
 
     # 注册到全局 active_crawl_tasks 以便前端任务日志实时展示与监控
     now_iso = datetime.now().isoformat()
+    biji_sync_t0 = time.time()
     with tasks_lock:
         active_crawl_tasks[task_id] = {
             "id": task_id,
             "task_id": task_id,
-            "blogger": f"biji_{body.account_id}",
+            "blogger": f"biji_{account_arg}",
             "status": "running",
             "created_at": now_iso,
             "started_at": now_iso,
@@ -2681,6 +2989,19 @@ def trigger_biji_sync_endpoint(body: BijiSyncRequest):
             "log_path": log_path,
             "task_type": "biji_sync"
         }
+
+    create_task_run(
+        task_id=task_id,
+        category="crawl",
+        task_type="biji_sync",
+        task_label="得到知识库同步",
+        target_name=f"账号 {account_arg} ({'协议' if sync_mode == 'protocol' else '浏览器'} · 限 {body.max_posts} 篇)",
+        engine=task_engine,
+        model_name=task_model,
+        status="running",
+        input_data={"mode": sync_mode, "account_id": account_arg, "max_posts": body.max_posts},
+        log_path=log_path,
+    )
 
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
@@ -2699,13 +3020,14 @@ def trigger_biji_sync_endpoint(body: BijiSyncRequest):
                 env=env,
                 cwd=ROOT_DIR
             )
+            register_live_process(task_id, proc)
             
             with tasks_lock:
                 active_crawl_tasks[task_id]["process"] = proc
 
             with open(log_path, "w", encoding="utf-8", buffering=1) as f:
-                f.write(f"=== Get 笔记自动化同步任务 {task_id} 启动 ===\n")
-                f.write(f"账号: {body.account_id}, 单博主配额: {body.max_posts}\n\n")
+                f.write(f"=== Get 笔记自动化同步任务 {task_id} 启动 ({sync_mode}) ===\n")
+                f.write(f"账号: {account_arg}, 单博主配额: {body.max_posts}\n\n")
                 f.flush()
 
                 # 实时按行读取并清刷输出，实现控制台/前端实时日志秒级更新
@@ -2714,27 +3036,57 @@ def trigger_biji_sync_endpoint(body: BijiSyncRequest):
                     f.flush()
 
             proc.wait()
+            unregister_live_process(task_id)
             with tasks_lock:
-                if proc.returncode == 0:
+                was_cancelled = bool(active_crawl_tasks[task_id].get("cancelled_by_user"))
+                if proc.returncode == 0 and not was_cancelled:
                     active_crawl_tasks[task_id]["status"] = "success"
                 else:
                     active_crawl_tasks[task_id]["status"] = "failed"
                 active_crawl_tasks[task_id]["finished_at"] = datetime.now().isoformat()
+            if not was_cancelled:
+                if proc.returncode == 0:
+                    finish_task_run(
+                        task_id,
+                        status="success",
+                        summary=f"得到账号 {account_arg} 同步完成 ({sync_mode})",
+                        output_data={"nav_tab": "bloggers", "account_id": account_arg, "mode": sync_mode},
+                        started_ts=biji_sync_t0,
+                    )
+                else:
+                    finish_task_run(
+                        task_id,
+                        status="failed",
+                        summary=f"得到同步脚本退出码 {proc.returncode}",
+                        error_msg=f"{script_name} 返回退出码 {proc.returncode}",
+                        started_ts=biji_sync_t0,
+                    )
         except Exception as e:
+            unregister_live_process(task_id)
             with open(log_path, "a", encoding="utf-8") as f:
-                f.write(f"\n[Error] 运行 biji_browser.py 失败: {e}\n")
+                f.write(f"\n[Error] 运行 {script_name} 失败: {e}\n")
                 f.flush()
             with tasks_lock:
+                was_cancelled = bool(active_crawl_tasks.get(task_id, {}).get("cancelled_by_user"))
                 active_crawl_tasks[task_id]["status"] = "failed"
                 active_crawl_tasks[task_id]["finished_at"] = datetime.now().isoformat()
+            if not was_cancelled:
+                finish_task_run(
+                    task_id,
+                    status="failed",
+                    summary=f"得到同步异常: {str(e)[:140]}",
+                    error_msg=str(e),
+                    started_ts=biji_sync_t0,
+                )
 
     threading.Thread(target=run_biji_thread, daemon=True).start()
     return {
         "status": "success",
+        "mode": sync_mode,
         "task_id": task_id,
         "log_path": log_path,
-        "qr_code_url": f"/screenshots/biji_qr_{body.account_id}.png",
-        "message": f"Get 笔记同步任务 [{task_id}] 已在后台启动"
+        "qr_code_url": f"/screenshots/biji_qr_{account_arg}.png",
+        "message": f"Get 笔记同步任务 [{task_id}] ({'协议模式' if sync_mode == 'protocol' else '浏览器模式'}) 已在后台启动"
     }
 
 
@@ -2872,7 +3224,7 @@ def biji_auto_sync_scheduler_loop():
                     save_settings(settings)
 
                     try:
-                        req = BijiSyncRequest(account_id="account_01", max_posts=999)
+                        req = BijiSyncRequest(account_id="all", max_posts=999)
                         trigger_biji_sync_endpoint(req)
                     except Exception as ex:
                         print(f"[得到定时同步调度器] 触发失败: {ex}")
@@ -2890,24 +3242,6 @@ def start_biji_auto_sync_scheduler():
         return
     _biji_scheduler_started = True
     threading.Thread(target=biji_auto_sync_scheduler_loop, daemon=True).start()
-
-@app.get("/api/biji/accounts")
-def get_biji_accounts_endpoint():
-    """获取已录入的 Get 笔记账号列表与登录状态"""
-    db_path = os.path.join(ROOT_DIR, "data", "distiller.db")
-    if not os.path.exists(db_path):
-        return []
-    try:
-        conn = sqlite3.connect(db_path, timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM biji_browser_accounts ORDER BY last_login_at DESC;")
-        rows = cursor.fetchall()
-        conn.close()
-        return [dict(row) for row in rows]
-    except Exception as e:
-        print(f"[Biji Accounts API] Error: {e}")
-        return []
 
 
 # === 智能体 OAuth 认证接口 (FastAPI) ===
@@ -3062,84 +3396,50 @@ def auth_disconnect_endpoint(body: DisconnectRequest):
 
 @app.get("/api/auth/cli/models")
 def get_cli_models_endpoint(provider: str = Query("google")):
-    """获取指定 CLI (google 或 openai) 底层返回的真实可用模型列表"""
-    provider = provider.lower()
+    """获取指定 CLI (google 或 openai) 底层返回的真实可用模型列表，并持久化到 config.json"""
+    provider_norm = (provider or "google").strip().lower()
     settings = load_settings()
-    import shutil
-    import subprocess
-    import requests
 
-    if provider == "google":
-        agy_path = shutil.which("agy")
-        if not agy_path and os.name == "nt":
-            default_win = os.path.expandvars(r"%USERPROFILE%\AppData\Local\agy\bin\agy.exe")
-            if os.path.exists(default_win):
-                agy_path = default_win
+    if provider_norm == "google":
+        items, _lookup, err = fetch_agy_models(settings, force_refresh=True)
+        models = [it["id"] for it in items if it.get("id")]
+        if models:
+            settings["google_models_list"] = models
+            save_settings(settings)
+            return {
+                "status": "success",
+                "models": models,
+                "model_items": items,
+                "current_model": (settings.get("google_model") or "").strip(),
+            }
+        return {
+            "status": "failed",
+            "message": err or "未能获取 agy 模型列表",
+            "models": [],
+            "model_items": [],
+        }
 
-        if not agy_path:
-            return {"status": "failed", "message": "未找到 agy CLI 命令，请确认系统已安装", "models": []}
+    if provider_norm == "openai":
+        items, warn = fetch_openai_cli_models(settings)
+        models = [it["id"] for it in items if it.get("id")]
+        if models:
+            settings["openai_models_list"] = models
+            save_settings(settings)
+            return {
+                "status": "success",
+                "models": models,
+                "model_items": items,
+                "warning": warn or "",
+                "current_model": (settings.get("openai_model") or "").strip(),
+            }
+        return {
+            "status": "failed",
+            "message": warn or "获取 OpenAI 模型列表失败",
+            "models": [],
+            "model_items": [],
+        }
 
-        try:
-            proxy_url = settings.get("proxy_url", "")
-            env = os.environ.copy()
-            env["BROWSER"] = "false"
-            env.pop("DISPLAY", None)
-            if proxy_url:
-                env["HTTP_PROXY"] = proxy_url
-                env["HTTPS_PROXY"] = proxy_url
-                env["http_proxy"] = proxy_url
-                env["https_proxy"] = proxy_url
-                env["ALL_PROXY"] = proxy_url
-                env["all_proxy"] = proxy_url
-
-            res = subprocess.run([agy_path, "models"], capture_output=True, text=True, env=env, timeout=15)
-            stdout = (res.stdout or "").strip()
-            stderr = (res.stderr or "").strip()
-            output = stdout + "\n" + stderr
-
-            if res.returncode != 0 or "Please sign in" in output or "Error" in output:
-                errMsg = "尚未完成 Google 账号登录认证，请先点击下方「开启终端登录」进行授权" if "Please sign in" in output else (stderr or stdout or "获取模型失败")
-                return {"status": "failed", "message": errMsg, "models": []}
-
-            lines = [l.strip() for l in stdout.splitlines() if l.strip()]
-            models = []
-            for l in lines:
-                parts = l.split()
-                if parts:
-                    first = parts[0]
-                    if ("gemini" in first.lower() or "claude" in first.lower() or "gpt" in first.lower()) and first not in models:
-                        models.append(first)
-
-            if not models:
-                models = [l.split()[0] for l in lines if l.split() and not l.startswith("Available")]
-
-            if models:
-                return {"status": "success", "models": models}
-            else:
-                return {"status": "failed", "message": f"解析模型列表为空，绝不使用假默认数据。原生日志:\n{stdout}", "models": []}
-        except Exception as e:
-            return {"status": "failed", "message": f"请求模型进程超时或发生异常: {e}", "models": []}
-
-    elif provider == "openai":
-        openai_key = settings.get("openai_api_key", "")
-        base_url = settings.get("openai_base_url", "https://api.openai.com/v1")
-        if not openai_key:
-            return {"status": "failed", "message": "未配置 OpenAI API Key，请先在下方输入栏中配置", "models": []}
-        try:
-            headers = {"Authorization": f"Bearer {openai_key}"}
-            url = f"{base_url.rstrip('/')}/models"
-            resp = requests.get(url, headers=headers, timeout=5)
-            if resp.status_code == 200:
-                data = resp.json()
-                model_objs = data.get("data", [])
-                models = [m.get("id") for m in model_objs if isinstance(m, dict) and m.get("id")]
-                return {"status": "success", "models": models}
-            else:
-                return {"status": "failed", "message": f"OpenAI API 响应异常 (HTTP {resp.status_code})", "models": []}
-        except Exception as e:
-            return {"status": "failed", "message": f"请求 OpenAI 模型失败: {e}", "models": []}
-
-    return {"status": "failed", "message": "未知的服务商", "models": []}
+    return {"status": "failed", "message": "未知的服务商", "models": [], "model_items": []}
 
 
 # === 智能体交互式终端登录接口 ===
@@ -3576,442 +3876,8 @@ def terminal_kill_endpoint(provider: str = "google"):
 
 # === 智能体 CLI 诊断与一键安装接口 ===
 
-class CLIInstallState:
-    def __init__(self):
-        self.logs = []
-        self.is_running = False
-        self.lock = threading.Lock()
-
-global_cli_install = CLIInstallState()
-
-@app.get("/api/auth/cli/status")
-def get_cli_status_endpoint():
-    import shutil
-    import subprocess
-    
-    # 检测 agy (Google Antigravity AI 智能体命令行)
-    agy_path = shutil.which("agy")
-    agy_version = "未知"
-    if agy_path:
-        try:
-            r = subprocess.run([agy_path, "--version"], capture_output=True, text=True, timeout=5)
-            agy_version = (r.stdout.strip() or r.stderr.strip() or "已安装")[:100]
-        except Exception:
-            agy_version = "已安装"
-
-    # 检测 codex (OpenAI Codex CLI)
-    codex_path = shutil.which("codex")
-    codex_version = "未知"
-    if codex_path:
-        try:
-            r = subprocess.run([codex_path, "--version"], capture_output=True, text=True, timeout=5)
-            codex_version = (r.stdout.strip() or r.stderr.strip() or "已安装")[:100]
-        except Exception:
-            codex_version = "已安装"
-            
-    return {
-        "status": "success",
-        "google": {
-            "installed": bool(agy_path),
-            "path": agy_path or "未找到",
-            "version": agy_version
-        },
-        "openai": {
-            "installed": bool(codex_path),
-            "path": codex_path or "未找到",
-            "version": codex_version
-        }
-    }
-
-
-
-
-# === CLI 一键安装接口 ===
-
-class CLIInstallState:
-    def __init__(self):
-        self.process = None
-        self.output_buffer = []
-        self.lock = threading.Lock()
-
-global_cli_install = CLIInstallState()
-
-class CLIInstallRequest(BaseModel):
-    provider: str
-    mode: str = "install"  # "install" 或 "upgrade"
-
-@app.post("/api/auth/cli/install")
-def cli_install_endpoint(body: CLIInstallRequest):
-    import subprocess
-    import re
-    provider = body.provider.lower()
-    mode = (body.mode or "install").lower()
-    is_upgrade = mode == "upgrade"
-    action_label = "更新升级" if is_upgrade else "安装"
-    is_windows = os.name == "nt"
-    
-    # 不同平台的安装/升级命令
-    if provider == "google":
-        if is_windows:
-            if is_upgrade:
-                full_cmd = (
-                    "winget upgrade --id Google.Antigravity --silent --accept-source-agreements --accept-package-agreements"
-                    " & echo [System] 正在更新 opencode-ai..."
-                    " & npm install -g opencode-ai@latest"
-                    " & echo [System] Google Antigravity CLI 更新流程完成"
-                )
-            else:
-                # Windows: 用 npm 安装 opencode（必须），尝试 winget 安装 agy（可选）
-                full_cmd = (
-                    "npm install -g opencode-ai"
-                    " & echo [System] opencode 安装完成，正在尝试通过 winget 安装 agy..."
-                    " & winget install --id Google.Antigravity --silent --accept-source-agreements --accept-package-agreements"
-                    " & echo [System] 全部安装流程完成（agy 若 winget 不可用可忽略）"
-                )
-        else:
-            if is_upgrade:
-                full_cmd = (
-                    "curl -fsSL https://antigravity.google/cli/install.sh | bash"
-                    " && echo '[System] agy 更新完成，正在更新 opencode-ai...'"
-                    " && npm install -g opencode-ai@latest"
-                )
-            else:
-                # Linux/macOS
-                full_cmd = (
-                    "npm install -g opencode-ai"
-                    " && echo '[System] opencode 安装完成，正在安装 agy...'"
-                    " && curl -fsSL https://antigravity.google/cli/install.sh | bash"
-                )
-
-    elif provider == "openai":
-        full_cmd = "npm install -g @openai/codex@latest" if is_upgrade else "npm install -g @openai/codex"
-    else:
-        raise HTTPException(status_code=400, detail="未知的服务商")
-    
-    with global_cli_install.lock:
-        if global_cli_install.process and global_cli_install.process.poll() is None:
-            return {"status": "success", "message": f"{action_label}任务已在运行中"}
-        
-        global_cli_install.output_buffer = [f"[System] 正在拉起{action_label}: {full_cmd}\n"]
-        
-        ansi_escape = re.compile(r'\x1b(?:\[[0-9;?]*[A-Za-z]|\([A-Z]|[^\[(])')
-
-        try:
-            proc = subprocess.Popen(
-                full_cmd,
-                shell=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1
-            )
-            global_cli_install.process = proc
-
-            def _read(p, state, label):
-                for line in p.stdout:
-                    clean = ansi_escape.sub('', line)
-                    with state.lock:
-                        state.output_buffer.append(clean)
-                        if len(state.output_buffer) > 500:
-                            state.output_buffer.pop(0)
-                try:
-                    p.wait(timeout=2)
-                except:
-                    pass
-                with state.lock:
-                    state.output_buffer.append(f"\n[System] {label}命令已完成，退出码: {p.returncode}\n")
-            
-            threading.Thread(target=_read, args=(proc, global_cli_install, action_label), daemon=True).start()
-            return {"status": "success", "message": f"{action_label}任务已启动"}
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"启动{action_label}失败: {e}")
-
-@app.get("/api/auth/cli/install-logs")
-def cli_install_logs_endpoint():
-    with global_cli_install.lock:
-        is_running = global_cli_install.process is not None and global_cli_install.process.poll() is None
-        logs = "".join(global_cli_install.output_buffer)
-    return {"status": "success", "logs": logs, "is_running": is_running}
-
-@app.get("/api/auth/cli/models")
-def get_cli_models_endpoint(provider: str):
-    import shutil
-    import subprocess
-    import requests
-    provider = provider.lower()
-    settings = load_settings()
-    is_windows = os.name == "nt"
-    
-    # 确保日志文件夹存在
-    log_dir = os.path.join(ROOT_DIR, "data", "logs")
-    os.makedirs(log_dir, exist_ok=True)
-    log_path = os.path.join(log_dir, f"models_fetch_{provider}.log")
-    
-    env = os.environ.copy()
-    proxy_url = settings.get("proxy_url", "")
-    if proxy_url:
-        env["HTTP_PROXY"] = proxy_url
-        env["HTTPS_PROXY"] = proxy_url
-        
-    models = []
-    
-    if provider == "google":
-        agy_path = shutil.which("agy")
-        with open(log_path, "w", encoding="utf-8") as lf:
-            lf.write(f"=== 开始拉取 Google 智能体模型列表 ===\n")
-            if agy_path:
-                lf.write(f"执行命令: {agy_path} models\n")
-                try:
-                    r = subprocess.run(
-                        [agy_path, "models"],
-                        env=env,
-                        shell=is_windows,
-                        capture_output=True,
-                        text=True,
-                        timeout=15
-                    )
-                    lf.write(f"进程退出码: {r.returncode}\n")
-                    lf.write(f"--- STDOUT ---\n{r.stdout}\n")
-                    lf.write(f"--- STDERR ---\n{r.stderr}\n")
-                    if r.returncode == 0 and r.stdout.strip():
-                        parsed_models = []
-                        for line in r.stdout.splitlines():
-                            line = line.strip()
-                            if line and not line.startswith("Available models:") and not line.startswith("==") and not "help" in line:
-                                parsed_models.append(line)
-                        if parsed_models:
-                            models = parsed_models
-                            lf.write(f"解析出模型列表: {models}\n")
-                except subprocess.TimeoutExpired:
-                    lf.write("❌ 运行超时！进程未在 3 秒内响应。\n")
-                    lf.write("提示: 请检查本地是否已经完成终端授权登录，或检测网络代理配置。\n")
-                except Exception as ex:
-                    lf.write(f"❌ 运行异常: {ex}\n")
-            else:
-                lf.write("❌ 未找到 agy 可执行文件！请先在页面下方点击安装诊断与部署。\n")
-                
-        if not models:
-            models = [
-                "gemini-3.5-flash-medium",
-                "gemini-3.5-flash-high",
-                "gemini-3.5-flash-low",
-                "gemini-3.1-pro-low",
-                "gemini-3.1-pro-high",
-                "claude-sonnet-4.6",
-                "claude-opus-4.6",
-                "gpt-oss-120b"
-            ]
-            with open(log_path, "a", encoding="utf-8") as lf:
-                lf.write(f"⚠️ 拉取失败，启用 IDE 本地保底模型列表: {models}\n")
-            
-    elif provider == "openai":
-        openai_key = settings.get("openai_api_key", "")
-        if not openai_key:
-            openai_key = settings.get("openai_access_token", "")
-            if openai_key.startswith("CLI_OAUTH:"):
-                openai_key = openai_key.replace("CLI_OAUTH:", "").strip()
-                
-        base_url = settings.get("openai_base_url", "https://api.openai.com/v1")
-        if not base_url:
-            base_url = "https://api.openai.com/v1"
-            
-        proxies = {}
-        if proxy_url:
-            proxies = {"http": proxy_url, "https": proxy_url}
-            
-        with open(log_path, "w", encoding="utf-8") as lf:
-            lf.write(f"=== 开始拉取 OpenAI 智能体模型列表 ===\n")
-            lf.write(f"请求接口: {base_url.rstrip('/')}/models\n")
-            if openai_key:
-                try:
-                    headers = {"Authorization": f"Bearer {openai_key}"}
-                    url = f"{base_url.rstrip('/')}/models"
-                    res = requests.get(url, headers=headers, proxies=proxies, timeout=15)
-                    lf.write(f"HTTP 状态码: {res.status_code}\n")
-                    lf.write(f"响应内容:\n{res.text}\n")
-                    if res.status_code == 200:
-                        data = res.json()
-                        fetched_models = [m["id"] for m in data.get("data", []) if "gpt" in m["id"] or "o1" in m["id"] or "o3" in m["id"] or "codex" in m["id"]]
-                        fetched_models.sort()
-                        if fetched_models:
-                            models = fetched_models
-                            lf.write(f"解析出模型列表: {models}\n")
-                except Exception as ex:
-                    lf.write(f"❌ 接口请求异常: {ex}\n")
-            else:
-                lf.write("❌ 未配置 OpenAI API 密钥，跳过网络拉取。\n")
-                
-        if not models:
-            models = ["gpt-4o", "gpt-4o-mini", "o1-mini", "o3-mini", "gpt-4-turbo"]
-            with open(log_path, "a", encoding="utf-8") as lf:
-                lf.write(f"⚠️ 拉取失败，启用 OpenAI 保底模型列表: {models}\n")
-            
-    if models:
-        try:
-            settings = load_settings()
-            settings[f"{provider}_models_list"] = models
-            save_settings(settings)
-        except Exception as save_ex:
-            print(f"Failed to persist fetched models: {save_ex}")
-            
-    return {"status": "success", "models": models}
-
-class CLIInstallRequest(BaseModel):
-    provider: str
-
-def run_cli_install_task(provider: str, state_obj: CLIInstallState):
-    import subprocess
-    import shutil
-    
-    with state_obj.lock:
-        state_obj.logs = [f"[Installer] 正在启动 {provider} CLI 安装任务...\n"]
-        
-    is_windows = os.name == "nt"
-    
-    try:
-        if provider == "openai":
-            # 1. 检查并安装 node/npm (仅限 Linux/Docker)
-            if not is_windows:
-                if shutil.which("npm") is None:
-                    with state_obj.lock:
-                        state_obj.logs.append("[Installer] 检测到容器内未安装 NPM。正在运行 apt-get 安装 Node.js 与 NPM，请稍候...\n")
-                    subprocess.run(["apt-get", "update"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    r = subprocess.run(
-                        ["apt-get", "install", "-y", "nodejs", "npm"],
-                        capture_output=True, text=True
-                    )
-                    if r.returncode != 0:
-                        with state_obj.lock:
-                            state_obj.logs.append(f"[Installer Error] 安装 Node.js 与 NPM 失败:\n{r.stderr}\n")
-                        return
-                    with state_obj.lock:
-                        state_obj.logs.append("[Installer] Node.js 与 NPM 安装成功。\n")
-                        
-            # 2. 运行 npm install -g @openai/codex
-            with state_obj.lock:
-                state_obj.logs.append("[Installer] 正在运行 npm install -g @openai/codex...\n")
-            
-            cmd = ["npm", "install", "-g", "@openai/codex"]
-            if is_windows:
-                npm_cmd = shutil.which("npm") or "npm.cmd"
-                cmd = [npm_cmd, "install", "-g", "@openai/codex"]
-                
-            proc = subprocess.Popen(
-                cmd,
-                shell=is_windows,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=0
-            )
-            
-            while True:
-                line = proc.stdout.readline()
-                if not line:
-                    break
-                with state_obj.lock:
-                    state_obj.logs.append(line)
-                    
-            proc.wait()
-            if proc.returncode == 0:
-                with state_obj.lock:
-                    state_obj.logs.append("\n🎉 [Installer] OpenAI Codex CLI 安装完全成功！\n")
-            else:
-                with state_obj.lock:
-                    state_obj.logs.append(f"\n❌ [Installer Error] npm 安装失败，退出码: {proc.returncode}\n")
-                    
-        elif provider == "google":
-            if not is_windows:
-                with state_obj.lock:
-                    state_obj.logs.append("[Installer] 正在容器内运行官方安装脚本 curl -fsSL https://antigravity.google/cli/install.sh | bash ...\n")
-                
-                proc = subprocess.Popen(
-                    "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-                    shell=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    bufsize=0
-                )
-                while True:
-                    line = proc.stdout.readline()
-                    if not line:
-                        break
-                    with state_obj.lock:
-                        state_obj.logs.append(line)
-                proc.wait()
-                if proc.returncode == 0:
-                    with state_obj.lock:
-                        state_obj.logs.append("\n🎉 [Installer] Google Antigravity CLI 安装完全成功！\n")
-                else:
-                    with state_obj.lock:
-                        state_obj.logs.append(f"\n❌ [Installer Error] 脚本安装失败，退出码: {proc.returncode}\n")
-            else:
-                with state_obj.lock:
-                    state_obj.logs.append("[Installer] 正在 Windows 环境下拉起 PowerShell 执行官方安装指令...\n")
-                    state_obj.logs.append("[Installer] 命令: powershell -Command \"irm https://antigravity.google/cli/install.ps1 | iex\"\n")
-                
-                proc = subprocess.Popen(
-                    'powershell -Command "irm https://antigravity.google/cli/install.ps1 | iex"',
-                    shell=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    bufsize=0
-                )
-                while True:
-                    line = proc.stdout.readline()
-                    if not line:
-                        break
-                    with state_obj.lock:
-                        state_obj.logs.append(line)
-                proc.wait()
-                if proc.returncode == 0:
-                    with state_obj.lock:
-                        state_obj.logs.append("\n🎉 [Installer] Google Antigravity CLI Windows 安装成功！\n")
-                else:
-                    with state_obj.lock:
-                        state_obj.logs.append(f"\n❌ [Installer Error] PowerShell 安装脚本执行失败，退出码: {proc.returncode}\n")
-                    
-    except Exception as e:
-        with state_obj.lock:
-            state_obj.logs.append(f"\n❌ [Installer Exception] 安装过程发生异常: {e}\n")
-    finally:
-        with state_obj.lock:
-            state_obj.is_running = False
-
-@app.post("/api/auth/cli/install")
-def trigger_cli_install_endpoint(body: CLIInstallRequest, background_tasks: BackgroundTasks):
-    provider = body.provider.lower()
-    if provider not in ["google", "openai"]:
-        raise HTTPException(status_code=400, detail="未知的服务商")
-        
-    with global_cli_install.lock:
-        if global_cli_install.is_running:
-            raise HTTPException(status_code=400, detail="当前有正在进行的安装任务，请勿重复提交")
-        global_cli_install.is_running = True
-        
-    background_tasks.add_task(run_cli_install_task, provider, global_cli_install)
-    return {"status": "success", "message": f"后台已拉起 {provider} CLI 安装任务，请轮询日志获取进度"}
-
-@app.get("/api/auth/cli/install-logs")
-def get_cli_install_logs_endpoint():
-    with global_cli_install.lock:
-        logs = "".join(global_cli_install.logs)
-        is_running = global_cli_install.is_running
-    return {
-        "status": "success",
-        "logs": logs,
-        "is_running": is_running
-    }
+# (CLI 诊断、安装与更新升级路由已拆分至 web/backend/routers/cli_diag.py)
+# (重复的旧版 /api/auth/cli/models 路由已统一合并至上方 services/cli_runtime.py 调用)
 
 # === 单视频 AI 拆解任务异步执行接口 ===
 
@@ -4024,98 +3890,70 @@ class TeardownRequest(BaseModel):
 def trigger_video_teardown_endpoint(body: TeardownRequest, background_tasks: BackgroundTasks):
     """异步唤醒智能体 CLI 对数据库中的单篇爆款视频运行 hothook 拆解"""
     settings = load_settings()
-    google_token = settings.get("google_access_token", "")
-    openai_token = settings.get("openai_access_token", "")
-    proxy_url = settings.get("proxy_url", "")
-    
-    agent_cmd = None
-    env_vars = {}
-    if google_token:
-        agent_cmd = "agy"
-        env_vars["GOOGLE_OAUTH_ACCESS_TOKEN"] = google_token
-    elif openai_token:
-        agent_cmd = "codex"
-        env_vars["OPENAI_API_KEY"] = openai_token
-    else:
-        raise HTTPException(status_code=400, detail="请先在『智能体授权』页面绑定 Google 或 OpenAI 账号")
-        
-    # 查询视频标题
+    agent_cmd, bin_path, model_arg, extra_env = select_cli_agent(settings)
+
+    # 查询视频标题与所属博主
     db_path = os.path.join(ROOT_DIR, "data", "distiller.db")
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
-    row = cursor.execute("SELECT title FROM blogger_notes WHERE id = ?", (body.note_id,)).fetchone()
+    row = cursor.execute(
+        """
+        SELECT n.title, b.name
+        FROM blogger_notes n
+        LEFT JOIN bloggers b ON b.id = n.blogger_id
+        WHERE n.id = ?
+        """,
+        (body.note_id,),
+    ).fetchone()
     conn.close()
-    
+
     if not row:
         raise HTTPException(status_code=404, detail="数据库中未找到该视频记录")
-    
-    title = row[0]
-    
-    # 异步在后台拉起 CLI 进程并打日志
+
+    title = row[0] or body.note_id
+    blogger_name = row[1] or ""
+
+    task_id = f"hothook_{body.note_id}_{int(time.time())}"
+    log_dir = os.path.join(ROOT_DIR, "data", "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    log_path = os.path.join(log_dir, f"hothook_{body.note_id}.log")
+
+    create_task_run(
+        task_id=task_id,
+        category="distill",
+        task_type="hothook",
+        task_label="爆款单篇拆解",
+        target_name=f"{(blogger_name + ' · ') if blogger_name else ''}{title[:32]}",
+        engine=agent_cmd,
+        model_name=model_arg or "CLI default",
+        status="running",
+        input_data={"note_id": body.note_id, "title": title, "blogger": blogger_name},
+        log_path=log_path,
+    )
+
     def run_hothook_cli_in_background():
-        google_model = settings.get("google_model", "gemini-2.5-pro")
-        openai_model = settings.get("openai_model", "gpt-4o")
-
-        # agy --model 接受其自身的显示名，而 config 中存的是 slug，需要做映射
-        AGY_MODEL_MAP = {
-            "gemini-2.5-pro":           "Gemini 2.5 Pro",
-            "gemini-3.5-flash-medium":  "Gemini 3.5 Flash (Medium)",
-            "gemini-3.5-flash-high":    "Gemini 3.5 Flash (High)",
-            "gemini-3.5-flash-low":     "Gemini 3.5 Flash (Low)",
-            "gemini-3.1-pro-low":       "Gemini 3.1 Pro (Low)",
-            "gemini-3.1-pro-high":      "Gemini 3.1 Pro (High)",
-        }
-        agy_model_name = AGY_MODEL_MAP.get(google_model, google_model)
-
-        # 构建统一的绝对路径以防止 agy 搜寻系统盘/C盘
+        run_t0 = time.time()
         abs_project_dir = ROOT_DIR.replace("\\", "/")
         abs_skill_path = f"{abs_project_dir}/skills/hothook/SKILL.md"
         abs_db_path = f"{abs_project_dir}/data/distiller.db"
         abs_output_dir = f"{abs_project_dir}/output"
 
-        real_cmd_bin = shutil.which(agent_cmd) or agent_cmd
+        prompt_text = (
+            f"您的项目工作区根目录位于 {abs_project_dir}。请加载该工作区并认真阅读位于 {abs_skill_path} 的技能定义与分析流程。"
+            f"请查询位于 {abs_db_path} 的 SQLite 本地数据库中 ID 为 {body.note_id} (标题为『{title}』) 的视频记录，"
+            f"完成深度分析后，将生成的最终单文件 HTML 报告与改写脚本保存到 {abs_output_dir} 目录下。"
+        )
+        cmd = build_cli_prompt_cmd(agent_cmd, bin_path, model_arg, prompt_text, ROOT_DIR)
+        env = build_cli_env(settings, extra_env)
 
-        if agent_cmd == "agy":
-            cmd = [
-                real_cmd_bin,
-                "--verbose",
-                "--dangerously-skip-permissions",
-                "--add-dir", ROOT_DIR,
-                "--model", agy_model_name,
-                "-p",
-                f"您的项目工作区根目录位于 {abs_project_dir}。请加载该工作区并认真阅读位于 {abs_skill_path} 的技能定义与分析流程。请查询位于 {abs_db_path} 的 SQLite 本地数据库中 ID 为 {body.note_id} (标题为『{title}』) 的视频记录，完成深度分析后，将生成的最终单文件 HTML 报告与改写脚本保存到 {abs_output_dir} 目录下。"
-            ]
-        else:
-            cmd = [
-                real_cmd_bin,
-                "--dangerously-bypass-approvals-and-sandbox",
-                "--model", openai_model,
-                "-p",
-                f"您的项目工作区根目录位于 {abs_project_dir}。请加载该工作区并认真阅读位于 {abs_skill_path} 的技能定义与分析流程。请查询位于 {abs_db_path} 的 SQLite 本地数据库中 ID 为 {body.note_id} (标题为『{title}』) 的视频记录，完成深度分析后，将生成的最终单文件 HTML 报告与改写脚本保存到 {abs_output_dir} 目录下。"
-            ]
-        
-        env = os.environ.copy()
-        env.update(env_vars)
-        env["PYTHONUTF8"] = "1"
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONUNBUFFERED"] = "1"
-        if proxy_url:
-            env["HTTP_PROXY"] = proxy_url
-            env["HTTPS_PROXY"] = proxy_url
-            
-        log_dir = os.path.join(ROOT_DIR, "data", "logs")
-        os.makedirs(log_dir, exist_ok=True)
-        log_path = os.path.join(log_dir, f"hothook_{body.note_id}.log")
-        
         try:
-            # 记录初始信息
             with open(log_path, "w", encoding="utf-8") as f:
                 f.write(f"=== HotHook 智能体单视频拆解任务启动 ===\n")
                 f.write(f"目标视频 ID: {body.note_id}\n")
                 f.write(f"目标视频标题: 『{title}』\n")
+                f.write(f"Agent: {agent_cmd} | Model: {model_arg or '(CLI default)'}\n")
                 f.write(f"命令: {' '.join(cmd)}\n\n")
 
-            # 始终使用 shell=False，Windows/Linux 均正确传递参数列表
             process = subprocess.Popen(
                 cmd,
                 shell=False,
@@ -4125,10 +3963,10 @@ def trigger_video_teardown_endpoint(body: TeardownRequest, background_tasks: Bac
                 encoding="utf-8",
                 errors="replace",
                 cwd=ROOT_DIR,
-                env=env
+                env=env,
             )
+            register_live_process(task_id, process)
 
-            # 逐行无缓冲读取并追加写入，实现完美的前端流式展现
             while True:
                 line = process.stdout.readline()
                 if not line:
@@ -4141,12 +3979,42 @@ def trigger_video_teardown_endpoint(body: TeardownRequest, background_tasks: Bac
 
             with open(log_path, "a", encoding="utf-8") as f:
                 f.write(f"\n=== HotHook 智能体拆解任务完成，退出码: {process.returncode} ===\n")
+
+            if process.returncode == 0:
+                finish_task_run(
+                    task_id,
+                    status="success",
+                    summary=f"完成爆款视频「{title[:24]}」HotHook 拆解与脚本改写",
+                    output_data={"nav_tab": "bloggers", "note_id": body.note_id, "blogger": blogger_name},
+                    started_ts=run_t0,
+                )
+            else:
+                finish_task_run(
+                    task_id,
+                    status="failed",
+                    summary=f"HotHook 智能体退出码 {process.returncode}",
+                    error_msg=f"{agent_cmd} 返回退出码 {process.returncode}",
+                    started_ts=run_t0,
+                )
         except Exception as ex:
             with open(log_path, "a", encoding="utf-8") as f:
                 f.write(f"\n❌ 拉起智能体进程时发生异常错误: {ex}\n")
-                
+            finish_task_run(
+                task_id,
+                status="failed",
+                summary=f"HotHook 进程异常: {str(ex)[:140]}",
+                error_msg=str(ex),
+                started_ts=run_t0,
+            )
+        finally:
+            unregister_live_process(task_id)
+
     background_tasks.add_task(run_hothook_cli_in_background)
-    return {"status": "success", "message": f"已成功拉起智能体，正在后台静默分析视频『{title}』。"}
+    return {
+        "status": "success",
+        "task_id": task_id,
+        "message": f"已成功拉起智能体，正在后台静默分析视频『{title}』。",
+    }
 
 
 class BloggerDistillRunRequest(BaseModel):
@@ -4157,45 +4025,35 @@ class BloggerDistillRunRequest(BaseModel):
 def trigger_blogger_distill_agent(body: BloggerDistillRunRequest, request: Request, background_tasks: BackgroundTasks):
     """异步唤醒智能体 CLI 对指定博主运行深度对标蒸馏(模式 A)或账号诊断(模式 B)"""
     settings = load_settings()
-    google_token = settings.get("google_access_token", "")
-    openai_token = settings.get("openai_access_token", "")
-    proxy_url = settings.get("proxy_url", "")
-    
-    agent_cmd = None
-    env_vars = {}
-    if google_token:
-        agent_cmd = "agy"
-        env_vars["GOOGLE_OAUTH_ACCESS_TOKEN"] = google_token
-    elif openai_token:
-        agent_cmd = "codex"
-        env_vars["OPENAI_API_KEY"] = openai_token
-    else:
-        raise HTTPException(status_code=400, detail="请先在『智能体授权』页面绑定 Google 或 OpenAI 账号")
-        
+    agent_cmd, bin_path, model_arg, extra_env = select_cli_agent(settings)
+
     mode = body.mode.upper()
     if mode not in ["A", "B"]:
         mode = "A"
 
     mode_name = "对标蒸馏" if mode == "A" else "账号诊断"
-    
-    # 动态感知获取服务器基准 URL，绝不硬编码！
     api_base = str(request.base_url).rstrip("/")
 
-    # 异步在后台拉起 CLI 进程并打日志
+    task_id = f"distill_{body.blogger}_{mode}_{int(time.time())}"
+    log_dir = os.path.join(ROOT_DIR, "data", "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    log_path = os.path.join(log_dir, f"{task_id}.log")
+
+    create_task_run(
+        task_id=task_id,
+        category="distill",
+        task_type="blogger_distill",
+        task_label=f"博主{mode_name}",
+        target_name=f"{body.blogger} (模式 {mode})",
+        engine=agent_cmd,
+        model_name=model_arg or "CLI default",
+        status="running",
+        input_data={"blogger": body.blogger, "mode": mode, "api_base": api_base},
+        log_path=log_path,
+    )
+
     def run_distill_cli_in_background():
-        google_model = settings.get("google_model", "gemini-2.5-pro")
-        openai_model = settings.get("openai_model", "gpt-4o")
-
-        AGY_MODEL_MAP = {
-            "gemini-2.5-pro":           "Gemini 2.5 Pro",
-            "gemini-3.5-flash-medium":  "Gemini 3.5 Flash (Medium)",
-            "gemini-3.5-flash-high":    "Gemini 3.5 Flash (High)",
-            "gemini-3.5-flash-low":     "Gemini 3.5 Flash (Low)",
-            "gemini-3.1-pro-low":       "Gemini 3.1 Pro (Low)",
-            "gemini-3.1-pro-high":      "Gemini 3.1 Pro (High)",
-        }
-        agy_model_name = AGY_MODEL_MAP.get(google_model, google_model)
-
+        run_t0 = time.time()
         abs_project_dir = ROOT_DIR.replace("\\", "/")
         abs_skill_path = f"{abs_project_dir}/skills/blogger-distiller/SKILL.md"
 
@@ -4206,44 +4064,14 @@ def trigger_blogger_distill_agent(body: BloggerDistillRunRequest, request: Reque
             f"按照 SKILL.md 规范完成三层蒸馏推导，生成报告 HTML 及 Skill Markdown 文件落盘，"
             f"最后调用 POST {api_base}/api/distill/upload 接口将分析结果回传回服务器完成提交。"
         )
+        cmd = build_cli_prompt_cmd(agent_cmd, bin_path, model_arg, prompt_text, ROOT_DIR)
+        env = build_cli_env(settings, extra_env)
 
-        real_cmd_bin = shutil.which(agent_cmd) or agent_cmd
-
-        if agent_cmd == "agy":
-            cmd = [
-                real_cmd_bin,
-                "--verbose",
-                "--dangerously-skip-permissions",
-                "--add-dir", ROOT_DIR,
-                "--model", agy_model_name,
-                "-p", prompt_text
-            ]
-        else:
-            cmd = [
-                real_cmd_bin,
-                "--dangerously-bypass-approvals-and-sandbox",
-                "--model", openai_model,
-                "-p", prompt_text
-            ]
-        
-        env = os.environ.copy()
-        env.update(env_vars)
-        env["PYTHONUTF8"] = "1"
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONUNBUFFERED"] = "1"
-        if proxy_url:
-            env["HTTP_PROXY"] = proxy_url
-            env["HTTPS_PROXY"] = proxy_url
-            
-        task_id = f"distill_{body.blogger}_{mode}_{int(time.time())}"
-        log_dir = os.path.join(ROOT_DIR, "data", "logs")
-        os.makedirs(log_dir, exist_ok=True)
-        log_path = os.path.join(log_dir, f"{task_id}.log")
-        
         try:
             with open(log_path, "w", encoding="utf-8") as f:
                 f.write(f"=== 博主 AI 智能体蒸馏任务启动 ({mode_name} 模式 {mode}) ===\n")
                 f.write(f"目标博主: 『{body.blogger}』\n")
+                f.write(f"Agent: {agent_cmd} | Model: {model_arg or '(CLI default)'}\n")
                 f.write(f"服务器 API 地址: {api_base}\n")
                 f.write(f"命令: {' '.join(cmd)}\n\n")
 
@@ -4256,8 +4084,9 @@ def trigger_blogger_distill_agent(body: BloggerDistillRunRequest, request: Reque
                 encoding="utf-8",
                 errors="replace",
                 cwd=ROOT_DIR,
-                env=env
+                env=env,
             )
+            register_live_process(task_id, process)
 
             while True:
                 line = process.stdout.readline()
@@ -4271,12 +4100,42 @@ def trigger_blogger_distill_agent(body: BloggerDistillRunRequest, request: Reque
 
             with open(log_path, "a", encoding="utf-8") as f:
                 f.write(f"\n=== 博主蒸馏智能体拆解任务完成，退出码: {process.returncode} ===\n")
+
+            if process.returncode == 0:
+                finish_task_run(
+                    task_id,
+                    status="success",
+                    summary=f"博主「{body.blogger}」{mode_name}(模式 {mode})完成并已同步至报告库",
+                    output_data={"nav_tab": "bloggers", "blogger": body.blogger, "mode": mode},
+                    started_ts=run_t0,
+                )
+            else:
+                finish_task_run(
+                    task_id,
+                    status="failed",
+                    summary=f"博主{mode_name}退出码 {process.returncode}",
+                    error_msg=f"{agent_cmd} 返回退出码 {process.returncode}",
+                    started_ts=run_t0,
+                )
         except Exception as ex:
             with open(log_path, "a", encoding="utf-8") as f:
                 f.write(f"\n❌ 拉起智能体进程时发生异常错误: {ex}\n")
-                
+            finish_task_run(
+                task_id,
+                status="failed",
+                summary=f"博主{mode_name}异常: {str(ex)[:140]}",
+                error_msg=str(ex),
+                started_ts=run_t0,
+            )
+        finally:
+            unregister_live_process(task_id)
+
     background_tasks.add_task(run_distill_cli_in_background)
-    return {"status": "success", "message": f"已成功启动智能体【{mode_name}】任务，后台正在分析博主『{body.blogger}』。"}
+    return {
+        "status": "success",
+        "task_id": task_id,
+        "message": f"已成功启动智能体【{mode_name}】任务，后台正在分析博主『{body.blogger}』。",
+    }
 
 
 class FeishuTestRequest(BaseModel):
@@ -4320,6 +4179,19 @@ def run_crawler_pipeline(blogger: str = "all", max_videos: int = None):
             "started_at": None,
             "finished_at": None
         }
+
+    target_disp = "全部博主" if blogger == "all" else blogger
+    create_task_run(
+        task_id=task_id,
+        category="crawl",
+        task_type="crawl_sync",
+        task_label="博主采集同步",
+        target_name=target_disp,
+        engine="pipeline",
+        status="queued",
+        input_data={"blogger": blogger, "max_videos": max_videos},
+        log_path=log_path,
+    )
         
     task_queue.put(task_id)
     return {"status": "success", "task_id": task_id}
@@ -4416,7 +4288,7 @@ def analyze_task_step(logs):
                 return f"同步状态: {line.strip()}"
         return "同步异常终止"
         
-    if "🎉 得到 Playwright 抓取流程全部完成！" in logs or "🎉 同步流水线全部成功！" in logs or "流水线同步运行汇总: 1/1 成功" in logs:
+    if "🎉 得到协议同步全部完成！" in logs or "🎉 得到 Playwright 抓取流程全部完成！" in logs or "🎉 同步流水线全部成功！" in logs or "流水线同步运行汇总: 1/1 成功" in logs:
         return "同步完成"
         
     if "登录二维码已截取" in logs or "等待扫码登录中" in logs or "请使用手机" in logs and "扫码登录" in logs:
@@ -4608,7 +4480,7 @@ def get_all_agent_tasks():
             try:
                 with open(file_path, "r", encoding="utf-8", errors="replace") as f:
                     content = f.read()
-                    if "=== HotHook 智能体拆解任务完成" in content or "=== 任务完成" in content or "退出码: 0" in content or "Exit code: 0" in content or "🎉 得到 Playwright 抓取流程全部完成" in content:
+                    if "=== HotHook 智能体拆解任务完成" in content or "=== 任务完成" in content or "退出码: 0" in content or "Exit code: 0" in content or "🎉 得到协议同步全部完成" in content or "🎉 得到 Playwright 抓取流程全部完成" in content:
                         status = "success"
                     elif "❌" in content or "Failed" in content or "Error" in content:
                         status = "failed"
@@ -4688,6 +4560,13 @@ def cancel_task(task_id: str):
                 with tasks_lock:
                     if task_id in active_transcribe_tasks:
                         active_transcribe_tasks[task_id]["status"] = "failed"
+
+                update_task_run(
+                    task_id,
+                    status="cancelled",
+                    finished_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    error_msg="转录任务被用户取消",
+                )
                         
                 return {"status": "success", "message": "转录任务已成功标记取消"}
             except Exception as e:
@@ -4710,6 +4589,7 @@ def cancel_task(task_id: str):
             # 如果是 queued，直接标记为 cancelled / failed 即可，worker 拿到会自动跳过
             if status == "queued":
                 task_info["status"] = "failed"
+                task_info["cancelled_by_user"] = True
                 task_info["finished_at"] = datetime.now().isoformat()
                 log_path = task_info["log_path"]
                 try:
@@ -4717,11 +4597,18 @@ def cancel_task(task_id: str):
                         lf.write("\n=== 任务在排队阶段被用户取消 ===\n")
                 except:
                     pass
+                update_task_run(
+                    task_id,
+                    status="cancelled",
+                    finished_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    error_msg="任务在排队阶段被用户取消",
+                )
                 return {"status": "success", "message": "排队中的任务已取消"}
                 
             # 如果是 running，需要杀死进程
             if status == "running":
                 task_info["status"] = "failed"
+                task_info["cancelled_by_user"] = True
                 task_info["finished_at"] = datetime.now().isoformat()
                 
                 process = task_info.get("process")
@@ -4744,6 +4631,13 @@ def cancel_task(task_id: str):
                         lf.write("\n=== 任务运行中被用户取消强制中止 ===\n")
                 except:
                     pass
+
+                update_task_run(
+                    task_id,
+                    status="cancelled",
+                    finished_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    error_msg="任务运行中被用户强制中止",
+                )
                     
                 return {"status": "success", "message": "运行中的任务已中止"}
 @app.post("/api/task/cancel-all-queued")
@@ -4757,6 +4651,7 @@ def cancel_all_queued_tasks():
         for task_id, task_info in active_crawl_tasks.items():
             if task_info.get("status") == "queued":
                 task_info["status"] = "failed"
+                task_info["cancelled_by_user"] = True
                 task_info["finished_at"] = datetime.now().isoformat()
                 cancelled_crawl_count += 1
                 log_path = task_info["log_path"]
@@ -4765,6 +4660,12 @@ def cancel_all_queued_tasks():
                         lf.write("\n=== 任务在排队阶段被用户批量取消 ===\n")
                 except:
                     pass
+                update_task_run(
+                    task_id,
+                    status="cancelled",
+                    finished_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    error_msg="任务在排队阶段被用户批量取消",
+                )
                     
     # 2. 取消所有排队中的语音转录任务
     # 修改 SQLite 数据库，将所有待转录视频链接前缀加上 [已取消转录] 标记，使轮询跳过它们

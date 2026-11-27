@@ -25,7 +25,7 @@ test_output/
 !references/**
 !tests/fixtures/*.json
 !scripts/utils/endpoints.json
-
+热点.py
 # 密钥/环境配置（不要提交到仓库）
 .env
 .env.*
@@ -48,3 +48,4 @@ screenshots/
 !saved_links.json
 --main
 scratch
+third_party/

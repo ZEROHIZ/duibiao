@@ -15,7 +15,8 @@ ENV TZ=Asia/Shanghai
 
 # 复制依赖描述文件并安装 Python 包
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    && pip install --no-cache-dir --no-deps blackboxprotobuf
 
 # === 安装虚拟屏与远程桌面 (Xvfb / x11vnc / noVNC) 及智能体 CLI 工具 ===
 # 1. 安装图形渲染与 VNC/noVNC Web 远程桌面依赖，Node.js 18
@@ -25,6 +26,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     novnc \
     websockify \
     fluxbox \
+    git \
     curl gnupg tzdata \
     && curl -fsSL https://deb.nodesource.com/setup_18.x | bash - \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs \
@@ -43,6 +45,10 @@ ENV PATH="/root/.local/bin:${PATH}"
 
 # 复制整个项目到容器中
 COPY . .
+
+# 拉取抖音协议采集库（保留 .git 以支持容器内每 24 小时检测更新及页面一键更新）
+RUN mkdir -p /app/third_party \
+    && (for i in 1 2 3; do git clone --depth 1 https://github.com/cv-cat/DouYin_Spider.git /app/third_party/DouYin_Spider && break || sleep 3; done)
 
 # 赋予入口引导脚本可执行权限
 RUN chmod +x /app/entrypoint.sh

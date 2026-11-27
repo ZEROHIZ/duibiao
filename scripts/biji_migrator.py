@@ -1,9 +1,9 @@
 """
 Get 笔记 (biji.com) 数据库 Migration 扩充脚本
 核心职责：
-1. 建立 biji_browser_accounts 表，用于存储多账号 Playwright 浏览器 Session/Cookie 凭据与登录状态。
-2. 建立 biji_transcripts 表，做为得到云端转录文案的独立解耦存储层。
-3. 扩展 bloggers 表，增加得到账号绑定 (biji_browser_id)、知识库 (biji_topic_alias) 与 Follow ID 字段。
+1. 建立 biji_browser_accounts 表，存储多账号浏览器沙箱与协议凭证（refresh_token / access_token / device_id / 代理等）。
+2. 建立 biji_transcripts 表，作为得到云端转录文案、AI 摘要、封面与得到原链接的独立解耦存储层。
+3. 扩展 bloggers 表，增加得到账号绑定 (biji_browser_id)、知识库 (biji_topic_id / biji_topic_alias) 与 Follow ID 字段。
 4. 扩展 blogger_notes 表，增加得到转录文案、摘要与原视频链接关联字段。
 """
 
@@ -45,6 +45,22 @@ def migrate_database(db_path="data/distiller.db"):
     except sqlite3.OperationalError:
         pass
 
+    account_cols = [
+        ("refresh_token", "TEXT DEFAULT ''"),
+        ("access_token", "TEXT DEFAULT ''"),
+        ("device_id", "TEXT DEFAULT ''"),
+        ("token_expire_at", "INTEGER DEFAULT 0"),
+        ("refresh_token_expire_at", "INTEGER DEFAULT 0"),
+        ("proxy_url", "TEXT DEFAULT ''"),
+        ("credential_updated_at", "TEXT DEFAULT ''"),
+    ]
+    for col_name, col_type in account_cols:
+        try:
+            cursor.execute(f"ALTER TABLE biji_browser_accounts ADD COLUMN {col_name} {col_type};")
+            print(f"  [biji_browser_accounts] 成功添加列: {col_name}")
+        except sqlite3.OperationalError:
+            pass
+
     # 2. 创建得到的独立文案暂存表 (解耦存储层)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS biji_transcripts (
@@ -58,10 +74,25 @@ def migrate_database(db_path="data/distiller.db"):
         original_video_url TEXT,
         original_video_id TEXT,
         post_update_time INTEGER,
+        cover_url TEXT DEFAULT '',
+        biji_post_alias TEXT DEFAULT '',
+        biji_post_url TEXT DEFAULT '',
         synced_to_main INTEGER DEFAULT 0,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     """)
+
+    transcript_cols = [
+        ("cover_url", "TEXT DEFAULT ''"),
+        ("biji_post_alias", "TEXT DEFAULT ''"),
+        ("biji_post_url", "TEXT DEFAULT ''"),
+    ]
+    for col_name, col_type in transcript_cols:
+        try:
+            cursor.execute(f"ALTER TABLE biji_transcripts ADD COLUMN {col_name} {col_type};")
+            print(f"  [biji_transcripts] 成功添加列: {col_name}")
+        except sqlite3.OperationalError:
+            pass
 
     # 3. 为 bloggers 表增加得到相关的属性列
     blogger_cols = [

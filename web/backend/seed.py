@@ -138,13 +138,12 @@ def seed_trending_topics(cursor):
             print(f"[Seed] Error seeding trends: {e}")
 
 def seed_all():
-    """执行全部播种逻辑"""
+    """执行全部播种逻辑（全网热点改为直接从飞书多维表格同步近 3 天真实数据，不再播种假热搜）"""
     conn = get_db_connection()
     cursor = conn.cursor()
     
     seed_knowledge_base(cursor)
     seed_industry_news(cursor)
-    seed_trending_topics(cursor)
     
     conn.commit()
     conn.close()

@@ -3,9 +3,9 @@ Get 笔记 (biji.com) Playwright 无头浏览器与网络拦截引擎
 核心职责：
 1. 维护多账号 Playwright 隔离上下文 (data/browser_context/{account_id}/)，完美适配 Docker 运行。
 2. 自动化登录处理：自动补勾协议按钮 (#login-agree)，截取二维码 (screenshots/biji_qr_{account_id}.png) 并监听 .nickname-row。
-3. 网络请求拦截：自动捕获 1.json (知识库)、2.json (博主列表)、3.json (作品列表)、4.json (转录全文)。
-4. 增量去重与触底断链：对比 post_id_str 与 post_update_time，自动跳过无更新作品。
-5. 自动调用 biji_backfill 将转录稿回传至主作品表 (blogger_notes)。
+3. 登录后自动从浏览器 localStorage 提取 refresh_token / token / device_id 写入 SQLite，供协议引擎免浏览器接管。
+4. 作为浏览器兜底模式，拦截 1.json / 2.json / 3.json / 4.json 并调用 biji_backfill 回传主表。
+5. 提供 ManualBrowserManager 供多平台（得到、抖音、小红书、B站等）手动扫码操作。
 """
 
 import os
@@ -112,6 +112,84 @@ class AccountLockQueue:
                 self.log(f"🔓 [账号排队] 任务 (PID {os.getpid()}) 释放账号 '{self.account_id}' 沙箱锁，队列中下一个任务开始执行。")
 
 
+def _extract_and_persist_localstorage_credentials(page, account_id, nickname="", log_func=None):
+    """从当前已打开的 biji.com 页面提取 localStorage 凭证并持久化到 biji_browser_accounts（绝不打印明文 Token）。"""
+    result = {
+        "ok": False,
+        "account_id": account_id,
+        "has_refresh_token": False,
+        "has_access_token": False,
+        "device_id": "",
+        "nickname": nickname or "",
+    }
+    try:
+        ls_data = page.evaluate("""() => {
+            try {
+                return {
+                    refresh_token: localStorage.getItem('refresh_token') || '',
+                    token: localStorage.getItem('token') || '',
+                    device_id: localStorage.getItem('device_id') || '',
+                    token_expire_at: localStorage.getItem('token_expire_at') || '',
+                    refresh_token_expire_at: localStorage.getItem('refresh_token_expire_at') || ''
+                };
+            } catch (e) {
+                return null;
+            }
+        }""")
+    except Exception:
+        ls_data = None
+
+    if not isinstance(ls_data, dict):
+        return result
+
+    rt = str(ls_data.get("refresh_token") or "").strip()
+    tok = str(ls_data.get("token") or "").strip()
+    dev_id = str(ls_data.get("device_id") or "").strip()
+    try:
+        tok_exp = int(float(ls_data.get("token_expire_at") or 0))
+    except Exception:
+        tok_exp = 0
+    try:
+        rt_exp = int(float(ls_data.get("refresh_token_expire_at") or 0))
+    except Exception:
+        rt_exp = 0
+
+    if not rt and not tok:
+        return result
+
+    now_ts = int(time.time())
+    inferred_status = "LOGGED_IN"
+    if rt_exp and rt_exp < now_ts:
+        inferred_status = "NEED_LOGIN"
+    elif not rt and tok_exp and tok_exp < now_ts:
+        inferred_status = "NEED_LOGIN"
+
+    from biji_protocol import save_account_credentials
+    save_account_credentials(
+        account_id,
+        refresh_token=rt or None,
+        access_token=tok or None,
+        device_id=dev_id or None,
+        token_expire_at=tok_exp or None,
+        refresh_token_expire_at=rt_exp or None,
+        nickname=nickname or None,
+        status=inferred_status,
+        db_path=DB_PATH,
+    )
+    result["ok"] = True
+    result["has_refresh_token"] = bool(rt)
+    result["has_access_token"] = bool(tok)
+    result["device_id"] = dev_id
+    msg = f"🔑 [凭证提取] 已从浏览器沙箱同步账号 '{account_id}' 协议凭证 (refresh_token={'有' if rt else '无'}, device_id={dev_id or '自动'})"
+    print(msg)
+    if log_func:
+        try:
+            log_func(msg)
+        except Exception:
+            pass
+    return result
+
+
 class BijiBrowserEngine:
     """得到 Playwright 浏览器自动化与接口拦截管理类"""
 
@@ -165,18 +243,19 @@ class BijiBrowserEngine:
                     except:
                         pass
 
-    def safe_launch_persistent_context(self, p, override_headless=None):
+    def safe_launch_persistent_context(self, p, override_headless=None, close_manual=True):
         """
         全自动化安全拉起 Chromium 账号沙箱：
-        1. 先优雅避让并请求关闭当前账号旧的手动浏览器窗口；
+        1. 若由自动化任务调用 (close_manual=True)，先优雅避让并请求关闭当前账号旧的手动浏览器窗口；
         2. 清理当前账号沙箱目录下的 SingletonLock 死锁文件；
         3. 带有 3 次冲突自愈重试逻辑，防止并发或僵尸进程冲突。
         """
-        try:
-            manual_browser_mgr.close_session(self.account_id)
-            time.sleep(0.5)
-        except Exception:
-            pass
+        if close_manual:
+            try:
+                manual_browser_mgr.close_session(self.account_id)
+                time.sleep(0.5)
+            except Exception:
+                pass
 
         self._clean_singleton_locks()
         is_headless = self.headless if override_headless is None else override_headless
@@ -259,6 +338,51 @@ class BijiBrowserEngine:
             if local_update_time >= (post_update_time or 0):
                 return True  # 已是最新
         return False
+
+    def extract_credentials_headless(self):
+        """无头拉起账号沙箱，快速进入 biji.com 同源页提取 localStorage 凭证并持久化到 SQLite。"""
+        self.log(f"🔍 [浏览器提参] 正在检查账号 '{self.account_id}' 的浏览器会话凭证...")
+        res = {
+            "ok": False,
+            "account_id": self.account_id,
+            "has_refresh_token": False,
+            "has_access_token": False,
+            "device_id": "",
+            "nickname": "",
+        }
+        with AccountLockQueue(self.account_id, log_func=self.log_func):
+            with sync_playwright() as p:
+                context = self.safe_launch_persistent_context(p, override_headless=True)
+                page = context.new_page()
+                try:
+                    # 优先加载同源轻量资源（<1s），避免 SPA 首屏外链阻塞 domcontentloaded
+                    try:
+                        page.goto("https://www.biji.com/favicon.ico", wait_until="commit", timeout=15000)
+                        res = _extract_and_persist_localstorage_credentials(
+                            page, self.account_id, nickname="", log_func=self.log_func
+                        )
+                    except Exception:
+                        pass
+
+                    if not res.get("ok"):
+                        page.goto(BASE_URL, wait_until="domcontentloaded", timeout=25000)
+                        nickname = ""
+                        try:
+                            nickname_elem = page.locator(".nickname-row").first
+                            nickname_elem.wait_for(state="visible", timeout=8000)
+                            nickname = nickname_elem.inner_text().strip()
+                        except Exception:
+                            time.sleep(2)
+                        res = _extract_and_persist_localstorage_credentials(
+                            page, self.account_id, nickname=nickname, log_func=self.log_func
+                        )
+                        if res.get("ok") and nickname:
+                            self.update_account_status(nickname=nickname, status="LOGGED_IN")
+                except Exception as ex:
+                    self.log(f"⚠️ [浏览器提参] 提取过程发生异常: {ex}")
+                finally:
+                    context.close()
+        return res
 
     def save_transcript_to_db(self, detail_data, blogger_name=""):
         """保存详情 JSON (4.json) 到 biji_transcripts 独立表"""
@@ -817,7 +941,7 @@ class BijiBrowserEngine:
                         context.close()
                         return
     
-                # 确认在 logged_in 状态，提取昵称
+                # 确认在 logged_in 状态，提取昵称与协议凭证
                 try:
                     page.goto(BASE_URL, wait_until="domcontentloaded")
                     time.sleep(2)
@@ -825,6 +949,9 @@ class BijiBrowserEngine:
                     nickname = nickname_elem.inner_text().strip() if nickname_elem.is_visible() else "已登录用户"
                     print(f"✅ 得到账号登录正常，昵称: {nickname}")
                     self.update_account_status(nickname=nickname, status="LOGGED_IN")
+                    _extract_and_persist_localstorage_credentials(
+                        page, self.account_id, nickname=nickname, log_func=self.log_func
+                    )
                 except Exception:
                     pass
     
@@ -1140,31 +1267,83 @@ class ManualBrowserManager:
                         with sync_playwright() as p:
                             print(f"🌐 [手动浏览器] 正在为账号 '{account_id}' 启动 Chromium 有头窗口 (URL: {target_url})...")
                             engine = BijiBrowserEngine(account_id=account_id)
-                            context = engine.safe_launch_persistent_context(p, override_headless=False)
+                            context = engine.safe_launch_persistent_context(p, override_headless=False, close_manual=False)
                             page = context.new_page()
                             page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
 
                             start_t = time.time()
+                            last_captured_rt = ""
+                            logged_in_marked = False
                             while not stop_evt.is_set():
                                 if time.time() - start_t > 900:  # 15 分钟超时自动关闭
                                     print(f"⏳ [手动浏览器] 账号 '{account_id}' 会话已达到 15 分钟无操作超时，自动安全关闭。")
                                     break
 
-                                # 尝试自动监控得到登录标志
                                 try:
-                                    if "biji.com" in page.url:
-                                        nickname_elem = page.locator(".nickname-row").first
-                                        if nickname_elem.is_visible(timeout=300):
-                                            nickname = nickname_elem.inner_text().strip()
-                                            engine = BijiBrowserEngine(account_id=account_id)
+                                    if page.is_closed() or not context.pages:
+                                        print(f"ℹ️ [手动浏览器] 检测到账号 '{account_id}' 浏览器窗口已被手动关闭。")
+                                        break
+                                except Exception:
+                                    break
+
+                                # 尝试自动监控得到登录标志并采集变化后的协议凭证
+                                try:
+                                    if "biji.com" in (page.url or ""):
+                                        nickname = ""
+                                        try:
+                                            nickname_elem = page.locator(".nickname-row").first
+                                            if nickname_elem.is_visible(timeout=300):
+                                                nickname = nickname_elem.inner_text().strip()
+                                        except Exception:
+                                            nickname = ""
+
+                                        curr_rt = ""
+                                        try:
+                                            curr_rt = str(page.evaluate("() => localStorage.getItem('refresh_token') || ''") or "").strip()
+                                        except Exception:
+                                            curr_rt = ""
+
+                                        if nickname and not logged_in_marked:
                                             engine.update_account_status(nickname=nickname, status="LOGGED_IN")
-                                except:
+                                            logged_in_marked = True
+
+                                        if (curr_rt and curr_rt != last_captured_rt) or (nickname and not last_captured_rt):
+                                            ext_res = _extract_and_persist_localstorage_credentials(
+                                                page, account_id, nickname=nickname
+                                            )
+                                            if ext_res.get("ok") and curr_rt:
+                                                last_captured_rt = curr_rt
+                                except Exception:
                                     pass
 
                                 time.sleep(1)
 
+                            try:
+                                if not page.is_closed() and "biji.com" in (page.url or ""):
+                                    curr_rt = ""
+                                    try:
+                                        curr_rt = str(page.evaluate("() => localStorage.getItem('refresh_token') || ''") or "").strip()
+                                    except Exception:
+                                        curr_rt = ""
+                                    if curr_rt and curr_rt != last_captured_rt:
+                                        nick_final = ""
+                                        try:
+                                            ne = page.locator(".nickname-row").first
+                                            if ne.is_visible(timeout=300):
+                                                nick_final = ne.inner_text().strip()
+                                        except Exception:
+                                            pass
+                                        _extract_and_persist_localstorage_credentials(
+                                            page, account_id, nickname=nick_final
+                                        )
+                            except Exception:
+                                pass
+
                             print(f"🛑 [手动浏览器] 关闭账号 '{account_id}' 的 Chromium 会话...")
-                            context.close()
+                            try:
+                                context.close()
+                            except Exception:
+                                pass
                 except Exception as ex:
                     print(f"⚠️ [手动浏览器提示/退出] 账号 '{account_id}': {ex}")
                 finally:

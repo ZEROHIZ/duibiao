@@ -96,7 +96,7 @@ def init_db():
     );
     """)
 
-    # 5. 博主蒸馏分析数据表
+    # 5. 博主蒸馏分析数据表（同时为主数据源：存储 SKILL.md 与报告 HTML，彻底解决博主改名/文件夹散落断联）
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS blogger_distilled (
         blogger_id INTEGER PRIMARY KEY,
@@ -111,22 +111,190 @@ def init_db():
         opinion_candidates_json TEXT,
         writing_structure_json TEXT,
         value_words_json TEXT,
+        skill_md TEXT DEFAULT '',
+        diagnosis_skill_md TEXT DEFAULT '',
+        report_html TEXT DEFAULT '',
+        diagnosis_report_html TEXT DEFAULT '',
         distilled_at TEXT DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY(blogger_id) REFERENCES bloggers(id)
     );
     """)
+    existing_dist_cols = {col[1] for col in cursor.execute("PRAGMA table_info(blogger_distilled);").fetchall()}
+    for col_name in ("skill_md", "diagnosis_skill_md", "report_html", "diagnosis_report_html"):
+        if col_name not in existing_dist_cols:
+            cursor.execute(f"ALTER TABLE blogger_distilled ADD COLUMN {col_name} TEXT DEFAULT '';")
 
-    # 6. 全网热搜缓存表
+    # 6. 全网热搜缓存表（仅保留飞书近 N 天真实热点及结构化标签）
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS trending_topics (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        unique_key TEXT,
         title TEXT,
         heat TEXT,
+        heat_num INTEGER DEFAULT 0,
         source TEXT,
+        platform_code TEXT DEFAULT '',
+        platform_tier TEXT DEFAULT 'mainstream',
+        rank_num INTEGER DEFAULT 999,
         url TEXT,
+        date_str TEXT DEFAULT '',
+        domain TEXT DEFAULT '',
+        keywords TEXT DEFAULT '',
+        crowd_words TEXT DEFAULT '',
+        emotion TEXT DEFAULT '',
+        hot_reason TEXT DEFAULT '',
+        topic_value TEXT DEFAULT '',
+        graft_angle TEXT DEFAULT '',
         synced_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     """)
+    existing_t_cols = {col[1] for col in cursor.execute("PRAGMA table_info(trending_topics);").fetchall()}
+    if "date_str" in existing_t_cols and "unique_key" in existing_t_cols:
+        cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_trending_unique_date ON trending_topics(date_str, unique_key);")
+
+    # 7. 我的自媒体账号/选题库画像表
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS my_accounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        category TEXT DEFAULT '',
+        account_mode TEXT DEFAULT 'knowledge_private',
+        default_voice_preset_id INTEGER DEFAULT 0,
+        positioning TEXT DEFAULT '',
+        visual_memory TEXT DEFAULT '',
+        profile_schema_json TEXT DEFAULT '{}',
+        ref_bloggers_json TEXT DEFAULT '[]',
+        personal_ammo TEXT DEFAULT '',
+        auto_generate INTEGER DEFAULT 0,
+        auto_draft_top_n INTEGER DEFAULT 0,
+        last_generated_at TEXT DEFAULT '',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    existing_acc_cols = {col[1] for col in cursor.execute("PRAGMA table_info(my_accounts);").fetchall()}
+    if "profile_schema_json" not in existing_acc_cols:
+        cursor.execute("ALTER TABLE my_accounts ADD COLUMN profile_schema_json TEXT DEFAULT '{}';")
+    if "category" not in existing_acc_cols:
+        cursor.execute("ALTER TABLE my_accounts ADD COLUMN category TEXT DEFAULT '';")
+    if "account_mode" not in existing_acc_cols:
+        cursor.execute("ALTER TABLE my_accounts ADD COLUMN account_mode TEXT DEFAULT 'knowledge_private';")
+    if "auto_draft_top_n" not in existing_acc_cols:
+        cursor.execute("ALTER TABLE my_accounts ADD COLUMN auto_draft_top_n INTEGER DEFAULT 0;")
+    if "default_voice_preset_id" not in existing_acc_cols:
+        cursor.execute("ALTER TABLE my_accounts ADD COLUMN default_voice_preset_id INTEGER DEFAULT 0;")
+
+    # 8. 轻量化口吻卡库 (Few-Shot 真人语感样板)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS voice_presets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        persona_line TEXT DEFAULT '',
+        cta_redlines TEXT DEFAULT '',
+        sample_lines TEXT DEFAULT '',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+
+    # 9. 中央选题池表（支持爆款反馈与衍生续集关联 parent_topic_id）
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS my_account_topics (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL,
+        parent_topic_id INTEGER DEFAULT 0,
+        title TEXT NOT NULL,
+        strategy_type TEXT DEFAULT '',
+        hook TEXT DEFAULT '',
+        outline_json TEXT DEFAULT '[]',
+        why_it_works TEXT DEFAULT '',
+        editorial_brief_json TEXT DEFAULT '{}',
+        ref_notes_json TEXT DEFAULT '[]',
+        ref_hotspot_id TEXT DEFAULT '',
+        ref_hotspot_title TEXT DEFAULT '',
+        material_checks_json TEXT DEFAULT '{}',
+        script_content TEXT DEFAULT '',
+        production_notes_json TEXT DEFAULT '{}',
+        script_status TEXT DEFAULT 'none',
+        script_revision INTEGER DEFAULT 0,
+        voice_preset_id INTEGER DEFAULT 0,
+        voice_preset_name TEXT DEFAULT '',
+        performance_status TEXT DEFAULT '',
+        performance_notes TEXT DEFAULT '',
+        status TEXT DEFAULT 'pending',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(account_id) REFERENCES my_accounts(id)
+    );
+    """)
+    existing_topic_cols = {col[1] for col in cursor.execute("PRAGMA table_info(my_account_topics);").fetchall()}
+    if "script_content" not in existing_topic_cols:
+        cursor.execute("ALTER TABLE my_account_topics ADD COLUMN script_content TEXT DEFAULT '';")
+    if "production_notes_json" not in existing_topic_cols:
+        cursor.execute("ALTER TABLE my_account_topics ADD COLUMN production_notes_json TEXT DEFAULT '{}';")
+    if "script_status" not in existing_topic_cols:
+        cursor.execute("ALTER TABLE my_account_topics ADD COLUMN script_status TEXT DEFAULT 'none';")
+    if "script_revision" not in existing_topic_cols:
+        cursor.execute("ALTER TABLE my_account_topics ADD COLUMN script_revision INTEGER DEFAULT 0;")
+    if "voice_preset_id" not in existing_topic_cols:
+        cursor.execute("ALTER TABLE my_account_topics ADD COLUMN voice_preset_id INTEGER DEFAULT 0;")
+    if "voice_preset_name" not in existing_topic_cols:
+        cursor.execute("ALTER TABLE my_account_topics ADD COLUMN voice_preset_name TEXT DEFAULT '';")
+    if "parent_topic_id" not in existing_topic_cols:
+        cursor.execute("ALTER TABLE my_account_topics ADD COLUMN parent_topic_id INTEGER DEFAULT 0;")
+    if "performance_status" not in existing_topic_cols:
+        cursor.execute("ALTER TABLE my_account_topics ADD COLUMN performance_status TEXT DEFAULT '';")
+    if "performance_notes" not in existing_topic_cols:
+        cursor.execute("ALTER TABLE my_account_topics ADD COLUMN performance_notes TEXT DEFAULT '';")
+    if "editorial_brief_json" not in existing_topic_cols:
+        cursor.execute("ALTER TABLE my_account_topics ADD COLUMN editorial_brief_json TEXT DEFAULT '{}';")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_my_account_topics_acc_status ON my_account_topics(account_id, status);")
+
+    # 10. 一题多版成稿表（支持同一选题被多账号以不同切入角度、不同蒸馏博主口吻各自成稿，互不覆盖）
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS topic_scripts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        topic_id INTEGER NOT NULL,
+        claimer_name TEXT DEFAULT '',
+        angle_hint TEXT DEFAULT '',
+        voice_blogger_id INTEGER DEFAULT 0,
+        voice_blogger_name TEXT DEFAULT '',
+        persona_override TEXT DEFAULT '',
+        ad_product_hint TEXT DEFAULT '',
+        script_content TEXT DEFAULT '',
+        production_notes_json TEXT DEFAULT '{}',
+        revision INTEGER DEFAULT 1,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(topic_id) REFERENCES my_account_topics(id) ON DELETE CASCADE
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_topic_scripts_topic ON topic_scripts(topic_id, id DESC);")
+
+    # 11. 全站统一运行日志表（覆盖 AI 生成 / 蒸馏拆解 / 采集转录 / 协议搜索 / 热点同步）
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS task_runs (
+        id TEXT PRIMARY KEY,
+        category TEXT NOT NULL DEFAULT 'ai_gen',
+        task_type TEXT NOT NULL DEFAULT '',
+        task_label TEXT NOT NULL DEFAULT '',
+        target_name TEXT DEFAULT '',
+        engine TEXT DEFAULT '',
+        model_name TEXT DEFAULT '',
+        status TEXT DEFAULT 'running',
+        duration_ms INTEGER DEFAULT 0,
+        summary TEXT DEFAULT '',
+        error_msg TEXT DEFAULT '',
+        input_json TEXT DEFAULT '{}',
+        output_json TEXT DEFAULT '{}',
+        log_path TEXT DEFAULT '',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        started_at TEXT DEFAULT '',
+        finished_at TEXT DEFAULT ''
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_task_runs_created ON task_runs(created_at DESC);")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_task_runs_cat_status ON task_runs(category, status);")
 
     conn.commit()
     conn.close()

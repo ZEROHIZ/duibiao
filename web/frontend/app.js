@@ -1,6 +1,6 @@
 /**
  * 信息源监控看板 — 前端逻辑控制 (app.js)
- * 核心职责：处理 Tab 页面路由、图表渲染、API 请求（包含博主物理蒸馏文件检测与获取）及 GSAP 视觉动效。
+ * 核心职责：处理 Tab 页面路由、图表渲染、系统设置与 CLI 默认模型同步、博主管理与 OAuth 绑定，并协同 modules/task_logs.js。
  */
 
 // 1. 全局配置与状态
@@ -11,11 +11,15 @@ let categoryChartInstance = null; // 用于存储 Chart.js 实例防止重绘冲
 let bloggerLayoutMode = "table"; // 默认表格管理视图
 let bloggerSubTab = "list"; // 默认博主监控列表
 
+function canUseGsapMotion() {
+    return typeof gsap !== "undefined" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
 // 2. 初始化加载
 document.addEventListener("DOMContentLoaded", () => {
     initTheme();
     setupEventListeners();
-    switchTab("dashboard"); // 默认展示仪表盘
+    switchTab("dashboard", true); // 首屏强制加载仪表盘统计数据
 });
 
 // 3. 主题系统 (Dark / Light Mode Toggle)
@@ -84,7 +88,7 @@ function setupEventListeners() {
     // 顶栏 Tab 导航点击事件
     document.querySelectorAll(".nav-tab").forEach(tab => {
         tab.addEventListener("click", (e) => {
-            const tabId = e.target.getAttribute("data-tab");
+            const tabId = e.currentTarget.getAttribute("data-tab");
             switchTab(tabId);
         });
     });
@@ -279,6 +283,115 @@ function setupEventListeners() {
         });
     }
 
+    const btnSaveCreds = document.getElementById("btn-sidebar-save-creds");
+    if (btnSaveCreds) {
+        btnSaveCreds.addEventListener("click", async () => {
+            if (!selectedSidebarAccountId) {
+                showToast("请先在左侧选择一个账号！", "error");
+                return;
+            }
+            const rt = (document.getElementById("sidebar-input-refresh-token")?.value || "").trim();
+            const devId = (document.getElementById("sidebar-input-device-id")?.value || "").trim();
+            const proxyUrl = (document.getElementById("sidebar-input-biji-proxy")?.value || "").trim();
+            showToast("正在保存得到协议凭证并验证连通性...", "info");
+            try {
+                const res = await fetch(`${API_BASE}/api/biji/accounts/${selectedSidebarAccountId}/credentials`, {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        refresh_token: rt || null,
+                        device_id: devId,
+                        proxy_url: proxyUrl,
+                        verify: true
+                    })
+                });
+                const data = await res.json();
+                if (res.ok && data.verified) {
+                    showToast(`✅ ${data.message || "凭证保存并验证通过"}`, "success");
+                    const rtInp = document.getElementById("sidebar-input-refresh-token");
+                    if (rtInp) rtInp.value = "";
+                } else {
+                    showToast(data.detail || data.message || "保存或验证未通过", "error");
+                }
+                loadSidebarAccounts();
+                refreshAllAccountDropdowns();
+            } catch (err) {
+                showToast(`保存凭证失败: ${err.message}`, "error");
+            }
+        });
+    }
+
+    const btnExtractCreds = document.getElementById("btn-sidebar-extract-creds");
+    if (btnExtractCreds) {
+        btnExtractCreds.addEventListener("click", async () => {
+            if (!selectedSidebarAccountId) return;
+            showToast(`正在从账号 [${selectedSidebarAccountId}] 浏览器沙箱提取凭证...`, "info");
+            try {
+                const res = await fetch(`${API_BASE}/api/biji/accounts/${selectedSidebarAccountId}/extract-credentials`, {
+                    method: "POST"
+                });
+                const data = await res.json();
+                if (res.ok && data.status === "success") {
+                    showToast(`✅ ${data.message || "已从浏览器提取并验证通过"}`, "success");
+                    loadSidebarAccounts();
+                    refreshAllAccountDropdowns();
+                } else {
+                    showToast(data.detail || data.message || "提取凭证失败", "error");
+                }
+            } catch (err) {
+                showToast(`提取凭证异常: ${err.message}`, "error");
+            }
+        });
+    }
+
+    const btnVerifyCreds = document.getElementById("btn-sidebar-verify-creds");
+    if (btnVerifyCreds) {
+        btnVerifyCreds.addEventListener("click", async () => {
+            if (!selectedSidebarAccountId) return;
+            showToast(`正在测试账号 [${selectedSidebarAccountId}] 协议连通性...`, "info");
+            try {
+                const res = await fetch(`${API_BASE}/api/biji/accounts/${selectedSidebarAccountId}/verify`, {
+                    method: "POST"
+                });
+                const data = await res.json();
+                if (res.ok && data.status === "success") {
+                    showToast(`✅ ${data.message || "协议连通性验证通过"}`, "success");
+                    loadSidebarAccounts();
+                    refreshAllAccountDropdowns();
+                } else {
+                    showToast(data.detail || data.message || "协议验证失败", "error");
+                }
+            } catch (err) {
+                showToast(`验证请求出错: ${err.message}`, "error");
+            }
+        });
+    }
+
+    const btnCopyF12 = document.getElementById("btn-sidebar-copy-f12");
+    if (btnCopyF12) {
+        btnCopyF12.addEventListener("click", async () => {
+            const codeText = document.getElementById("sidebar-biji-f12-code")?.innerText || "";
+            if (!codeText) return;
+            try {
+                if (navigator.clipboard && window.isSecureContext) {
+                    await navigator.clipboard.writeText(codeText);
+                } else {
+                    const ta = document.createElement("textarea");
+                    ta.value = codeText;
+                    ta.style.position = "fixed";
+                    ta.style.opacity = "0";
+                    document.body.appendChild(ta);
+                    ta.select();
+                    document.execCommand("copy");
+                    document.body.removeChild(ta);
+                }
+                showToast("✓ 已复制 F12 提取脚本，打开 biji.com 按 F12 粘贴到 Console 运行即可", "success");
+            } catch (err) {
+                showToast(`复制失败: ${err.message}`, "error");
+            }
+        });
+    }
+
     // 思维模型快速添加表单提交
     const quickForm = document.getElementById("quick-knowledge-form");
     if (quickForm) {
@@ -386,6 +499,36 @@ function setupEventListeners() {
         });
     }
 
+    // 手动抓取该博主全部作品按钮（传 max_videos=0）
+    const btnSyncCrawlerAll = document.getElementById("btn-sync-crawler-all");
+    if (btnSyncCrawlerAll) {
+        btnSyncCrawlerAll.addEventListener("click", () => {
+            if (!activeBloggerName) {
+                showToast("未选定当前激活的博主！", "error");
+                return;
+            }
+            if (!confirm(`确定要手动抓取博主“${activeBloggerName}”的全部历史作品吗？\n\n若系统设置已开启『跳过已抓取视频』，将自动跳过已入库视频，仅补抓尚未抓取的历史作品。`)) {
+                return;
+            }
+            showToast(`已将博主“${activeBloggerName}”的全部作品抓取任务提交至后台队列...`, "info");
+            fetch(`${API_BASE}/api/crawl/run?blogger=${encodeURIComponent(activeBloggerName)}&max_videos=0`, { method: "POST" })
+                .then(res => res.json())
+                .then(json => {
+                    if (json.status === "success" && json.task_id) {
+                        showToast(`已加入全量抓取队列！您可以在‘任务日志’页查看进度。`, "success");
+                        if (currentTab === "logs") {
+                            loadSettingsPageTasks();
+                        }
+                    } else {
+                        throw new Error(json.message || "后端任务创建失败");
+                    }
+                })
+                .catch(err => {
+                    showToast(`启动全部作品抓取失败: ${err.message}`, "error");
+                });
+        });
+    }
+
     // 系统设置页面专属事件绑定
     const settingsForm = document.getElementById("system-settings-form");
     if (settingsForm) {
@@ -402,11 +545,6 @@ function setupEventListeners() {
         btnCancelAllQueued.addEventListener("click", handleCancelAllQueuedClick);
     }
     
-    const btnClearHistory = document.getElementById("btn-clear-history");
-    if (btnClearHistory) {
-        btnClearHistory.addEventListener("click", handleClearHistoryClick);
-    }
-    
     const btnTranscribeNow = document.getElementById("btn-transcribe-now");
     if (btnTranscribeNow) {
         btnTranscribeNow.addEventListener("click", handleTranscribeNowClick);
@@ -416,53 +554,87 @@ function setupEventListeners() {
     if (btnTestFeishu) {
         btnTestFeishu.addEventListener("click", handleTestFeishuClick);
     }
-    
-    // 绑定任务日志类型的分页选项卡点击切换事件
-    const btnTabSync = document.getElementById("task-tab-sync");
-    const btnTabTranscribe = document.getElementById("task-tab-transcribe");
-    const btnTabAgent = document.getElementById("task-tab-agent");
-    
-    const switchTaskTabStyle = (activeTab) => {
-        const tabs = [
-            { el: btnTabSync, key: "sync" },
-            { el: btnTabTranscribe, key: "transcribe" },
-            { el: btnTabAgent, key: "agent" }
-        ];
-        tabs.forEach(t => {
-            if (!t.el) return;
-            if (t.key === activeTab) {
-                t.el.style.color = "var(--accent-primary)";
-                t.el.style.borderBottom = "2px solid var(--accent-primary)";
+
+    // 系统设置页 CLI 模型选择器与自定义输入框联动 + 拉取可用列表
+    const settingGoogleSelect = document.getElementById("setting-google-model");
+    const settingGoogleCustom = document.getElementById("setting-google-model-custom");
+    if (settingGoogleSelect && settingGoogleCustom) {
+        settingGoogleSelect.addEventListener("change", (e) => {
+            if (e.target.value === "custom") {
+                settingGoogleCustom.style.display = "inline-block";
+                settingGoogleCustom.focus();
             } else {
-                t.el.style.color = "var(--ink-secondary)";
-                t.el.style.borderBottom = "none";
+                settingGoogleCustom.style.display = "none";
             }
         });
-    };
+    }
 
-    if (btnTabSync) {
-        btnTabSync.addEventListener("click", () => {
-            currentTaskTab = "sync";
-            switchTaskTabStyle("sync");
-            loadSettingsPageTasks();
+    const settingOpenaiSelect = document.getElementById("setting-openai-cli-model");
+    const settingOpenaiCustom = document.getElementById("setting-openai-cli-model-custom");
+    if (settingOpenaiSelect && settingOpenaiCustom) {
+        settingOpenaiSelect.addEventListener("change", (e) => {
+            if (e.target.value === "custom") {
+                settingOpenaiCustom.style.display = "inline-block";
+                settingOpenaiCustom.focus();
+            } else {
+                settingOpenaiCustom.style.display = "none";
+            }
         });
     }
-    if (btnTabTranscribe) {
-        btnTabTranscribe.addEventListener("click", () => {
-            currentTaskTab = "transcribe";
-            switchTaskTabStyle("transcribe");
-            loadSettingsPageTasks();
+
+    const btnSettingsFetchGoogle = document.getElementById("btn-settings-fetch-google-models");
+    if (btnSettingsFetchGoogle && settingGoogleSelect) {
+        btnSettingsFetchGoogle.addEventListener("click", async () => {
+            btnSettingsFetchGoogle.disabled = true;
+            btnSettingsFetchGoogle.textContent = "拉取中...";
+            try {
+                const res = await fetch(`${API_BASE}/api/auth/cli/models?provider=google`);
+                const data = await res.json();
+                if (data.status === "success" && Array.isArray(data.models) && data.models.length > 0) {
+                    const prevVal = settingGoogleSelect.value === "custom" ? (settingGoogleCustom?.value || "").trim() : settingGoogleSelect.value;
+                    populateCliModelSelect(settingGoogleSelect, settingGoogleCustom, data.model_items || data.models, prevVal, "跟随 agy 内置默认 (自动校验)");
+                    showToast(`已获取 ${data.models.length} 个 Google CLI 模型`, "success");
+                } else {
+                    showToast(`获取失败: ${data.message || "请检查 agy 登录态或代理"}`, "error");
+                }
+            } catch (err) {
+                showToast(`拉取模型异常: ${err.message}`, "error");
+            } finally {
+                btnSettingsFetchGoogle.disabled = false;
+                btnSettingsFetchGoogle.textContent = "拉取模型";
+            }
         });
     }
-    if (btnTabAgent) {
-        btnTabAgent.addEventListener("click", () => {
-            currentTaskTab = "agent";
-            switchTaskTabStyle("agent");
-            loadSettingsPageTasks();
+
+    const btnSettingsFetchOpenai = document.getElementById("btn-settings-fetch-openai-models");
+    if (btnSettingsFetchOpenai && settingOpenaiSelect) {
+        btnSettingsFetchOpenai.addEventListener("click", async () => {
+            btnSettingsFetchOpenai.disabled = true;
+            btnSettingsFetchOpenai.textContent = "拉取中...";
+            try {
+                const res = await fetch(`${API_BASE}/api/auth/cli/models?provider=openai`);
+                const data = await res.json();
+                if (data.status === "success" && Array.isArray(data.models) && data.models.length > 0) {
+                    const prevVal = settingOpenaiSelect.value === "custom" ? (settingOpenaiCustom?.value || "").trim() : settingOpenaiSelect.value;
+                    populateCliModelSelect(settingOpenaiSelect, settingOpenaiCustom, data.model_items || data.models, prevVal, "跟随 codex 内置默认");
+                    showToast(`已获取 ${data.models.length} 个 OpenAI CLI 模型`, "success");
+                } else {
+                    showToast(`获取失败: ${data.message || "请检查 OpenAI 配置"}`, "error");
+                }
+            } catch (err) {
+                showToast(`拉取模型异常: ${err.message}`, "error");
+            } finally {
+                btnSettingsFetchOpenai.disabled = false;
+                btnSettingsFetchOpenai.textContent = "拉取模型";
+            }
         });
     }
 
     // 智能体环境诊断与安装事件绑定
+    const btnCliCheckUpdates = document.getElementById("btn-cli-check-updates");
+    if (btnCliCheckUpdates) {
+        btnCliCheckUpdates.addEventListener("click", checkCLIVersions);
+    }
     const btnCliRefreshDiag = document.getElementById("btn-cli-refresh-diag");
     if (btnCliRefreshDiag) {
         btnCliRefreshDiag.addEventListener("click", runCLIDiagnostics);
@@ -482,6 +654,16 @@ function setupEventListeners() {
     const btnOpenaiCliUpgrade = document.getElementById("btn-openai-cli-upgrade");
     if (btnOpenaiCliUpgrade) {
         btnOpenaiCliUpgrade.addEventListener("click", () => triggerCLIInstall("openai", "upgrade"));
+    }
+
+    // 抖音协议库更新检测与一键更新按钮
+    const btnSpiderCheck = document.getElementById("btn-spider-check-update");
+    if (btnSpiderCheck) {
+        btnSpiderCheck.addEventListener("click", checkDouyinSpiderUpdate);
+    }
+    const btnSpiderUpdate = document.getElementById("btn-spider-do-update");
+    if (btnSpiderUpdate) {
+        btnSpiderUpdate.addEventListener("click", triggerDouyinSpiderUpdate);
     }
 
     // 智能体授权 终端登录与 Token 页面事件绑定
@@ -539,25 +721,23 @@ function setupEventListeners() {
             let modelVal = selectGoogleModel.value;
             if (modelVal === "custom") {
                 modelVal = inputGoogleModelCustom.value.trim();
-            }
-            if (!modelVal) {
-                showToast("模型名称不能为空！", "error");
-                return;
+                if (!modelVal) {
+                    showToast("自定义模型名称不能为空！", "error");
+                    return;
+                }
             }
             try {
-                // 读取全部设置
                 const resGet = await fetch(`${API_BASE}/api/settings`);
                 const settings = await resGet.json();
                 settings.google_model = modelVal;
-                
-                // 保存
+
                 const resPut = await fetch(`${API_BASE}/api/settings`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(settings)
                 });
                 if (resPut.ok) {
-                    showToast(`Google 运行模型已成功设置为: ${modelVal}`, "success");
+                    showToast(`Google 运行模型已成功设置为: ${modelVal || "跟随 CLI 默认"}`, "success");
                 } else {
                     showToast("模型设置保存失败", "error");
                 }
@@ -576,23 +756,8 @@ function setupEventListeners() {
                 const res = await fetch(`${API_BASE}/api/auth/cli/models?provider=google`);
                 const data = await res.json();
                 if (data.status === "success" && data.models && data.models.length > 0) {
-                    selectGoogleModel.innerHTML = "";
-                    data.models.forEach(model => {
-                        const opt = document.createElement("option");
-                        opt.value = model;
-                        opt.textContent = model;
-                        selectGoogleModel.appendChild(opt);
-                    });
-                    const optCustom = document.createElement("option");
-                    optCustom.value = "custom";
-                    optCustom.textContent = "-- 自定义模型名称 --";
-                    selectGoogleModel.appendChild(optCustom);
-                    
-                    if (inputGoogleModelCustom) {
-                        inputGoogleModelCustom.value = "";
-                        inputGoogleModelCustom.style.display = "none";
-                    }
-                    
+                    const prevVal = selectGoogleModel.value === "custom" ? (inputGoogleModelCustom?.value || "").trim() : selectGoogleModel.value;
+                    populateCliModelSelect(selectGoogleModel, inputGoogleModelCustom, data.model_items || data.models, prevVal, "跟随 agy 内置默认 (自动校验)");
                     showToast("Google 可用模型列表拉取成功！", "success");
                 } else {
                     const failMsg = data.message || "获取模型列表失败，请检查登录态或网络代理";
@@ -622,23 +787,8 @@ function setupEventListeners() {
                 const res = await fetch(`${API_BASE}/api/auth/cli/models?provider=openai`);
                 const data = await res.json();
                 if (data.status === "success" && data.models && data.models.length > 0) {
-                    selectOpenaiModel.innerHTML = "";
-                    data.models.forEach(model => {
-                        const opt = document.createElement("option");
-                        opt.value = model;
-                        opt.textContent = model;
-                        selectOpenaiModel.appendChild(opt);
-                    });
-                    const optCustom = document.createElement("option");
-                    optCustom.value = "custom";
-                    optCustom.textContent = "-- 自定义模型名称 --";
-                    selectOpenaiModel.appendChild(optCustom);
-                    
-                    if (inputOpenaiModelCustom) {
-                        inputOpenaiModelCustom.value = "";
-                        inputOpenaiModelCustom.style.display = "none";
-                    }
-                    
+                    const prevVal = selectOpenaiModel.value === "custom" ? (inputOpenaiModelCustom?.value || "").trim() : selectOpenaiModel.value;
+                    populateCliModelSelect(selectOpenaiModel, inputOpenaiModelCustom, data.model_items || data.models, prevVal, "跟随 codex 内置默认");
                     showToast("OpenAI 可用模型列表拉取成功！", "success");
                 } else {
                     const failMsg = data.message || "获取模型列表失败，请检查 API Key 与 Base URL 配置";
@@ -670,10 +820,10 @@ function setupEventListeners() {
             let modelVal = selectOpenaiModel.value;
             if (modelVal === "custom") {
                 modelVal = inputOpenaiModelCustom.value.trim();
-            }
-            if (!modelVal) {
-                showToast("模型名称不能为空！", "error");
-                return;
+                if (!modelVal) {
+                    showToast("自定义模型名称不能为空！", "error");
+                    return;
+                }
             }
             try {
                 const resGet = await fetch(`${API_BASE}/api/settings`);
@@ -686,7 +836,7 @@ function setupEventListeners() {
                     body: JSON.stringify(settings)
                 });
                 if (resPut.ok) {
-                    showToast(`OpenAI 运行模型已成功设置为: ${modelVal}`, "success");
+                    showToast(`OpenAI 运行模型已成功设置为: ${modelVal || "跟随 CLI 默认"}`, "success");
                 } else {
                     showToast("模型设置保存失败", "error");
                 }
@@ -699,8 +849,8 @@ function setupEventListeners() {
 
     // 博主详情内页 Tab 点击事件
     document.querySelectorAll(".inner-tab").forEach(tab => {
-        tab.addEventListener("click", (e) => {
-            const detailTabId = e.target.getAttribute("data-detail-tab");
+        tab.addEventListener("click", () => {
+            const detailTabId = tab.getAttribute("data-detail-tab");
             if (!detailTabId) return;
             switchBloggerDetailTab(detailTabId);
         });
@@ -736,12 +886,13 @@ function setupEventListeners() {
             fetch(`${API_BASE}/api/biji/sync`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ account_id: "account_01", max_posts: 20 })
+                body: JSON.stringify({ account_id: "all", max_posts: 20 })
             })
             .then(res => res.json())
             .then(json => {
                 if (json.status === "success") {
-                    showToast(`⚡ 得到文案同步任务已启动！正在跳至【任务日志】查看实时输出与二维码...`, "success");
+                    const modeLabel = json.mode === "protocol" ? "协议模式" : "浏览器模式";
+                    showToast(`⚡ 得到文案同步任务已启动 (${modeLabel})！正在跳至【任务日志】查看实时进度...`, "success");
                     switchTab("logs");
                     setTimeout(() => {
                         if (typeof loadLogsPageData === "function") {
@@ -956,12 +1107,24 @@ function setupEventListeners() {
         });
     }
     bindCopyBtn("btn-copy-skill", "ai-skill-content");
-    bindCopyBtn("btn-copy-soul",  "ai-soul-content");
 
-    // AI 探索探索发散领域按钮
+    // AI 探索发散领域按钮与抖音协议实搜按钮
     const btnRefreshNiches = document.getElementById("btn-refresh-niches");
     if (btnRefreshNiches) {
         btnRefreshNiches.addEventListener("click", handleRefreshNichesClick);
+    }
+    const btnDyProtocolSearch = document.getElementById("btn-dy-protocol-search");
+    if (btnDyProtocolSearch) {
+        btnDyProtocolSearch.addEventListener("click", () => runDouyinProtocolSearch());
+    }
+    const inputDySearchKeyword = document.getElementById("input-dy-search-keyword");
+    if (inputDySearchKeyword) {
+        inputDySearchKeyword.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+                e.preventDefault();
+                runDouyinProtocolSearch();
+            }
+        });
     }
 }
 
@@ -987,59 +1150,74 @@ function showToast(message, type = "info") {
     
     container.appendChild(toast);
     
-    // 绑定关闭按钮
-    toast.querySelector(".toast-close").addEventListener("click", () => {
-        gsap.to(toast, {
-            opacity: 0,
-            y: -10,
-            duration: 0.2,
-            onComplete: () => toast.remove()
-        });
-    });
-    
-    // GSAP 飞入动画
-    gsap.to(toast, {
-        opacity: 1,
-        y: 0,
-        duration: 0.35,
-        ease: "power2.out"
-    });
-    
-    // 4秒后自动移除
-    setTimeout(() => {
-        if (toast.parentNode) {
+    const removeToast = () => {
+        if (!toast.parentNode) return;
+        if (canUseGsapMotion()) {
             gsap.to(toast, {
                 opacity: 0,
                 y: -10,
                 duration: 0.2,
                 onComplete: () => toast.remove()
             });
+        } else {
+            toast.remove();
         }
-    }, 4000);
+    };
+
+    // 绑定关闭按钮
+    toast.querySelector(".toast-close").addEventListener("click", removeToast);
+    
+    // 飞入动画 (无 GSAP 时直接显示)
+    if (canUseGsapMotion()) {
+        gsap.to(toast, {
+            opacity: 1,
+            y: 0,
+            duration: 0.35,
+            ease: "power2.out"
+        });
+    } else {
+        toast.style.opacity = "1";
+        toast.style.transform = "translateY(0)";
+    }
+    
+    // 4秒后自动移除
+    setTimeout(removeToast, 4000);
 }
 
 // 5. 核心：单页面应用 (SPA) Tab 切换控制与 GSAP 动画
-function switchTab(tabId) {
-    if (currentTab === tabId && document.getElementById(`page-${tabId}`).classList.contains("active")) {
+function switchTab(tabId, force = false) {
+    const prevSection = document.querySelector(".page-section.active");
+    const nextSection = document.getElementById(`page-${tabId}`);
+    if (!nextSection) return;
+
+    if (currentTab === tabId && nextSection.classList.contains("active")) {
+        if (force) {
+            loadTabData(tabId);
+        }
         return;
     }
 
-    const prevSection = document.querySelector(".page-section.active");
-    const nextSection = document.getElementById(`page-${tabId}`);
-    
-    if (!nextSection) return;
-
+    const prevTab = currentTab;
     currentTab = tabId;
+    if (prevTab === "logs" && tabId !== "logs" && typeof stopTaskLogsPolling === "function") {
+        stopTaskLogsPolling();
+    }
 
     // 切换导航按钮高亮状态
     document.querySelectorAll(".nav-tab").forEach(btn => btn.classList.remove("active"));
     const activeNav = document.querySelector(`.nav-tab[data-tab="${tabId}"]`);
     if (activeNav) activeNav.classList.add("active");
 
-    // GSAP 动画过渡 (如果系统启用减少动画，则降级为无缝切换)
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || !prevSection) {
-        if (prevSection) prevSection.classList.remove("active");
+    // GSAP 动画过渡 (如果未加载 GSAP 或系统启用减少动画，则降级为无缝切换)
+    if (!canUseGsapMotion() || !prevSection) {
+        if (prevSection) {
+            prevSection.classList.remove("active");
+            prevSection.style.opacity = "";
+            prevSection.style.transform = "";
+        }
         nextSection.classList.add("active");
+        nextSection.style.opacity = "";
+        nextSection.style.transform = "";
         loadTabData(tabId);
     } else {
         gsap.to(prevSection, {
@@ -1049,6 +1227,8 @@ function switchTab(tabId) {
             ease: "power2.in",
             onComplete: () => {
                 prevSection.classList.remove("active");
+                prevSection.style.opacity = "";
+                prevSection.style.transform = "";
                 nextSection.classList.add("active");
                 
                 // 加载目标页数据
@@ -1070,7 +1250,6 @@ function loadTabData(tabId) {
 
     switch (tabId) {
         case "dashboard":
-            loadNichesExploration();
             break;
         case "knowledge":
             loadKnowledgeBaseData();
@@ -1080,8 +1259,13 @@ function loadTabData(tabId) {
                 showBloggerSubview("list");
             }
             break;
-        case "news":
-            loadIndustryNewsData();
+        case "my-accounts":
+            if (typeof loadMyAccountsPageData === "function") {
+                loadMyAccountsPageData();
+            }
+            break;
+        case "explore":
+            loadNichesExploration();
             break;
         case "trending":
             loadTrendingTopicsData();
@@ -1105,6 +1289,35 @@ function loadTabData(tabId) {
 }
 
 let selectedSidebarAccountId = "account_01";
+let _sidebarAccountsCache = [];
+
+function syncSidebarCredPanel(acc) {
+    const statusEl = document.getElementById("sidebar-biji-cred-status");
+    const rtInput = document.getElementById("sidebar-input-refresh-token");
+    const devInput = document.getElementById("sidebar-input-device-id");
+    const proxyInput = document.getElementById("sidebar-input-biji-proxy");
+    if (!acc) return;
+
+    if (statusEl) {
+        if (acc.has_credentials) {
+            const preview = acc.refresh_token_preview || "已配置";
+            const uidStr = acc.user_id ? ` | UID:${acc.user_id}` : "";
+            statusEl.style.color = "#4a8a5f";
+            statusEl.textContent = `🔑 ${preview}${uidStr}`;
+        } else {
+            statusEl.style.color = "#c94f3b";
+            statusEl.textContent = "⚪ 未配凭证";
+        }
+    }
+    if (rtInput) {
+        rtInput.value = "";
+        rtInput.placeholder = acc.refresh_token_preview
+            ? `已保存 (${acc.refresh_token_preview})，留空保持不变`
+            : "粘贴 localStorage.getItem('refresh_token')";
+    }
+    if (devInput) devInput.value = acc.device_id || "";
+    if (proxyInput) proxyInput.value = acc.proxy_url || "";
+}
 
 function loadTabNoVncData() {
     const iframe = document.getElementById("tab-novnc-iframe");
@@ -1137,6 +1350,7 @@ async function loadSidebarAccounts() {
         ]);
 
         const accounts = accRes.accounts || [];
+        _sidebarAccountsCache = accounts;
         const activeSessions = sessRes.sessions || {};
 
         container.innerHTML = "";
@@ -1169,11 +1383,14 @@ async function loadSidebarAccounts() {
             } else {
                 badgeHtml = `<span style="font-size: 0.7rem; color: #c94f3b;">🔴 需登录</span>`;
             }
+            const credBadgeHtml = acc.has_credentials
+                ? `<span style="font-size: 0.68rem; color: #4a8a5f; margin-left: 0.3rem;">🔑 协议就绪</span>`
+                : `<span style="font-size: 0.68rem; color: var(--ink-tertiary); margin-left: 0.3rem;">⚪ 未配凭证</span>`;
 
             card.innerHTML = `
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.25rem;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.25rem; gap: 0.25rem;">
                     <span style="font-weight: bold; font-size: 0.88rem; color: var(--ink-primary);">${alias}</span>
-                    ${badgeHtml}
+                    <span>${badgeHtml}${credBadgeHtml}</span>
                 </div>
                 <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.72rem; color: var(--ink-tertiary); font-family: var(--font-mono);">
                     <span>ID: ${accId}</span>
@@ -1185,13 +1402,14 @@ async function loadSidebarAccounts() {
                 selectedSidebarAccountId = accId;
                 const aliasInput = document.getElementById("sidebar-input-alias");
                 if (aliasInput) aliasInput.value = alias;
+                syncSidebarCredPanel(acc);
                 loadSidebarAccounts();
             });
 
             container.appendChild(card);
         });
 
-        // 默认匹配更新输入框
+        // 默认匹配更新输入框与协议凭证面板
         const selectedAcc = accounts.find(a => a.account_id === selectedSidebarAccountId) || accounts[0];
         if (selectedAcc) {
             selectedSidebarAccountId = selectedAcc.account_id;
@@ -1199,6 +1417,7 @@ async function loadSidebarAccounts() {
             if (aliasInput) {
                 aliasInput.value = selectedAcc.alias_name || selectedAcc.nickname || selectedAcc.account_id;
             }
+            syncSidebarCredPanel(selectedAcc);
         }
     } catch (err) {
         console.error("加载侧边栏账号失败:", err);
@@ -1224,7 +1443,7 @@ async function fetchDashboardStats() {
             const d = json.data;
             document.getElementById("stat-k-count").innerText = d.knowledge_count;
             document.getElementById("stat-b-count").innerText = d.bloggers_count;
-            document.getElementById("stat-n-count").innerText = d.news_count;
+            document.getElementById("stat-n-count").innerText = d.niches_count !== undefined ? d.niches_count : d.news_count;
             document.getElementById("stat-t-count").innerText = d.trending_count;
         }
     } catch (e) {
@@ -1312,7 +1531,7 @@ async function loadKnowledgeBaseData(niche = null, query = null) {
             container.appendChild(card);
         });
 
-        if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        if (canUseGsapMotion()) {
             gsap.from(".k-card", {
                 opacity: 0,
                 y: 15,
@@ -1418,17 +1637,28 @@ function toggleAddBloggerForm() {
 
     if (container.style.display === "none") {
         container.style.display = "block";
-        gsap.fromTo(container, { opacity: 0, y: -10 }, { opacity: 1, y: 0, duration: 0.3, ease: "power2.out" });
+        if (canUseGsapMotion()) {
+            gsap.fromTo(container, { opacity: 0, y: -10 }, { opacity: 1, y: 0, duration: 0.3, ease: "power2.out" });
+        } else {
+            container.style.opacity = "1";
+            container.style.transform = "";
+        }
     } else {
-        gsap.to(container, {
-            opacity: 0,
-            y: -10,
-            duration: 0.2,
-            ease: "power2.in",
-            onComplete: () => {
-                container.style.display = "none";
-            }
-        });
+        if (canUseGsapMotion()) {
+            gsap.to(container, {
+                opacity: 0,
+                y: -10,
+                duration: 0.2,
+                ease: "power2.in",
+                onComplete: () => {
+                    container.style.display = "none";
+                }
+            });
+        } else {
+            container.style.display = "none";
+            container.style.opacity = "";
+            container.style.transform = "";
+        }
     }
 }
 
@@ -1439,9 +1669,10 @@ async function loadBijiAccountsList() {
         const res = await fetch(`${API_BASE}/api/biji/accounts`);
         const json = await res.json();
         if (json.status === "success" && json.accounts) {
-            accountSelect.innerHTML = json.accounts.map(acc => 
-                `<option value="${acc.account_id}">${acc.alias_name || acc.account_id} (${acc.status === 'LOGGED_IN' ? '已就绪' : '新账号'})</option>`
-            ).join("") + `<option value="new">➕ 新增得到账号...</option>`;
+            accountSelect.innerHTML = json.accounts.map(acc => {
+                const readyLabel = acc.has_credentials ? '协议就绪' : (acc.status === 'LOGGED_IN' ? '已就绪' : '新账号');
+                return `<option value="${acc.account_id}">${acc.alias_name || acc.account_id} (${readyLabel})</option>`;
+            }).join("") + `<option value="new">➕ 新增得到账号...</option>`;
             
             if (json.accounts.length > 0) {
                 loadBijiTopicsForAccount(json.accounts[0].account_id);
@@ -1750,7 +1981,7 @@ async function loadBloggersList() {
 
         switchBloggerLayout(bloggerLayoutMode);
 
-        if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        if (canUseGsapMotion()) {
             if (bloggerLayoutMode === "table") {
                 gsap.from("#table-bloggers-management tbody tr", {
                     opacity: 0,
@@ -1940,93 +2171,40 @@ async function loadAllWorksTimeline() {
             const tr = document.createElement("tr");
             tr.setAttribute("id", `timeline-row-${note.id}`);
             const pubTime = note.published_at ? note.published_at.substring(5, 16) : "—";
-            
+            const hasSum = Boolean((note.summary || note.cleaned_summary || "").trim());
+            const sumBadge = hasSum ? `<div class="note-title-badges"><span class="note-meta-badge">AI 摘要</span></div>` : "";
+
             tr.innerHTML = `
                 <td><span style="font-size: 0.85rem; color: var(--ink-secondary); font-weight: 500;">${pubTime}</span></td>
                 <td><strong style="color: var(--ink-primary);">${note.blogger_name}</strong></td>
-                <td><div style="font-weight: 500; font-family: var(--font-serif);">${note.title}</div></td>
+                <td>
+                    <div style="font-weight: 500; font-family: var(--font-serif);">${note.title}</div>
+                    ${sumBadge}
+                </td>
                 <td><span style="font-size: 0.8rem; background-color: var(--bg-secondary); padding: 0.15rem 0.4rem;">${note.type === 'video' ? '视频' : '图文'}</span></td>
                 <td style="color: var(--accent-primary); font-family: var(--font-serif);">${note.likes.toLocaleString()}</td>
                 <td>${note.collects.toLocaleString()}</td>
                 <td>${note.comments.toLocaleString()}</td>
                 <td>
-                    <button class="btn-text" style="color: var(--accent-primary); font-weight: 600;" onclick="toggleCommentsDrawer('${note.id}')">查看热评</button>
+                    <button class="btn-text" style="color: var(--accent-primary); font-weight: 600;" onclick="toggleCommentsDrawer('${note.id}', 'timeline')">展开详情</button>
                 </td>
             `;
             tbody.appendChild(tr);
 
-            // 折叠评论行
+            // 折叠内容与评论行
             const commentTr = document.createElement("tr");
             commentTr.className = "row-comments-drawer";
-            commentTr.setAttribute("id", `comments-drawer-${note.id}`);
-            
-            // 格式化正文/转录状态
-            let descHtml = "";
-            const isUrl = note.desc && (note.desc.startsWith("http://") || note.desc.startsWith("https://"));
-            const isFailed = note.desc && note.desc.startsWith("[转录失败]");
-            if (isUrl) {
-                if (note.is_transcribe === 0) {
-                    descHtml = `<span style="color: var(--ink-secondary); font-size: 0.82rem; font-style: italic;">🚫 语音转录已关闭 (直链: <a href="${note.desc}" target="_blank" style="color: var(--accent-primary); text-decoration: underline;">在新窗口播放</a>)</span>`;
-                } else {
-                    descHtml = `<span style="color: var(--ink-secondary); font-size: 0.82rem; font-style: italic;">⏳ 视频已导入，后台语音转录队列正在排队处理中... (直链: <a href="${note.desc}" target="_blank" style="color: var(--accent-primary); text-decoration: underline;">在新窗口播放</a>)</span>`;
-                }
-            } else if (isFailed) {
-                const cleanUrl = note.desc.includes("http") ? note.desc.substring(note.desc.indexOf("http")) : "#";
-                descHtml = `<span style="color: var(--accent-primary); font-size: 0.82rem; font-style: italic;">❌ 语音转译失败 (Whisper 服务繁忙)。原视频链接: <a href="${cleanUrl}" target="_blank" style="color: var(--accent-primary); text-decoration: underline;">点击去原视频播放</a></span>`;
-            } else {
-                descHtml = note.desc || "无描述文本";
-            }
-
-            let commentsHtml = "";
-            const commentsList = note.comments_list || [];
-            if (commentsList.length > 0) {
-                // 统一排序：按点赞数降序
-                commentsList.sort((a, b) => {
-                    const likesA = a.likeCount !== undefined ? Number(a.likeCount) : (a.likes !== undefined ? Number(a.likes) : 0);
-                    const likesB = b.likeCount !== undefined ? Number(b.likeCount) : (b.likes !== undefined ? Number(b.likes) : 0);
-                    return likesB - likesA;
-                });
-
-                commentsList.forEach(c => {
-                    const isAuthorBadge = c.is_author ? ` <span class="k-card-niche" style="font-size:0.65rem; padding: 0.05rem 0.25rem;">作者回复</span>` : "";
-                    const username = c.speaker || c.user || "匿名";
-                    const likes = c.likeCount !== undefined ? c.likeCount : (c.likes !== undefined ? c.likes : 0);
-                    
-                    commentsHtml += `
-                        <div class="drawer-comment-item">
-                            <div style="display: flex; justify-content: space-between; align-items: center;">
-                                <span class="drawer-comment-user">${username}${isAuthorBadge}：</span>
-                                <span style="font-size: 0.75rem; color: var(--ink-tertiary);">👍 ${likes}</span>
-                            </div>
-                            <div class="drawer-comment-content">${c.content}</div>
-                        </div>
-                    `;
-                });
-            } else {
-                commentsHtml = `<div class="lead-text" style="font-style: italic;">暂无采集到的热门评论，待后续脚本自动同步。</div>`;
-            }
-
+            commentTr.setAttribute("id", `comments-drawer-timeline-${note.id}`);
             commentTr.innerHTML = `
                 <td colspan="8">
-                    <div class="comments-drawer-inner" id="drawer-inner-${note.id}">
-                        <div style="margin-bottom: 1rem; padding-bottom: 1rem; border-bottom: 1px dashed var(--border-color);">
-                            <h4 class="comments-drawer-title" style="margin-bottom: 0.4rem;">作品文案 / 视频语音转录</h4>
-                            <p style="font-size: 0.85rem; line-height: 1.6; color: var(--ink-secondary); white-space: pre-wrap; margin-bottom: 0;">
-                                ${descHtml}
-                            </p>
-                        </div>
-                        <h4 class="comments-drawer-title">脱敏热门评论与作者互动监控</h4>
-                        <div class="drawer-comments-box">
-                            ${commentsHtml}
-                        </div>
-                    </div>
+                    ${typeof renderNoteDrawerInnerHtml === "function" ? renderNoteDrawerInnerHtml(note, "timeline") : ""}
                 </td>
             `;
             tbody.appendChild(commentTr);
         });
 
         // 动画
-        if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        if (canUseGsapMotion()) {
             gsap.from("#table-timeline-notes tbody tr", {
                 opacity: 0,
                 x: -10,
@@ -2140,6 +2318,9 @@ async function loadBloggerDetail(bloggerName) {
         renderBloggerWritingTab(data.distilled);
         renderBloggerCognitiveTab(data.distilled);
         
+        if (typeof loadBloggerAllWorks === "function") {
+            loadBloggerAllWorks(bloggerName);
+        }
         loadBloggerNotesList(bloggerName);
         
         // 异步读取物理蒸馏报告及创作指南
@@ -2150,43 +2331,41 @@ async function loadBloggerDetail(bloggerName) {
     }
 }
 
-// 异步从指定的物理 Skill 文件夹中加载并渲染 Markdown 文件 (SKILL.md / SOUL.md)
+// 从数据库与规范归档目录加载并渲染博主创作指南 (SKILL.md)
 async function loadMarkdownFile(bloggerName, fileType, mode) {
-    const contentDiv = document.getElementById(`ai-${fileType}-content`);
-    const emptyDiv = document.getElementById(`ai-${fileType}-empty`);
-    
+    if (fileType !== "skill") return;
+    const contentDiv = document.getElementById("ai-skill-content");
+    const emptyDiv = document.getElementById("ai-skill-empty");
+
     if (!contentDiv || !emptyDiv) return;
 
     contentDiv.innerHTML = "";
     contentDiv.style.display = "none";
     emptyDiv.style.display = "block";
-    
-    const folderSuffix = mode === "B" ? "创作基因.skill" : "创作指南.skill";
-    const filename = fileType === "soul" ? "SOUL.md" : "SKILL.md";
-    const displayLabel = fileType === "soul" ? "灵魂底稿 SOUL.md" : "创作指南 SKILL.md";
-    
-    emptyDiv.querySelector("p").innerHTML = `未检测到该博主的${displayLabel}文件（需生成并放置于 <code>output/${bloggerName}_${folderSuffix}/</code> 目录中）。`;
-    
+    emptyDiv.querySelector("p").innerHTML = `未检测到博主「${bloggerName}」的创作指南 <code>SKILL.md</code>（请先执行 🧪 AI 智能蒸馏）。`;
+
     try {
-        const url = `/output/${encodeURIComponent(bloggerName)}_${folderSuffix}/${filename}?t=${Date.now()}`;
+        const url = `${API_BASE}/api/bloggers/${encodeURIComponent(bloggerName)}/skill_md?mode=${encodeURIComponent(mode)}&t=${Date.now()}`;
         const res = await fetch(url);
         if (res.ok) {
-            const text = await res.text();
-            if (window.marked && typeof window.marked.parse === "function") {
-                contentDiv.innerHTML = window.marked.parse(text);
-            } else {
-                contentDiv.innerHTML = formatMarkdownFallback(text);
+            const payload = await res.json();
+            const text = payload.content || "";
+            if (payload.exists && text) {
+                contentDiv.innerHTML =
+                    window.marked && typeof window.marked.parse === "function"
+                        ? window.marked.parse(text)
+                        : formatMarkdownFallback(text);
+                contentDiv.dataset.rawMd = text;
+                contentDiv.style.display = "block";
+                emptyDiv.style.display = "none";
             }
-            contentDiv.dataset.rawMd = text;
-            contentDiv.style.display = "block";
-            emptyDiv.style.display = "none";
         }
     } catch (err) {
-        console.error(`Failed to load ${filename}`, err);
+        console.error("Failed to load SKILL.md", err);
     }
 }
 
-// 异步加载博主物理蒸馏文件并进行渲染
+// 异步加载博主蒸馏产物状态并进行渲染
 async function loadBloggerPhysicalFiles(bloggerName) {
     const reportBtn = document.getElementById("btn-open-ai-report");
     const diagnosisBtn = document.getElementById("btn-open-ai-diagnosis");
@@ -2201,7 +2380,6 @@ async function loadBloggerPhysicalFiles(bloggerName) {
     }
     
     try {
-        // 1. 检测并获取模式 A (对标) 的报告状态
         const resA = await fetch(`${API_BASE}/api/bloggers/${encodeURIComponent(bloggerName)}/files_status?mode=A&t=${Date.now()}`);
         const jsonA = await resA.json();
         if (jsonA.status === "success" && jsonA.data.report.exists) {
@@ -2211,7 +2389,6 @@ async function loadBloggerPhysicalFiles(bloggerName) {
             }
         }
         
-        // 2. 检测并获取模式 B (诊断) 的报告状态
         const resB = await fetch(`${API_BASE}/api/bloggers/${encodeURIComponent(bloggerName)}/files_status?mode=B&t=${Date.now()}`);
         const jsonB = await resB.json();
         if (jsonB.status === "success" && jsonB.data.report.exists) {
@@ -2221,15 +2398,9 @@ async function loadBloggerPhysicalFiles(bloggerName) {
             }
         }
         
-        // 3. 根据当前选中的模式，动态展示 Markdown 页签内容
         const skillToggle = document.querySelector('.mode-toggle-bar[data-toggle-target="skill"] .btn-mode-toggle.active');
         const activeSkillMode = skillToggle ? skillToggle.getAttribute('data-mode-val') : "A";
-        
-        const soulToggle = document.querySelector('.mode-toggle-bar[data-toggle-target="soul"] .btn-mode-toggle.active');
-        const activeSoulMode = soulToggle ? soulToggle.getAttribute('data-mode-val') : "A";
-        
         loadMarkdownFile(bloggerName, "skill", activeSkillMode);
-        loadMarkdownFile(bloggerName, "soul", activeSoulMode);
     } catch (e) {
         console.error("Failed to load blogger physical files", e);
     }
@@ -2306,10 +2477,12 @@ async function triggerBloggerDistillAgentPrompt(bloggerName, mode) {
         const json = await res.json();
         if (res.ok && json.status === "success") {
             showToast(json.message, "success");
-            // 延迟 1 秒跳转至任务日志页以展现 CLI 流式日志
+            // 延迟 1 秒跳转至任务日志中心并聚焦本次蒸馏任务
             setTimeout(() => {
                 switchTab("logs");
-                loadSettingsPageTasks();
+                if (typeof loadLogsPageData === "function") {
+                    loadLogsPageData(json.task_id || null);
+                }
             }, 1000);
         } else {
             showToast(`启动智能体失败: ${json.detail || json.message || "接口报错"}`, "error");
@@ -2351,7 +2524,9 @@ function renderBloggerOverviewTab(data) {
 }
 
 function renderCategoryChart(catStats) {
-    const ctx = document.getElementById("categoryChart").getContext("2d");
+    const canvasEl = document.getElementById("categoryChart");
+    if (!canvasEl || typeof Chart === "undefined") return;
+    const ctx = canvasEl.getContext("2d");
     
     if (categoryChartInstance) {
         categoryChartInstance.destroy();
@@ -2558,124 +2733,44 @@ async function loadBloggerNotesList(bloggerName) {
         data.forEach((note, index) => {
             const tr = document.createElement("tr");
             tr.setAttribute("id", `note-row-${note.id}`);
-            
+            const hasSum = Boolean((note.summary || note.cleaned_summary || "").trim());
+            const sumBadge = hasSum ? `<div class="note-title-badges"><span class="note-meta-badge">AI 摘要</span></div>` : "";
+
             const teardownBtnHtml = note.type === 'video' 
                 ? `<button class="btn-text" style="color: var(--accent-primary); font-weight: 600; margin-left: 0.5rem;" onclick="triggerVideoTeardown('${note.id}')">AI 拆解</button>`
                 : "";
 
             tr.innerHTML = `
                 <td><strong>${index + 1}</strong></td>
-                <td><div style="font-weight: 500; font-family: var(--font-serif);">${note.title}</div></td>
+                <td>
+                    <div style="font-weight: 500; font-family: var(--font-serif);">${note.title}</div>
+                    ${sumBadge}
+                </td>
                 <td><span style="font-size: 0.8rem; background-color: var(--bg-secondary); padding: 0.15rem 0.4rem;">${note.type === 'video' ? '视频' : '图文'}</span></td>
                 <td style="color: var(--accent-primary); font-family: var(--font-serif);">${note.likes.toLocaleString()}</td>
                 <td>${note.collects.toLocaleString()}</td>
                 <td>${note.comments.toLocaleString()}</td>
                 <td><span class="k-card-niche" style="font-size: 0.7rem; border-color: var(--ink-tertiary); color: var(--ink-secondary);">${note.category}</span></td>
                 <td>
-                    <button class="btn-text" style="color: var(--ink-secondary); font-weight: 600;" onclick="toggleCommentsDrawer('${note.id}')">查看热评</button>
+                    <button class="btn-text" style="color: var(--ink-secondary); font-weight: 600;" onclick="toggleCommentsDrawer('${note.id}', 'top')">展开详情</button>
                     ${teardownBtnHtml}
                 </td>
             `;
             tbody.appendChild(tr);
 
-
-            // 脱敏热评内嵌折叠行 (Inline comments drawer row)
+            // 脱敏热评与文案/摘要双 Tab 内嵌折叠行
             const commentTr = document.createElement("tr");
             commentTr.className = "row-comments-drawer";
-            commentTr.setAttribute("id", `comments-drawer-${note.id}`);
-            
-            // 格式化正文/转录状态
-            let descHtml = "";
-            const isUrl = note.desc && (note.desc.startsWith("http://") || note.desc.startsWith("https://"));
-            const isFailed = note.desc && note.desc.startsWith("[转录失败]");
-            if (isUrl) {
-                if (note.is_transcribe === 0) {
-                    descHtml = `<span style="color: var(--ink-secondary); font-size: 0.82rem; font-style: italic;">🚫 语音转录已关闭 (直链: <a href="${note.desc}" target="_blank" style="color: var(--accent-primary); text-decoration: underline;">在新窗口播放</a>)</span>`;
-                } else {
-                    descHtml = `<span style="color: var(--ink-secondary); font-size: 0.82rem; font-style: italic;">⏳ 视频已导入，后台语音转录队列正在排队处理中... (直链: <a href="${note.desc}" target="_blank" style="color: var(--accent-primary); text-decoration: underline;">在新窗口播放</a>)</span>`;
-                }
-            } else if (isFailed) {
-                const cleanUrl = note.desc.includes("http") ? note.desc.substring(note.desc.indexOf("http")) : "#";
-                descHtml = `<span style="color: var(--accent-primary); font-size: 0.82rem; font-style: italic;">❌ 语音转译失败 (Whisper 服务繁忙)。原视频链接: <a href="${cleanUrl}" target="_blank" style="color: var(--accent-primary); text-decoration: underline;">点击去原视频播放</a></span>`;
-            } else {
-                descHtml = note.desc || "无描述文本";
-            }
-
-            let commentsHtml = "";
-            const commentsList = note.comments_list || [];
-            if (commentsList.length > 0) {
-                // 统一排序：按点赞数降序
-                commentsList.sort((a, b) => {
-                    const likesA = a.likeCount !== undefined ? Number(a.likeCount) : (a.likes !== undefined ? Number(a.likes) : 0);
-                    const likesB = b.likeCount !== undefined ? Number(b.likeCount) : (b.likes !== undefined ? Number(b.likes) : 0);
-                    return likesB - likesA;
-                });
-
-                commentsList.forEach(c => {
-                    const isAuthorBadge = c.is_author ? ` <span class="k-card-niche" style="font-size:0.65rem; padding: 0.05rem 0.25rem;">作者回复</span>` : "";
-                    const username = c.speaker || c.user || "匿名";
-                    const likes = c.likeCount !== undefined ? c.likeCount : (c.likes !== undefined ? c.likes : 0);
-                    
-                    commentsHtml += `
-                        <div class="drawer-comment-item">
-                            <div style="display: flex; justify-content: space-between; align-items: center;">
-                                <span class="drawer-comment-user">${username}${isAuthorBadge}：</span>
-                                <span style="font-size: 0.75rem; color: var(--ink-tertiary);">👍 ${likes}</span>
-                            </div>
-                            <div class="drawer-comment-content">${c.content}</div>
-                        </div>
-                    `;
-                });
-            } else {
-                commentsHtml = `<div class="lead-text" style="font-style: italic;">暂无采集到的热门评论，待后续脚本自动同步。</div>`;
-            }
-
+            commentTr.setAttribute("id", `comments-drawer-top-${note.id}`);
             commentTr.innerHTML = `
                 <td colspan="8">
-                    <div class="comments-drawer-inner" id="drawer-inner-${note.id}">
-                        <div style="margin-bottom: 1rem; padding-bottom: 1rem; border-bottom: 1px dashed var(--border-color);">
-                            <h4 class="comments-drawer-title" style="margin-bottom: 0.4rem;">作品文案 / 视频语音转录</h4>
-                            <p style="font-size: 0.85rem; line-height: 1.6; color: var(--ink-secondary); white-space: pre-wrap; margin-bottom: 0;">
-                                ${descHtml}
-                            </p>
-                        </div>
-                        <h4 class="comments-drawer-title">脱敏热门评论与作者互动监控</h4>
-                        <div class="drawer-comments-box">
-                            ${commentsHtml}
-                        </div>
-                    </div>
+                    ${typeof renderNoteDrawerInnerHtml === "function" ? renderNoteDrawerInnerHtml(note, "top") : ""}
                 </td>
             `;
             tbody.appendChild(commentTr);
         });
     } catch (e) {
         tbody.innerHTML = `<tr><td colspan="8" style="color: var(--accent-primary)">笔记列表加载失败</td></tr>`;
-    }
-}
-
-// 折叠展开评论交互 (GSAP 驱动平滑下滑展开)
-function toggleCommentsDrawer(noteId) {
-    const innerDiv = document.getElementById(`drawer-inner-${noteId}`);
-    if (!innerDiv) return;
-
-    const isVisible = window.getComputedStyle(innerDiv).display !== "none";
-
-    if (isVisible) {
-        gsap.to(innerDiv, {
-            opacity: 0,
-            y: -10,
-            duration: 0.25,
-            ease: "power2.in",
-            onComplete: () => {
-                innerDiv.style.display = "none";
-            }
-        });
-    } else {
-        innerDiv.style.display = "block";
-        gsap.fromTo(innerDiv, 
-            { opacity: 0, y: -10 },
-            { opacity: 1, y: 0, duration: 0.35, ease: "power2.out" }
-        );
     }
 }
 
@@ -2702,7 +2797,7 @@ function renderBloggerCognitiveTab(dist) {
         container.appendChild(div);
     });
 
-    if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (canUseGsapMotion()) {
         gsap.from(".cognitive-item", {
             opacity: 0,
             x: -15,
@@ -2722,11 +2817,13 @@ function switchBloggerDetailTab(detailTabId) {
     const targetSection = document.getElementById(`detail-tab-${detailTabId}`);
     targetSection.classList.add("active");
 
-    if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (canUseGsapMotion()) {
         gsap.fromTo(targetSection,
             { opacity: 0 },
             { opacity: 1, duration: 0.35, ease: "power2.out" }
         );
+    } else {
+        targetSection.style.opacity = "";
     }
 }
 
@@ -2762,7 +2859,7 @@ async function loadIndustryNewsData() {
             container.appendChild(card);
         });
 
-        if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        if (canUseGsapMotion()) {
             gsap.from(".news-card", {
                 opacity: 0,
                 x: -10,
@@ -2777,117 +2874,61 @@ async function loadIndustryNewsData() {
 }
 
 // 11. 全网热搜逻辑 (Feed 4 - 支持分批按需懒加载 & 触底自动装载，杜绝卡顿与半透明)
-let trendingAllItems = [];
-let trendingRenderedCount = 0;
-const TRENDING_PAGE_SIZE = 5;
-let trendingObserver = null;
+// (全网热点近 3 天拉取、聚类与多维筛选逻辑已拆分至 web/frontend/modules/trending.js)
 
-async function loadTrendingTopicsData() {
-    const container = document.getElementById("trending-list-container");
-    container.innerHTML = `<div class="lead-text">查询热搜中...</div>`;
+// ==================================================================
+// 17. 系统设置与 CLI 默认模型同步逻辑（日志中心已拆分至 modules/task_logs.js）
+// ==================================================================
 
-    try {
-        const res = await fetch(`${API_BASE}/api/trending?t=${Date.now()}`);
-        const data = await res.json();
+function populateCliModelSelect(selectEl, customInputEl, modelsOrItems, currentVal, autoLabel = "跟随 CLI 内置默认") {
+    if (!selectEl) return;
+    const list = Array.isArray(modelsOrItems) ? modelsOrItems : [];
+    const cur = String(currentVal || "").trim();
 
-        if (!Array.isArray(data) || data.length === 0) {
-            container.innerHTML = `<div class="lead-text" style="font-style: italic;">暂无今日流量热词。</div>`;
-            return;
-        }
+    selectEl.innerHTML = "";
 
-        trendingAllItems = data;
-        trendingRenderedCount = 0;
-        container.innerHTML = "";
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "";
+    autoOpt.textContent = autoLabel;
+    selectEl.appendChild(autoOpt);
 
-        // 首次分批加载前 10 条，秒级极速渲染
-        renderNextBatchTrendingTopics();
-
-    } catch (e) {
-        container.innerHTML = `<div class="lead-text" style="color: var(--accent-primary);">流量热搜缓存获取失败。</div>`;
-    }
-}
-
-function renderNextBatchTrendingTopics() {
-    const container = document.getElementById("trending-list-container");
-    if (!container || !trendingAllItems.length) return;
-
-    // 清理旧的懒加载触发器按钮与 Sentinel
-    const oldBtnBox = document.getElementById("trending-lazy-btn-box");
-    if (oldBtnBox) oldBtnBox.remove();
-
-    const nextBatch = trendingAllItems.slice(trendingRenderedCount, trendingRenderedCount + TRENDING_PAGE_SIZE);
-    const newElements = [];
-
-    nextBatch.forEach((item, idx) => {
-        const globalRank = trendingRenderedCount + idx + 1;
-        const div = document.createElement("div");
-        div.className = "trending-item";
-        div.style.opacity = "1"; // 强锁定 100% 不会被遗留半透明遮罩
-        div.innerHTML = `
-            <div class="trending-item-left">
-                <span class="trending-rank" style="opacity: 1;">${globalRank}</span>
-                <a href="${item.url}" target="_blank" class="trending-title">${item.title}</a>
-            </div>
-            <div style="display: flex; gap: 0.5rem; align-items: center;">
-                <span style="font-size: 0.75rem; color: var(--ink-secondary); font-weight: 500;">${item.source}</span>
-                <span class="trending-heat">${item.heat}</span>
-            </div>
-        `;
-        container.appendChild(div);
-        newElements.push(div);
+    const seen = new Set([""]);
+    list.forEach((entry) => {
+        const id = typeof entry === "string" ? entry : String(entry?.id || "").trim();
+        const label = typeof entry === "string" ? entry : String(entry?.label || id).trim();
+        if (!id || seen.has(id)) return;
+        seen.add(id);
+        const opt = document.createElement("option");
+        opt.value = id;
+        opt.textContent = label && label !== id ? `${label} (${id})` : id;
+        selectEl.appendChild(opt);
     });
 
-    trendingRenderedCount += nextBatch.length;
+    const customOpt = document.createElement("option");
+    customOpt.value = "custom";
+    customOpt.textContent = "-- 自定义模型名称 --";
+    selectEl.appendChild(customOpt);
 
-    // 仅对新加载批次进行轻量动画，并在完成后清除所有 inline 遮罩样式（clearProps: "all"）
-    if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches && newElements.length > 0) {
-        gsap.fromTo(newElements, 
-            { opacity: 0.3, y: 8 },
-            { opacity: 1, y: 0, duration: 0.3, stagger: 0.03, ease: "power2.out", clearProps: "all" }
-        );
-    }
-
-    // 若依然有剩余未呈现热点，加入底端懒加载控件
-    if (trendingRenderedCount < trendingAllItems.length) {
-        const lazyBox = document.createElement("div");
-        lazyBox.id = "trending-lazy-btn-box";
-        lazyBox.style.cssText = "margin-top: 1.5rem; text-align: center; padding-bottom: 1.5rem;";
-        lazyBox.innerHTML = `
-            <button id="btn-load-more-trending" class="btn-text" style="border: 1px dashed var(--ink-secondary); padding: 0.5rem 1.5rem; font-size: 0.85rem; cursor: pointer; color: var(--accent-primary);">
-                👇 点击或向下滚动加载更多热搜 (已加载 ${trendingRenderedCount} / ${trendingAllItems.length} 条)
-            </button>
-            <div id="trending-lazy-sentinel" style="height: 10px; margin-top: 10px;"></div>
-        `;
-        container.appendChild(lazyBox);
-
-        const btnLoadMore = document.getElementById("btn-load-more-trending");
-        if (btnLoadMore) {
-            btnLoadMore.addEventListener("click", () => {
-                renderNextBatchTrendingTopics();
-            });
+    if (seen.has(cur)) {
+        selectEl.value = cur;
+        if (customInputEl) {
+            customInputEl.value = "";
+            customInputEl.style.display = "none";
         }
-
-        // 绑定 IntersectionObserver 实现触底无感自动懒加载
-        if ("IntersectionObserver" in window) {
-            if (trendingObserver) trendingObserver.disconnect();
-            trendingObserver = new IntersectionObserver((entries) => {
-                if (entries[0].isIntersecting) {
-                    trendingObserver.disconnect();
-                    renderNextBatchTrendingTopics();
-                }
-            }, { rootMargin: "150px" });
-
-            const sentinel = document.getElementById("trending-lazy-sentinel");
-            if (sentinel) trendingObserver.observe(sentinel);
+    } else if (cur) {
+        selectEl.value = "custom";
+        if (customInputEl) {
+            customInputEl.value = cur;
+            customInputEl.style.display = "inline-block";
+        }
+    } else {
+        selectEl.value = "";
+        if (customInputEl) {
+            customInputEl.value = "";
+            customInputEl.style.display = "none";
         }
     }
 }
-
-// ==================================================================
-// 17. 系统设置与任务队列相关前端逻辑
-// ==================================================================
-let activeConsoleTaskId = null;
-let consolePollInterval = null;
 
 async function loadSettingsPageData() {
     // 加载参数配置
@@ -2909,6 +2950,12 @@ async function loadSettingsPageData() {
         document.getElementById("setting-feishu-chat-id").value = settings.feishu_chat_id || "";
         document.getElementById("setting-feishu-app-id").value = settings.feishu_app_id || "";
         document.getElementById("setting-feishu-app-secret").value = settings.feishu_app_secret || "";
+        const hotspotsBaseEl = document.getElementById("setting-feishu-hotspots-base-token");
+        if (hotspotsBaseEl) hotspotsBaseEl.value = settings.feishu_hotspots_base_token || "";
+        const hotspotsDaysEl = document.getElementById("setting-feishu-hotspots-days");
+        if (hotspotsDaysEl) hotspotsDaysEl.value = settings.feishu_hotspots_days !== undefined ? settings.feishu_hotspots_days : 3;
+        const hotspotsHoursEl = document.getElementById("setting-feishu-hotspots-sync-hours");
+        if (hotspotsHoursEl) hotspotsHoursEl.value = String(settings.feishu_hotspots_sync_hours !== undefined ? settings.feishu_hotspots_sync_hours : 2);
         
         document.getElementById("setting-openai-key").value = settings.openai_api_key || "";
         document.getElementById("setting-openai-base").value = settings.openai_base_url || "https://api.openai.com/v1";
@@ -2918,264 +2965,45 @@ async function loadSettingsPageData() {
         document.getElementById("setting-google-login-cmd").value = settings.google_login_cmd || "antigravity login --no-browser";
         document.getElementById("setting-openai-login-cmd").value = settings.openai_login_cmd || "codex login --no-browser";
 
+        // CLI 默认调度与模型配置同步
+        const cliProvEl = document.getElementById("setting-cli-provider");
+        if (cliProvEl) cliProvEl.value = settings.cli_provider || "auto";
+        populateCliModelSelect(
+            document.getElementById("setting-google-model"),
+            document.getElementById("setting-google-model-custom"),
+            settings.google_models_list || [],
+            settings.google_model || "",
+            "跟随 agy 内置默认 (自动校验)"
+        );
+        populateCliModelSelect(
+            document.getElementById("setting-openai-cli-model"),
+            document.getElementById("setting-openai-cli-model-custom"),
+            settings.openai_models_list && settings.openai_models_list.length ? settings.openai_models_list : ["gpt-4o", "gpt-4o-mini", "o1-mini", "o3-mini"],
+            settings.openai_model || "gpt-4o",
+            "跟随 codex 内置默认"
+        );
+
+        const dyModeEl = document.getElementById("setting-douyin-crawl-mode");
+        if (dyModeEl) dyModeEl.value = settings.douyin_crawl_mode || "protocol";
+        const bijiModeEl = document.getElementById("setting-biji-sync-mode");
+        if (bijiModeEl) bijiModeEl.value = settings.biji_sync_mode || "protocol";
+        const dyCookieEl = document.getElementById("setting-douyin-cookie");
+        if (dyCookieEl) dyCookieEl.value = settings.douyin_cookie || "";
+        const dyMaxCommentsEl = document.getElementById("setting-douyin-max-comments");
+        if (dyMaxCommentsEl) dyMaxCommentsEl.value = settings.douyin_max_comments !== undefined ? settings.douyin_max_comments : 20;
+        const dySkipEl = document.getElementById("setting-douyin-skip-existing");
+        if (dySkipEl) dySkipEl.value = settings.douyin_skip_existing !== false ? "true" : "false";
+
+        // 初始化设置页分类导航与 GSAP 动效，并刷新抖音协议库版本状态
+        if (typeof initSettingsCategoryNav === "function") {
+            initSettingsCategoryNav();
+        }
+        loadDouyinSpiderStatus();
 
     } catch (e) {
         console.error("加载系统设置失败:", e);
         showToast("加载系统设置参数失败", "error");
     }
-}
-
-async function loadLogsPageData() {
-    // 加载队列任务列表
-    await loadSettingsPageTasks();
-}
-
-let currentTaskTab = "sync";
-
-async function loadSettingsPageTasks() {
-    try {
-        let url = `${API_BASE}/api/crawl/tasks`;
-        if (currentTaskTab === "transcribe") {
-            url = `${API_BASE}/api/transcribe/tasks`;
-        } else if (currentTaskTab === "agent") {
-            url = `${API_BASE}/api/agent/tasks`;
-        }
-        const res = await fetch(url);
-        const tasks = await res.json();
-        
-        const tbody = document.getElementById("queue-tasks-body");
-        if (!tbody) return;
-        
-        const headerEl = document.getElementById("queue-task-header-target");
-        if (headerEl) {
-            if (currentTaskTab === "sync") {
-                headerEl.textContent = "目标博主";
-            } else if (currentTaskTab === "transcribe") {
-                headerEl.textContent = "转录目标/视频";
-            } else {
-                headerEl.textContent = "智能体任务类型与目标";
-            }
-        }
-        
-        if (tasks.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--ink-secondary);">暂无任务记录</td></tr>`;
-            return;
-        }
-        
-        let hasActiveTasks = false;
-        
-        tbody.innerHTML = tasks.map(t => {
-            let statusText = "未知";
-            let badgeClass = "queued";
-            if (t.status === "queued") { statusText = "排队中"; badgeClass = "queued"; hasActiveTasks = true; }
-            else if (t.status === "running") { statusText = "进行中"; badgeClass = "running"; hasActiveTasks = true; }
-            else if (t.status === "success") { statusText = "成功"; badgeClass = "success"; }
-            else if (t.status === "failed") { statusText = "失败"; badgeClass = "failed"; }
-            
-            const dateStr = t.created_at ? new Date(t.created_at).toLocaleString() : "—";
-            
-            let displayBlogger = "";
-            if (currentTaskTab === "sync") {
-                displayBlogger = `<strong>${t.blogger === "all" ? "全部博主" : t.blogger}</strong>`;
-            } else if (currentTaskTab === "transcribe") {
-                const cleanTitle = t.title ? (t.title.length > 25 ? t.title.substring(0, 25) + "..." : t.title) : "无标题";
-                displayBlogger = `<div style="font-size:0.75rem; color:var(--ink-secondary); font-weight:normal; line-height:1.2;">${t.blogger}</div><strong style="line-height:1.3; display:block; margin-top:0.15rem;">${cleanTitle}</strong>`;
-            } else {
-                displayBlogger = `<strong>${t.blogger}</strong>`;
-            }
-            
-            const isSelected = activeConsoleTaskId === t.id;
-            const btnStyle = isSelected ? "border-color: var(--accent-primary); color: var(--accent-primary);" : "";
-            
-            let cancelBtnHtml = "";
-            if (t.status === "queued" || t.status === "running") {
-                cancelBtnHtml = `<button class="btn-text btn-cancel-task" data-id="${t.id}" style="padding: 0.15rem 0.45rem; font-size: 0.72rem; color: var(--accent-primary); border-color: var(--accent-primary); margin-right: 0.5rem;">取消</button>`;
-            }
-            
-            return `
-                <tr>
-                    <td>${displayBlogger}</td>
-                    <td><span class="status-badge ${badgeClass}">${statusText}</span></td>
-                    <td style="font-family: var(--font-mono); font-size: 0.72rem;">${dateStr}</td>
-                    <td style="text-align: right; white-space: nowrap;">
-                        ${cancelBtnHtml}
-                        <button class="btn-text btn-view-log" data-id="${t.id}" style="padding: 0.15rem 0.45rem; font-size: 0.72rem; ${btnStyle}">查看日志</button>
-                    </td>
-                </tr>
-            `;
-        }).join("");
-        
-        // 绑定“取消”按钮事件
-        tbody.querySelectorAll(".btn-cancel-task").forEach(btn => {
-            btn.addEventListener("click", (e) => {
-                const taskId = e.currentTarget.getAttribute("data-id");
-                if (confirm("确定要取消/中止该任务吗？")) {
-                    handleCancelTaskClick(taskId);
-                }
-            });
-        });
-        
-        // 绑定“查看日志”按钮事件
-        tbody.querySelectorAll(".btn-view-log").forEach(btn => {
-            btn.addEventListener("click", (e) => {
-                const taskId = e.currentTarget.getAttribute("data-id");
-                // 移除所有按钮 of 激活高亮
-                tbody.querySelectorAll(".btn-view-log").forEach(b => {
-                    b.style.borderColor = "";
-                    b.style.color = "";
-                });
-                e.currentTarget.style.borderColor = "var(--accent-primary)";
-                e.currentTarget.style.color = "var(--accent-primary)";
-                selectConsoleTask(taskId);
-            });
-        });
-        
-        // 自动聚焦逻辑：
-        // 1. 如果用户尚未选定任何任务 (!activeConsoleTaskId)，优先选中最新的进行中任务或顶部任务
-        // 2. 如果用户已经主动点击选择了某个任务，尊重用户的选择，背景刷新时绝不强行抢焦点跳走！
-        if (!activeConsoleTaskId && tasks.length > 0) {
-            const runningTask = tasks.find(t => t.status === "running" || t.status === "queued");
-            selectConsoleTask(runningTask ? runningTask.id : tasks[0].id);
-        }
-
-        // 如果有正在运行的任务，且没有全局的轮询机制，就在日志页每 3 秒刷新一次列表
-        if (hasActiveTasks && currentTab === "logs") {
-            setTimeout(loadSettingsPageTasks, 3000);
-        }
-    } catch (e) {
-        console.error("加载任务队列失败:", e);
-    }
-}
-
-function selectConsoleTask(taskId) {
-    activeConsoleTaskId = taskId;
-    
-    // 更新控制台标题
-    const titleEl = document.getElementById("console-task-title");
-    if (titleEl) {
-        titleEl.textContent = `实时控制台日志 (任务 ID: ${taskId.substring(0, 8)}...)`;
-    }
-    
-    // 立即拉取一次日志并开启日志轮询
-    pollConsoleLog(taskId);
-}
-
-function pollConsoleLog(taskId) {
-    if (consolePollInterval) {
-        clearInterval(consolePollInterval);
-        consolePollInterval = null;
-    }
-    
-    const consoleContent = document.getElementById("settings-console-content");
-    if (!consoleContent) return;
-    
-    const fetchLog = () => {
-        // 如果选定的任务变了，或不再日志页，停止该轮询
-        if (activeConsoleTaskId !== taskId || currentTab !== "logs") {
-            if (consolePollInterval) {
-                clearInterval(consolePollInterval);
-                consolePollInterval = null;
-            }
-            return;
-        }
-        
-        fetch(`${API_BASE}/api/crawl/status/${taskId}`)
-            .then(res => res.json())
-            .then(json => {
-                if (json.status === "error") {
-                    consoleContent.textContent = `❌ 获取日志错误: ${json.message}`;
-                    if (consolePollInterval) clearInterval(consolePollInterval);
-                    return;
-                }
-                
-                // 填充日志
-                consoleContent.textContent = json.logs || "等待日志输出...\n";
-                consoleContent.scrollTop = consoleContent.scrollHeight;
-                
-                // 更新当前运行步骤/卡住位置看板
-                const stepBox = document.getElementById("console-step-box");
-                const stepText = document.getElementById("console-step-text");
-                const screenshotTitle = document.getElementById("console-screenshots-title");
-                const screenshotDesc = document.getElementById("console-screenshots-desc");
-                
-                if (stepBox && stepText) {
-                    if (json.current_step) {
-                        stepText.textContent = json.current_step;
-                        stepBox.style.display = "block";
-                        
-                        // 动态改变截图提示，指导用户进行登录
-                        if (json.current_step.includes("扫码登录") && screenshotTitle && screenshotDesc) {
-                            if (taskId.includes("biji") || (json.logs && json.logs.includes("biji"))) {
-                                screenshotTitle.textContent = "⚠️ 请使用微信或得到 APP 扫码登录";
-                                screenshotTitle.style.color = "var(--accent-primary)";
-                                screenshotDesc.textContent = "系统检测到得到 (biji.com) 未登录状态。请使用手机微信或得到 APP 扫描下方二维码完成登录。注意：微信若未绑定得到账号，请先在手机端登录绑定后再扫码。";
-                            } else {
-                                screenshotTitle.textContent = "⚠️ 请使用抖音 APP 扫码登录";
-                                screenshotTitle.style.color = "var(--accent-primary)";
-                                screenshotDesc.textContent = "系统检测到未登录状态。请使用手机抖音 APP 扫描下方二维码完成登录。登录完成后系统将自动刷新页面验证并继续抓取。";
-                            }
-                        } else if (screenshotTitle && screenshotDesc) {
-                            screenshotTitle.textContent = "异常/验证码截图排查";
-                            screenshotTitle.style.color = "";
-                            screenshotDesc.textContent = "如果在网页爬取时遇到滑动验证码或操作报错，下方将显示对应的浏览器截图。请在服务器/浏览器窗口中配合操作，或根据截图更新规则。";
-                        }
-                    } else {
-                        stepBox.style.display = "none";
-                    }
-                }
-                
-                // 渲染截图
-                const screenshotBox = document.getElementById("console-screenshots-box");
-                const screenshotContainer = document.getElementById("console-screenshots-container");
-                if (screenshotBox && screenshotContainer) {
-                    if (json.screenshots && json.screenshots.length > 0) {
-                        screenshotContainer.innerHTML = json.screenshots.map(url => {
-                            const basename = url.split("/").pop();
-                            return `
-                                <div style="border: 1px solid var(--ink-primary); padding: 0.25rem; background-color: var(--bg-secondary); text-align: center;">
-                                    <a href="${url}" target="_blank" title="在新标签页中打开完整截图">
-                                        <img src="${url}" alt="${basename}" style="width: 100%; height: auto; display: block; border: 1px solid var(--ink-secondary);" />
-                                    </a>
-                                    <div style="font-family: var(--font-mono); font-size: 0.65rem; margin-top: 0.25rem; word-break: break-all; color: var(--ink-secondary);">${basename}</div>
-                                </div>
-                            `;
-                        }).join("");
-                        screenshotBox.style.display = "block";
-                    } else {
-                        screenshotContainer.innerHTML = "";
-                        screenshotBox.style.display = "none";
-                    }
-                }
-                
-                // 实时感知：若日志中输出“数据库回写成功”，即刻刷新前端博主列表
-                if (json.logs && (json.logs.includes("数据库回写成功") || json.logs.includes("已将 biji_url"))) {
-                    if (typeof loadBloggersList === "function") {
-                        loadBloggersList();
-                    }
-                }
-
-                // 如果任务已经结束，则停止轮询，并刷新任务列表与博主数据列表
-                if (json.task_status === "success" || json.task_status === "failed" || json.task_status === "completed") {
-                    if (consolePollInterval) {
-                        clearInterval(consolePollInterval);
-                        consolePollInterval = null;
-                    }
-                    loadSettingsPageTasks();
-                    if (typeof loadBloggersList === "function") {
-                        loadBloggersList();
-                    }
-                }
-            })
-            .catch(err => {
-                console.error("加载日志错误:", err);
-            });
-    };
-    
-    // 立即执行一次
-    fetchLog();
-    
-    // 每 1.5 秒更新一次
-    consolePollInterval = setInterval(fetchLog, 1500);
 }
 
 // 提交系统参数设置
@@ -3195,6 +3023,9 @@ async function handleSystemSettingsSubmit(e) {
     const feishu_chat_id = document.getElementById("setting-feishu-chat-id").value.trim();
     const feishu_app_id = document.getElementById("setting-feishu-app-id").value.trim();
     const feishu_app_secret = document.getElementById("setting-feishu-app-secret").value.trim();
+    const feishu_hotspots_base_token = (document.getElementById("setting-feishu-hotspots-base-token")?.value || "").trim();
+    const feishu_hotspots_days = parseInt(document.getElementById("setting-feishu-hotspots-days")?.value ?? "3", 10);
+    const feishu_hotspots_sync_hours = parseInt(document.getElementById("setting-feishu-hotspots-sync-hours")?.value ?? "2", 10);
     
     const openai_api_key = document.getElementById("setting-openai-key").value.trim();
     const openai_base_url = document.getElementById("setting-openai-base").value.trim();
@@ -3202,32 +3033,59 @@ async function handleSystemSettingsSubmit(e) {
     const proxy_url = document.getElementById("setting-proxy-url").value.trim();
     const google_login_cmd = document.getElementById("setting-google-login-cmd").value.trim();
     const openai_login_cmd = document.getElementById("setting-openai-login-cmd").value.trim();
+
+    const cli_provider = (document.getElementById("setting-cli-provider")?.value || "auto").trim();
+    const gSel = document.getElementById("setting-google-model");
+    const gCust = document.getElementById("setting-google-model-custom");
+    const google_model = gSel ? (gSel.value === "custom" ? (gCust?.value || "").trim() : gSel.value.trim()) : undefined;
+    const oSel = document.getElementById("setting-openai-cli-model");
+    const oCust = document.getElementById("setting-openai-cli-model-custom");
+    const openai_model = oSel ? (oSel.value === "custom" ? (oCust?.value || "").trim() : oSel.value.trim()) : undefined;
+
+    const douyin_crawl_mode = (document.getElementById("setting-douyin-crawl-mode")?.value || "protocol").trim();
+    const biji_sync_mode = (document.getElementById("setting-biji-sync-mode")?.value || "protocol").trim();
+    const douyin_cookie = (document.getElementById("setting-douyin-cookie")?.value || "").trim();
+    const douyin_max_comments = parseInt(document.getElementById("setting-douyin-max-comments")?.value ?? "20", 10);
+    const douyin_skip_existing = (document.getElementById("setting-douyin-skip-existing")?.value ?? "true") === "true";
     
     try {
+        const payload = { 
+            whisper_url, 
+            whisper_model, 
+            max_videos, 
+            transcribe_interval, 
+            headless, 
+            enable_transcribe,
+            enable_auto_agent,
+            enable_auto_crawl,
+            crawl_time,
+            enable_feishu,
+            feishu_chat_id,
+            feishu_app_id,
+            feishu_app_secret,
+            feishu_hotspots_base_token,
+            feishu_hotspots_days: Number.isNaN(feishu_hotspots_days) ? 3 : feishu_hotspots_days,
+            feishu_hotspots_sync_hours: Number.isNaN(feishu_hotspots_sync_hours) ? 2 : feishu_hotspots_sync_hours,
+            openai_api_key,
+            openai_base_url,
+            openai_model_name,
+            proxy_url,
+            google_login_cmd,
+            openai_login_cmd,
+            cli_provider,
+            douyin_crawl_mode,
+            biji_sync_mode,
+            douyin_cookie,
+            douyin_max_comments: Number.isNaN(douyin_max_comments) ? 20 : douyin_max_comments,
+            douyin_skip_existing
+        };
+        if (google_model !== undefined) payload.google_model = google_model;
+        if (openai_model !== undefined) payload.openai_model = openai_model;
+
         const res = await fetch(`${API_BASE}/api/settings`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ 
-                whisper_url, 
-                whisper_model, 
-                max_videos, 
-                transcribe_interval, 
-                headless, 
-                enable_transcribe,
-                enable_auto_agent,
-                enable_auto_crawl,
-                crawl_time,
-                enable_feishu,
-                feishu_chat_id,
-                feishu_app_id,
-                feishu_app_secret,
-                openai_api_key,
-                openai_base_url,
-                openai_model_name,
-                proxy_url,
-                google_login_cmd,
-                openai_login_cmd
-            })
+            body: JSON.stringify(payload)
         });
 
 
@@ -3247,6 +3105,9 @@ async function handleTestFeishuClick() {
     const feishu_chat_id = document.getElementById("setting-feishu-chat-id").value.trim();
     const feishu_app_id = document.getElementById("setting-feishu-app-id").value.trim();
     const feishu_app_secret = document.getElementById("setting-feishu-app-secret").value.trim();
+    const feishu_hotspots_base_token = (document.getElementById("setting-feishu-hotspots-base-token")?.value || "").trim();
+    const feishu_hotspots_days = parseInt(document.getElementById("setting-feishu-hotspots-days")?.value ?? "3", 10);
+    const feishu_hotspots_sync_hours = parseInt(document.getElementById("setting-feishu-hotspots-sync-hours")?.value ?? "2", 10);
     
     if (!feishu_chat_id || !feishu_app_id || !feishu_app_secret) {
         showToast("请先填写会话 ID、应用 ID 和应用密钥后再进行测试！", "error");
@@ -3276,20 +3137,20 @@ async function handleTestFeishuClick() {
     }
 }
 
-// 一键更新全部博主 (提交后跳转至日志页方便监控)
+// 一键更新全部博主 (提交后跳转至日志中心)
 function handleSyncAllClick() {
     showToast("已开始向队列提交全博主同步更新任务...", "info");
     fetch(`${API_BASE}/api/crawl/run?blogger=all`, { method: "POST" })
         .then(res => res.json())
         .then(json => {
             if (json.status === "success" && json.task_id) {
-                showToast("全博主同步任务已成功加入队列！正在转至任务日志面...", "success");
-                // 延迟切换标签以给用户时间看到 Toast
+                showToast("全博主同步任务已成功加入队列！正在转至全链路任务中心...", "success");
                 setTimeout(() => {
                     switchTab("logs");
-                    loadSettingsPageTasks();
-                    selectConsoleTask(json.task_id);
-                }, 1000);
+                    if (typeof loadLogsPageData === "function") {
+                        loadLogsPageData(json.task_id);
+                    }
+                }, 700);
             } else {
                 throw new Error(json.message || "任务创建失败");
             }
@@ -3297,22 +3158,6 @@ function handleSyncAllClick() {
         .catch(err => {
             showToast(`同步失败: ${err.message}`, "error");
         });
-}
-
-// 清除已完成任务历史
-async function handleClearHistoryClick() {
-    try {
-        const res = await fetch(`${API_BASE}/api/crawl/clear`, { method: "POST" });
-        const json = await res.json();
-        if (json.status === "success") {
-            showToast("已清除所有已完成任务历史记录", "success");
-            loadSettingsPageTasks();
-        } else {
-            showToast("清除任务历史记录失败", "error");
-        }
-    } catch (e) {
-        showToast("连接后端出错", "error");
-    }
 }
 
 // 立即触发后台数据库扫描转录任务
@@ -3324,22 +3169,13 @@ async function handleTranscribeNowClick() {
         if (json.status === "success") {
             const count = json.count || 0;
             if (count > 0) {
-                showToast(`后台扫描完成！检测到 ${count} 个视频待转录，已启动处理流程，正在转至监控...`, "success");
-                
-                // 仅在有任务时自动切换到日志监控页面的转录选项卡
+                showToast(`后台扫描完成！检测到 ${count} 个视频待转录，已启动处理流程，正在转至任务中心...`, "success");
                 setTimeout(() => {
                     switchTab("logs");
-                    currentTaskTab = "transcribe";
-                    const btnTabSync = document.getElementById("task-tab-sync");
-                    const btnTabTranscribe = document.getElementById("task-tab-transcribe");
-                    if (btnTabSync && btnTabTranscribe) {
-                        btnTabTranscribe.style.color = "var(--accent-primary)";
-                        btnTabTranscribe.style.borderBottom = "2px solid var(--accent-primary)";
-                        btnTabSync.style.color = "var(--ink-secondary)";
-                        btnTabSync.style.borderBottom = "none";
+                    if (typeof loadLogsPageData === "function") {
+                        loadLogsPageData();
                     }
-                    loadSettingsPageTasks();
-                }, 1000);
+                }, 800);
             } else {
                 showToast("后台扫描已完成：当前数据库中没有待转录视频直链（所有视频已转录完成或无视频数据）。", "info");
             }
@@ -3351,206 +3187,7 @@ async function handleTranscribeNowClick() {
     }
 }
 
-
-// =========================================================================
-// AI 跨界视野扩展与垂直找号探索数据获取与渲染逻辑 (V2.0 新增)
-// =========================================================================
-
-// 1. 获取发散探索数据
-async function loadNichesExploration() {
-    try {
-        const res = await fetch(`${API_BASE}/api/niches-exploration`);
-        const data = await res.json();
-        
-        // 渲染已覆盖的大盘 Tag
-        const coveredContainer = document.getElementById("covered-niches-tags");
-        if (coveredContainer) {
-            if (data.covered && data.covered.length > 0) {
-                coveredContainer.innerHTML = data.covered.map(niche => 
-                    `<span class="k-card-niche" style="font-size: 0.8rem; border-color: var(--ink-secondary); color: var(--ink-secondary); padding: 0.2rem 0.6rem; cursor: default;">${niche}</span>`
-                ).join("");
-            } else {
-                coveredContainer.innerHTML = `<span style="font-size: 0.8rem; color: var(--ink-tertiary); font-style: italic;">暂无博主分类数据，请先录入对标账号。</span>`;
-            }
-        }
-        
-        // 渲染推荐探索表格
-        renderNichesExploration(data.niches || []);
-        
-    } catch (e) {
-        console.error("Failed to load niches exploration data", e);
-        showToast("读取跨界视野探索数据失败", "error");
-    }
-}
-
-// 2. 渲染发散赛道表格
-function renderNichesExploration(niches) {
-    const tbody = document.querySelector("#table-recommended-niches tbody");
-    if (!tbody) return;
-    
-    // 清空右侧详情
-    document.getElementById("selected-niche-title").innerText = "找号探索看板";
-    document.getElementById("niche-detail-body").innerHTML = `
-        <p style="font-size: 0.88rem; color: var(--ink-secondary); line-height: 1.6; margin-bottom: 0;">
-            请点击左侧列表中的推荐细分赛道，在此获取针对性的商业变现简介以及可在平台直接用来精准找号的硬核项目/产品词。
-        </p>
-    `;
-    document.getElementById("keywords-copy-container").style.display = "none";
-    
-    if (niches.length === 0) {
-        tbody.innerHTML = `
-            <tr>
-                <td colspan="3" style="text-align: center; color: var(--ink-secondary); font-style: italic; padding: 2rem 0;">
-                    暂无发散建议。若已在“系统设置”配置 OpenAI 密钥，请点击上方“AI 智能探索发散”开始生成。
-                </td>
-            </tr>
-        `;
-        return;
-    }
-    
-    tbody.innerHTML = "";
-    niches.forEach((niche, index) => {
-        const tr = document.createElement("tr");
-        tr.style.cursor = "pointer";
-        // 增加高亮过渡效果
-        tr.style.transition = "background-color 0.2s";
-        
-        // 策略类型的样式标签
-        const isBreakout = niche.strategy_type === "破茧跨界灵感";
-        const strategyBadge = isBreakout 
-            ? `<span class="status-badge running" style="font-size: 0.65rem; border-radius: 2px; padding: 0.05rem 0.35rem; color: var(--accent-primary); border-color: var(--accent-primary); animation: none; font-weight: 500;">破茧灵感</span>`
-            : `<span class="status-badge queued" style="font-size: 0.65rem; border-radius: 2px; padding: 0.05rem 0.35rem; color: var(--ink-secondary); border-color: var(--ink-secondary); font-weight: 500;">能力延展</span>`;
-            
-        tr.innerHTML = `
-            <td><strong>${niche.name}</strong></td>
-            <td><span style="font-size: 0.8rem; background-color: var(--bg-secondary); padding: 0.15rem 0.4rem;">${niche.type}</span></td>
-            <td>${strategyBadge}</td>
-        `;
-        
-        // 绑定行点击高亮及右侧详情联动事件
-        tr.addEventListener("click", () => {
-            // 清理其他行的高亮
-            tbody.querySelectorAll("tr").forEach(r => r.style.backgroundColor = "transparent");
-            // 高亮当前行
-            tr.style.backgroundColor = "var(--bg-secondary)";
-            // 加载详情
-            selectNicheExploration(niche);
-        });
-        
-        tbody.appendChild(tr);
-    });
-}
-
-// 3. 选择某一发散领域，联动右侧看板
-function selectNicheExploration(niche) {
-    const titleEl = document.getElementById("selected-niche-title");
-    const bodyEl = document.getElementById("niche-detail-body");
-    const copyContainer = document.getElementById("keywords-copy-container");
-    const keywordsEl = document.getElementById("selected-niche-keywords");
-    
-    if (!titleEl || !bodyEl || !copyContainer || !keywordsEl) return;
-    
-    // 渲染标题和商业模式大白话
-    titleEl.innerHTML = `<span style="font-size: 0.72rem; display: block; color: var(--ink-tertiary); font-family: var(--font-mono); font-weight: bold; letter-spacing: 0.05em; margin-bottom: 0.15rem;">${niche.strategy_type} • ${niche.type}</span>${niche.name}`;
-    bodyEl.innerHTML = `
-        <div style="font-size: 0.9rem; line-height: 1.6; color: var(--ink-primary); margin-bottom: 1rem;">
-            <strong style="color: var(--accent-primary);">商业变现逻辑：</strong>${niche.business}
-        </div>
-        <p style="font-size: 0.82rem; color: var(--ink-secondary); margin-bottom: 0;">
-            💡 <strong>找号思路</strong>：该赛道具有独特的变现闭环。请使用下方 AI 提炼的【精准业务名词/产品型号词】去各平台进行搜索，围绕这些词做内容的均为本赛道的精准垂直博主。
-        </p>
-    `;
-    
-    // 渲染精准搜索词标签（点击即复制单个词）
-    if (niche.keywords && niche.keywords.length > 0) {
-        keywordsEl.innerHTML = "";
-        niche.keywords.forEach(rawKw => {
-            const kw = String(rawKw || "").trim();
-            if (!kw) return;
-            const tag = document.createElement("span");
-            tag.className = "filter-tag";
-            tag.style.cssText = "border: 1px solid var(--border-primary); padding: 0.25rem 0.6rem; cursor: pointer; transition: all 0.15s; font-size: 0.8rem;";
-            tag.title = "点击复制该搜索词";
-            tag.textContent = kw;
-            tag.addEventListener("click", () => {
-                copyTextToClipboard(kw).then(() => {
-                    tag.style.borderColor = "var(--accent-primary)";
-                    tag.style.color = "var(--accent-primary)";
-                    setTimeout(() => {
-                        tag.style.borderColor = "var(--border-primary)";
-                        tag.style.color = "";
-                    }, 800);
-                    showToast(`✓ 已复制搜索词: ${kw}`, "success");
-                }).catch(() => {
-                    showToast("复制失败，请手动选择复制", "error");
-                });
-            });
-            keywordsEl.appendChild(tag);
-        });
-        copyContainer.style.display = "block";
-        
-        // 绑定微动效
-        gsap.fromTo("#keywords-copy-container", 
-            { opacity: 0, y: 5 },
-            { opacity: 1, y: 0, duration: 0.3, ease: "power2.out" }
-        );
-    } else {
-        copyContainer.style.display = "none";
-    }
-}
-
-// 4. 重新触发 AI 发散探索事件
-async function handleRefreshNichesClick() {
-    const btn = document.getElementById("btn-refresh-niches");
-    if (!btn) return;
-    
-    const originalText = btn.innerHTML;
-    btn.disabled = true;
-    btn.innerHTML = `⏳ AI 智能分析发散中...`;
-    btn.style.opacity = "0.6";
-    btn.style.cursor = "not-allowed";
-    
-    showToast("已向 AI 助手提交发散探索任务，分析已有分类版图并搜索垂直空白词中，请稍候...", "info");
-    
-    try {
-        const res = await fetch(`${API_BASE}/api/niches-exploration/refresh`, { method: "POST" });
-        const json = await res.json();
-        
-        if (res.status === 200) {
-            showToast("🎉 AI 探索发散大盘重算成功！已更新全局视野扩展推荐。", "success");
-            // 重新拉取渲染
-            await loadNichesExploration();
-        } else {
-            showToast(`重新探索失败: ${json.detail || "接口返回异常"}`, "error");
-        }
-    } catch (e) {
-        console.error("Refresh niches exploration failed", e);
-        showToast("请求后端异常，请确认网络连接或 OpenAI 配置是否正确", "error");
-    } finally {
-        btn.disabled = false;
-        btn.innerHTML = originalText;
-        btn.style.opacity = "1";
-        btn.style.cursor = "pointer";
-    }
-}
-
-// 5. 点击“取消”中止任务事件
-async function handleCancelTaskClick(taskId) {
-    showToast("正在请求取消任务...", "info");
-    try {
-        const res = await fetch(`${API_BASE}/api/task/cancel/${taskId}`, { method: "POST" });
-        const json = await res.json();
-        if (json.status === "success") {
-            showToast("✓ 任务已成功取消/中止！", "success");
-            // 重新拉取列表刷新状态
-            loadSettingsPageTasks();
-        } else {
-            showToast(`取消失败: ${json.message || "未知原因"}`, "error");
-        }
-    } catch (err) {
-        showToast(`网络请求异常: ${err.message}`, "error");
-    }
-}
+// (AI 跨界视野扩展与抖音协议实搜逻辑已拆分至 web/frontend/modules/explore.js)
 
 // 6. 点击“取消全部排队”中止全部排队任务事件
 async function handleCancelAllQueuedClick() {
@@ -3561,7 +3198,7 @@ async function handleCancelAllQueuedClick() {
             const json = await res.json();
             if (res.ok) {
                 showToast(`✓ 取消成功: ${json.message}`, "success");
-                loadSettingsPageTasks();
+                if (typeof loadLogsPageData === "function") loadLogsPageData();
             } else {
                 showToast(`取消失败: ${json.detail || "未知异常"}`, "error");
             }
@@ -3587,11 +3224,12 @@ async function triggerVideoTeardown(noteId) {
         const json = await res.json();
         if (res.ok && json.status === "success") {
             showToast(json.message, "success");
-            // 跳转至任务日志页以监控智能体输出
             setTimeout(() => {
                 switchTab("logs");
-                loadSettingsPageTasks();
-            }, 1000);
+                if (typeof loadLogsPageData === "function") {
+                    loadLogsPageData(json.task_id || null);
+                }
+            }, 800);
         } else {
             showToast(`拆解失败: ${json.detail || json.message || "未知错误"}`, "error");
         }
@@ -3615,74 +3253,23 @@ async function loadOAuthPageData() {
         
         const selectGoogleModel = document.getElementById("select-google-model");
         const inputGoogleModelCustom = document.getElementById("input-google-model-custom");
-        const googleModelVal = settings.google_model || "gemini-2.5-pro";
-
-        // 如果本地持久化保存了 Google 模型列表，则用其初始化下拉框
-        if (settings.google_models_list && Array.isArray(settings.google_models_list) && settings.google_models_list.length > 0) {
-            selectGoogleModel.innerHTML = "";
-            settings.google_models_list.forEach(model => {
-                const opt = document.createElement("option");
-                opt.value = model;
-                opt.textContent = model;
-                selectGoogleModel.appendChild(opt);
-            });
-            const optCustom = document.createElement("option");
-            optCustom.value = "custom";
-            optCustom.textContent = "-- 自定义模型名称 --";
-            selectGoogleModel.appendChild(optCustom);
-        }
-
-        // 判断是否是预设选项
-        let googleHasOption = false;
-        for (let opt of selectGoogleModel.options) {
-            if (opt.value === googleModelVal) {
-                googleHasOption = true;
-                break;
-            }
-        }
-        if (googleHasOption) {
-            selectGoogleModel.value = googleModelVal;
-            inputGoogleModelCustom.style.display = "none";
-        } else {
-            selectGoogleModel.value = "custom";
-            inputGoogleModelCustom.value = googleModelVal;
-            inputGoogleModelCustom.style.display = "inline-block";
-        }
+        populateCliModelSelect(
+            selectGoogleModel,
+            inputGoogleModelCustom,
+            settings.google_models_list || [],
+            settings.google_model || "",
+            "跟随 agy 内置默认 (自动校验)"
+        );
         
         const selectOpenaiModel = document.getElementById("select-openai-model");
         const inputOpenaiModelCustom = document.getElementById("input-openai-model-custom");
-        const openaiModelVal = settings.openai_model || "gpt-4o";
-
-        // 如果本地持久化保存了 OpenAI 模型列表，则用其初始化下拉框
-        if (settings.openai_models_list && Array.isArray(settings.openai_models_list) && settings.openai_models_list.length > 0) {
-            selectOpenaiModel.innerHTML = "";
-            settings.openai_models_list.forEach(model => {
-                const opt = document.createElement("option");
-                opt.value = model;
-                opt.textContent = model;
-                selectOpenaiModel.appendChild(opt);
-            });
-            const optCustom = document.createElement("option");
-            optCustom.value = "custom";
-            optCustom.textContent = "-- 自定义模型名称 --";
-            selectOpenaiModel.appendChild(optCustom);
-        }
-
-        let openaiHasOption = false;
-        for (let opt of selectOpenaiModel.options) {
-            if (opt.value === openaiModelVal) {
-                openaiHasOption = true;
-                break;
-            }
-        }
-        if (openaiHasOption) {
-            selectOpenaiModel.value = openaiModelVal;
-            inputOpenaiModelCustom.style.display = "none";
-        } else {
-            selectOpenaiModel.value = "custom";
-            inputOpenaiModelCustom.value = openaiModelVal;
-            inputOpenaiModelCustom.style.display = "inline-block";
-        }
+        populateCliModelSelect(
+            selectOpenaiModel,
+            inputOpenaiModelCustom,
+            settings.openai_models_list && settings.openai_models_list.length ? settings.openai_models_list : ["gpt-4o", "gpt-4o-mini", "o1-mini", "o3-mini"],
+            settings.openai_model || "gpt-4o",
+            "跟随 codex 内置默认"
+        );
 
         // 更新 Google Card 状态
         const googleBadge = document.getElementById("google-status-badge");
@@ -4047,6 +3634,69 @@ async function runCLIDiagnostics() {
     }
 }
 
+// 检查 CLI 线上最新版本（仅检查，不触发下载）
+async function checkCLIVersions() {
+    const btn = document.getElementById("btn-cli-check-updates");
+    const gLatestEl = document.getElementById("google-diag-latest");
+    const oLatestEl = document.getElementById("openai-diag-latest");
+
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ 检查中...";
+    }
+    if (gLatestEl) { gLatestEl.textContent = "检测中..."; gLatestEl.style.color = "var(--ink-secondary)"; }
+    if (oLatestEl) { oLatestEl.textContent = "检测中..."; oLatestEl.style.color = "var(--ink-secondary)"; }
+
+    try {
+        const res = await fetch(`${API_BASE}/api/auth/cli/check-updates`);
+        const data = await res.json();
+        if (!res.ok || data.status !== "success") {
+            showToast(`版本检查失败: ${data.detail || "接口异常"}`, "error");
+            return;
+        }
+
+        const renderLatest = (el, info) => {
+            if (!el || !info) return;
+            if (info.error && !info.latest) {
+                el.textContent = `(检查失败: ${info.error})`;
+                el.style.color = "var(--ink-tertiary)";
+            } else if (!info.installed) {
+                el.textContent = info.latest ? `(最新: ${info.latest})` : "";
+                el.style.color = "var(--ink-secondary)";
+            } else if (info.has_update) {
+                el.textContent = `⬆ 有新版本: ${info.latest}`;
+                el.style.color = "var(--accent-primary)";
+                el.style.fontWeight = "bold";
+            } else if (info.latest) {
+                el.textContent = `✓ 已是最新 (${info.latest})`;
+                el.style.color = "#4a8a5f";
+                el.style.fontWeight = "normal";
+            } else {
+                el.textContent = "";
+            }
+        };
+
+        renderLatest(gLatestEl, data.google);
+        renderLatest(oLatestEl, data.openai);
+
+        const updates = [];
+        if (data.google?.has_update) updates.push(`Google CLI (${data.google.current} → ${data.google.latest})`);
+        if (data.openai?.has_update) updates.push(`OpenAI Codex (${data.openai.current} → ${data.openai.latest})`);
+        if (updates.length > 0) {
+            showToast(`🔔 发现可更新版本：${updates.join("，")}`, "info");
+        } else {
+            showToast("✓ 当前已安装的 CLI 均为最新版本", "success");
+        }
+    } catch (e) {
+        showToast(`检查版本异常: ${e.message}`, "error");
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = "🔄 检查版本更新";
+        }
+    }
+}
+
 // 触发一键安装或更新升级
 async function triggerCLIInstall(provider, mode = "install") {
     const providerName = provider === "google" ? "Google Antigravity" : "OpenAI Codex";
@@ -4112,6 +3762,82 @@ async function pollCLIInstallLogs() {
     }
 }
 
+// 加载抖音协议库状态
+function renderDouyinSpiderStatus(data) {
+    const badge = document.getElementById("spider-update-badge");
+    const meta = document.getElementById("spider-update-meta");
+    if (!badge || !meta) return;
+
+    if (!data.installed) {
+        badge.textContent = "未安装";
+        badge.className = "status-badge failed";
+    } else if (data.has_update) {
+        badge.textContent = "🔔 发现新版本";
+        badge.className = "status-badge running";
+    } else if (data.error) {
+        badge.textContent = "检测异常";
+        badge.className = "status-badge queued";
+    } else {
+        badge.textContent = "已是最新";
+        badge.className = "status-badge success";
+    }
+
+    const errPart = data.error ? ` | ⚠️ ${data.error}` : "";
+    meta.textContent = `本地版本：${data.local_short || "-"} (${data.local_date || "无提交时间"}) | 上游最新：${data.remote_short || "-"} | 上次检测：${data.last_checked_at || "尚未检测"}（每24小时自动检测）${errPart}`;
+}
+
+async function loadDouyinSpiderStatus() {
+    try {
+        const res = await fetch(`${API_BASE}/api/douyin/spider/status`);
+        const data = await res.json();
+        if (res.ok) renderDouyinSpiderStatus(data);
+    } catch (e) {
+        console.error("加载抖音协议库状态失败:", e);
+    }
+}
+
+async function checkDouyinSpiderUpdate() {
+    const btn = document.getElementById("btn-spider-check-update");
+    if (btn) { btn.disabled = true; btn.textContent = "⏳ 检测中..."; }
+    try {
+        const res = await fetch(`${API_BASE}/api/douyin/spider/check`, { method: "POST" });
+        const data = await res.json();
+        renderDouyinSpiderStatus(data);
+        if (data.error) {
+            showToast(`检测失败: ${data.error}`, "error");
+        } else if (data.has_update) {
+            showToast(`🔔 发现 DouYin_Spider 新版本 (${data.remote_short})，可点击更新！`, "info");
+        } else {
+            showToast(`✓ 抖音协议库 (${data.local_short}) 已是最新版本`, "success");
+        }
+    } catch (e) {
+        showToast(`检测异常: ${e.message}`, "error");
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "🔍 立即检测更新"; }
+    }
+}
+
+async function triggerDouyinSpiderUpdate() {
+    if (!confirm("确定要从 GitHub 拉取最新的 DouYin_Spider 抖音协议库代码吗？")) return;
+    const btn = document.getElementById("btn-spider-do-update");
+    if (btn) { btn.disabled = true; btn.textContent = "⏳ 正在更新..."; }
+    showToast("正在拉取上游最新抖音协议库，请稍候...", "info");
+    try {
+        const res = await fetch(`${API_BASE}/api/douyin/spider/update`, { method: "POST" });
+        const json = await res.json();
+        if (res.ok && json.status === "success") {
+            if (json.data) renderDouyinSpiderStatus(json.data);
+            showToast(`🎉 ${json.message || "抖音协议库更新成功！"}`, "success");
+        } else {
+            showToast(`更新失败: ${json.detail || "未知错误"}`, "error");
+        }
+    } catch (e) {
+        showToast(`更新请求异常: ${e.message}`, "error");
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "⬆ 更新抖音协议库"; }
+    }
+}
+
 // 通用剪贴板复制工具函数 (同时兼容 HTTPS 极速 API 与 HTTP 非安全上下文)
 function copyTextToClipboard(text) {
     if (navigator.clipboard && window.isSecureContext) {
@@ -4141,118 +3867,8 @@ function copyTextToClipboard(text) {
     }
 }
 
-// === 全量无截断日志查看器逻辑 ===
-async function openFullLogModal() {
-    if (!activeConsoleTaskId) {
-        showToast("请先在左侧任务队列中选择一个任务", "info");
-        return;
-    }
-    
-    let modal = document.getElementById("modal-full-log");
-    // 动态防护：若因浏览器缓存 index.html 导致 DOM 节点缺失，自动在 body 中动态创建
-    if (!modal) {
-        modal = document.createElement("div");
-        modal.id = "modal-full-log";
-        modal.className = "modal-overlay";
-        modal.style.cssText = "display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0, 0, 0, 0.85); z-index: 9999; justify-content: center; align-items: center;";
-        modal.innerHTML = `
-        <div class="modal-box" style="width: 90vw; height: 90vh; background: var(--bg-primary); border: 2px solid var(--accent-primary); display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,0.6); padding: 0;">
-            <div style="display: flex; justify-content: space-between; align-items: center; padding: 0.85rem 1.25rem; background: var(--bg-secondary); border-bottom: 1px solid var(--border-primary);">
-                <div style="display: flex; align-items: center; gap: 1rem;">
-                    <h3 style="margin: 0; font-size: 1.1rem; font-family: var(--font-mono); color: var(--ink-primary); font-weight: bold;" id="full-log-modal-title">📜 完整日志详情 (无截断)</h3>
-                    <span style="font-size: 0.8rem; color: var(--accent-primary); font-family: var(--font-mono);" id="full-log-modal-sub">包含全量行记录</span>
-                </div>
-                <div style="display: flex; gap: 0.75rem; align-items: center;">
-                    <button id="btn-copy-full-log-modal" class="btn-text" style="font-size: 0.8rem; border: 1px solid var(--accent-primary); color: var(--accent-primary); padding: 0.25rem 0.85rem; font-weight: 500;">📋 一键复制全量日志</button>
-                    <button id="btn-close-full-log-modal" class="btn-text" style="font-size: 1.2rem; cursor: pointer; padding: 0 0.5rem; line-height: 1; border: none; color: var(--ink-primary);">✕</button>
-                </div>
-            </div>
-            <div style="flex: 1; position: relative; background: #181818; padding: 1rem; overflow: hidden; display: flex; flex-direction: column;">
-                <pre id="full-log-modal-content" style="flex: 1; margin: 0; overflow: auto; font-family: var(--font-mono); font-size: 0.82rem; line-height: 1.5; color: #f0f0f0; white-space: pre-wrap; word-break: break-all; background: transparent; border: none;">正在拉取全量无截断日志，请稍候...</pre>
-            </div>
-        </div>`;
-        document.body.appendChild(modal);
-
-        document.getElementById("btn-close-full-log-modal")?.addEventListener("click", () => {
-            modal.style.display = "none";
-        });
-        document.getElementById("btn-copy-full-log-modal")?.addEventListener("click", () => {
-            const text = document.getElementById("full-log-modal-content")?.textContent;
-            if (text) {
-                copyTextToClipboard(text).then(() => {
-                    showToast("已一键复制全量无截断日志！", "success");
-                }).catch(err => {
-                    showToast("复制失败: " + err, "error");
-                });
-            }
-        });
-    }
-
-    const titleSub = document.getElementById("full-log-modal-sub");
-    const contentEl = document.getElementById("full-log-modal-content");
-    
-    modal.style.display = "flex";
-    if (titleSub) titleSub.textContent = `任务 ID: ${activeConsoleTaskId}`;
-    if (contentEl) contentEl.textContent = "正在拉取全量无截断日志，请稍候...";
-    
-    try {
-        const res = await fetch(`${API_BASE}/api/crawl/status/${activeConsoleTaskId}?full=true`);
-        const json = await res.json();
-        if (json.status === "success" && json.logs) {
-            if (contentEl) {
-                contentEl.textContent = json.logs;
-                contentEl.scrollTop = 0;
-            }
-        } else {
-            if (contentEl) contentEl.textContent = json.message || "未能获取到该任务的完整日志";
-        }
-    } catch (err) {
-        if (contentEl) contentEl.textContent = `拉取完整日志发生异常: ${err.message}`;
-    }
-}
-
-// 页面 DOM 加载完毕后统一绑定全量日志按钮事件
+// API 文档页面复制 Base URL 绑定
 document.addEventListener("DOMContentLoaded", () => {
-    const btnViewFullLog = document.getElementById("btn-view-full-log");
-    if (btnViewFullLog) {
-        btnViewFullLog.addEventListener("click", openFullLogModal);
-    }
-
-    const btnCopyConsoleLog = document.getElementById("btn-copy-console-log");
-    if (btnCopyConsoleLog) {
-        btnCopyConsoleLog.addEventListener("click", () => {
-            const consoleEl = document.getElementById("settings-console-content");
-            if (consoleEl && consoleEl.textContent) {
-                copyTextToClipboard(consoleEl.textContent).then(() => {
-                    showToast("已成功复制当前控制台输出！", "success");
-                }).catch(err => {
-                    showToast("复制失败: " + err, "error");
-                });
-            }
-        });
-    }
-
-    const btnCopyFullLogModal = document.getElementById("btn-copy-full-log-modal");
-    if (btnCopyFullLogModal) {
-        btnCopyFullLogModal.addEventListener("click", () => {
-            const modalContent = document.getElementById("full-log-modal-content");
-            if (modalContent && modalContent.textContent) {
-                copyTextToClipboard(modalContent.textContent).then(() => {
-                    showToast("已一键复制全量无截断日志！", "success");
-                }).catch(err => {
-                    showToast("复制失败: " + err, "error");
-                });
-            }
-        });
-    }
-
-    const btnCloseFullLogModal = document.getElementById("btn-close-full-log-modal");
-    if (btnCloseFullLogModal) {
-        btnCloseFullLogModal.addEventListener("click", () => {
-            document.getElementById("modal-full-log").style.display = "none";
-        });
-    }
-
     const btnCopyApiBaseUrl = document.getElementById("btn-copy-api-base-url");
     if (btnCopyApiBaseUrl) {
         btnCopyApiBaseUrl.addEventListener("click", () => {

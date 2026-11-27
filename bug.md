@@ -862,3 +862,143 @@
 
 
 
+
+
+---
+
+## Bug: 抖音协议实搜报错 `cannot import name 'http_client' from 'utils'`
+
+* **发生时间**：2026-11-20
+* **问题现象**：在「AI 探索发散」页面调用 `POST /api/douyin/search` 时报错：`cannot import name 'http_client' from 'utils' (scripts/utils/__init__.py)`。
+* **主要根源**：`web/backend/app.py` 启动时将 `scripts/` 加入 `sys.path`，主进程中已存在名为 `utils` 的包（`scripts/utils/`）。在同进程内直接 `import` `third_party/DouYin_Spider` 时，其内部的 `from utils import http_client` 命中了 `sys.modules['utils']` 缓存（指向 `scripts/utils`），且同进程 `os.chdir()` 在并发下也非线程安全。
+* **解决方案**：新增独立隔离脚本 `scripts/pachopngjiaoben/douyin_protocol_search.py`，由 `web/backend/routers/explore.py` 通过 `subprocess.run` 在独立子进程中执行搜索，彻底隔离 `sys.modules` 命名空间，并使协议库在线更新后无需重启后端即可生效。
+
+
+---
+
+## Bug 69: `热点.py` 所有 API Key/模型组合全部失效时飞书通知仍显示“成功”
+
+* **发生时间**：2026-11-20
+* **问题现象**：当魔塔（ModelScope）所有 Key 与模型组合均调用失败、全部批次清洗失败（`成功清洗数 == 0`）时，飞书群收到的通知标题依然是 `🟢 WeWrite 云端热点清洗成功通知`，状态显示为 `部分成功 (N 批次失败)`，控制台也打印 `🎉 任务清洗成功！`。
+* **主要根源**：`_queue_worker` 在所有组合耗尽后仅将 `failed_batches += 1` 而未向上抛出异常；`main()` 末尾调用 `send_feishu_status_message(token, True, details)` 时将 `is_success` 硬编码为 `True`，且 `details["状态"]` 未区分“部分成功”与“全部批次失败（`len(updated_records) == 0`）”。
+* **解决方案**：在 `热点.py` 的 `main()` 汇总阶段根据 `failed_batches == 0` 计算 `is_success`，当 `failed_batches > 0` 时传 `is_success=False` 触发红色失败警报，并在 `len(updated_records) == 0` 时将状态明确标为 `失败 ❌ (全部 X 批次均清洗失败)` 及补充 `失败原因` 字段，同步修正控制台输出文案。
+
+
+---
+
+## Bug: Windows 下点击「更新升级 Google Antigravity CLI」误下载 Antigravity 桌面版 IDE
+
+* **发生时间**：2026-11-24
+* **问题现象**：`agy` CLI 已是最新版本（1.5.15），但在页面点击「更新升级 CLI」后仍去下载 `Antigravity-x64.exe`（2.34.0）。
+* **主要根源**：`web/backend/routers/cli_diag.py` 在 Windows 升级分支使用了 `winget upgrade --id Google.Antigravity`，而 winget 上的 `Google.Antigravity` 是桌面版 IDE，并非 `agy` CLI；且 `agy` 原生自带 `agy update` 子命令。
+* **解决方案**：将 Google CLI 升级命令统一改为直接调用原生 `"<agy_path>" update`（先检查版本，已是最新直接跳过；未安装时才回退官方 CLI 安装脚本）。
+---
+
+## Bug: `/api/my-accounts/voice-bloggers` 查询不存在的 `b.distilled` 列导致 500 报错
+
+* **发生时间**：2026-11-25
+* **问题现象**：调用 `GET /api/my-accounts/voice-bloggers` 时抛出 `sqlite3.OperationalError: no such column: b.distilled`。
+* **主要根源**：`bloggers` 主表无 `distilled` 字段，博主蒸馏状态与产物正本存储在 `blogger_distilled` 子表中。
+* **解决方案**：改用 `LEFT JOIN blogger_distilled d ON d.blogger_id = b.id` 计算 `CASE WHEN d.blogger_id IS NOT NULL THEN 1 ELSE 0 END AS distilled`。
+
+---
+
+## Bug: `topic_scripts` 多版本成稿入库时列名误写为 `script_revision` 导致成稿持久化失败
+
+* **发生时间**：2026-11-25
+* **问题现象**：执行 `POST /api/my-accounts/topics/{topic_id}/produce-script` 在落盘时抛出 `sqlite3.OperationalError: table topic_scripts has no column named script_revision`。
+* **主要根源**：`database.py` 建表时 `topic_scripts` 的版本号列名为 `revision`（主表 `my_account_topics` 才叫 `script_revision`），且 `content_producer.py` / `my_accounts.py` 对 `topic_scripts` 的读写使用了不一致列名并遗漏了 `ad_product_hint` 字段同步。
+* **解决方案**：统一 `web/backend/services/content_producer.py` 与 `web/backend/routers/my_accounts.py` 对 `topic_scripts` 的全部读写 SQL 使用 `revision` 与 `ad_product_hint`，并在水化响应中同时返回 `revision` 与 `script_revision` 保持前端兼容。
+
+---
+
+## Bug: `POST /api/settings` 部分字段保存时静默清空 `google_model` / `openai_model` / `*_models_list`
+
+* **发生时间**：2026-11-25
+* **问题现象**：用户在「系统设置」点击保存配置后，此前在「智能体授权」页面选好的 CLI 默认模型和已拉取模型列表被默默重置为 `gemini-3.5-flash-medium` 和空数组 `[]`。
+* **主要根源**：`web/backend/app.py` 中的 `SettingsUpdate` 模型将 `google_model`、`openai_model`、`google_models_list`、`openai_models_list` 定义为带硬编码默认值的非可选覆盖字段，而旧版前端 `handleSystemSettingsSubmit()` 提交设置表单时未携带这几个字段，`existing.update(...)` 直接用默认值覆盖了 `data/config.json`。
+* **解决方案**：将 `SettingsUpdate` 中的 CLI 相关字段改为 `Optional[...]=None` 并在 `update_settings_endpoint()` 仅在显式传入非 `None` 时更新；同时在「系统设置 → AI 大模型与智能体」补充 `cli_provider`、`google_model`、`openai_model` 配置控件并与 `app.js` 双向同步。
+
+---
+
+## Bug: `web/backend/app.py` 存在重复的 `GET /api/auth/cli/models` 路由且 Windows 下返回过期假模型列表
+
+* **发生时间**：2026-11-25
+* **问题现象**：点击拉取 Google CLI 可用模型列表时返回已下线的 `gemini-3.5-flash-medium` 等假保底列表，导致后续执行 `agy --model gemini-3.5-flash-medium` 报错。
+* **主要根源**：`web/backend/app.py` 内先后定义了两次 `@app.get("/api/auth/cli/models")`，FastAPI 实际注册并执行后者；该重复路由在 Windows 下错误传入 `shell=True` 且逐行截断/正则匹配失败后直接回退至硬编码的过期列表。
+* **解决方案**：抽出共享模块 `web/backend/services/cli_runtime.py`，统一解析 `agy models` 原生制表符输出 (`<slug>\t<Display Name>`) 与校验已配置模型（遇到已失效旧模型自动省略 `--model` 交由 CLI 默认处理），删除 `app.py` 中重复路由定义。
+
+---
+
+## Bug: 成稿阶段对口吻博主 `SKILL.md` 执行 `[:2600]` 硬截断导致开头模板与正文骨架全丢失
+
+* **发生时间**：2026-11-27
+* **问题现象**：选用 `小A学财经` 作口吻锚点生成成稿时，正文只零星带有几句口头表达习惯，但**完全没有套用该博主的核心开头模板与正文叙事结构**，反而硬套了旧版 `knowledge_private` 固定三段套路，且偶发照搬原片生活比喻（如“快餐店不要酱”）与生造拼接词。
+* **主要根源**：`web/backend/services/content_producer.py` 的 `_resolve_voice_anchor()` 将 `skill_md` 写死截断为 `[:2600]`，而对标博主的 `SKILL.md` 总长通常达 14,000+ 字，`## 三、内容层`（`3.1 标题公式`、`3.2 开头模板 TOP3`、`3.3 正文骨架`）及 `## 四、创作禁区` 从约第 5,500 字才开始，被彻底切掉；同时一阶段选题未按近 7 天与 AI 摘要选材且缺乏跨篇缝合/原例隔离约束。
+* **解决方案**：
+  1. `_resolve_voice_anchor()` 将截断放宽至 `[:18000]` 完整保留 `SKILL.md` 第 3–5 章，并将本地 `skill_file_path` 一并传入 CLI `reference_paths`；在 `skills/content-producer/SKILL.md` 与 `red_team_checklist.md` 确立 `SKILL.md 3.2/3.3` 为第一结构优先级，并设立禁用原片比喻/生造词/跑题一票否决。
+  2. 在 `web/backend/routers/my_accounts.py` 将选题物料改为默认近 7 天全量且只传完整 AI 摘要（空摘要仅传标题+数据热评，不传原文），引入 `topic_selection_rubric.md` 的 2 倍候选 5 闸门淘汰机制，并升级为 4 大核心内容模式（`product_review` / `insight_talk` / `knowledge_private` / `drama_ad` + `general`）。
+
+---
+
+## Bug: `GET /api/biji/accounts` 重复路由覆盖、空逐字稿覆写原视频链接与 `biji_topic_id` 缺失
+
+* **发生时间**：2026-11-26
+* **问题现象**：
+  1. `web/backend/app.py` 存在两个 `@app.get("/api/biji/accounts")`，后者覆盖前者并返回裸 list 导致前端结构不一致；且定时同步写死 `account_id="account_01"`。
+  2. `scripts/biji_backfill.py` 在 `post_media_text` 为空时直接覆盖 `blogger_notes.desc` 并置 `synced_to_main = 1`，导致原本存放在 `desc` 中的短视频链接被清空且无法补抓。
+  3. `bloggers.biji_topic_id` 虽建列但全项目从未写入，导致协议接口 `follow_account` / `list_follow_posts` 缺少必需的整型 `topic_id`。
+* **解决方案**：
+  * 删除 [app.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/app.py) 中重复的 `get_biji_accounts_endpoint()`，并将 `biji_auto_sync_scheduler_loop` 升级为 `account_id="all"` 按 `biji_browser_id` 分组执行。
+  * 在 [biji_backfill.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/biji_backfill.py) 中增加 `post_media_text` 非空校验，空逐字稿时保留 `blogger_notes.desc` 原链接并保持 `synced_to_main = 0`。
+  * 新增纯 HTTP 协议引擎 [biji_protocol.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/biji_protocol.py) 接管得到建库/关注/同步，通过 `list_topics()` 自动回填 `bloggers.biji_topic_id`，同时保留 `biji_browser.py` 作为可切换兜底与浏览器扫码提参工具。
+
+---
+
+## Bug: 手动打开浏览器后立刻自动关闭（`safe_launch_persistent_context` 误关自身会话）
+
+* **发生时间**：2026-11-26
+* **问题现象**：在前端点击「⚡ 手动打开该浏览器」后，浏览器窗口刚拉起并在 1 秒内立即打印 `🛑 [手动浏览器] 关闭账号 'account_01' 的 Chromium 会话...` 并退出。
+* **主要根源**：`ManualBrowserManager.launch_session()` 先把新会话（含 `stop_event`）注册到 `self.active_sessions[account_id]`，随后线程内调用 `engine.safe_launch_persistent_context()`；而 `safe_launch_persistent_context` 无条件调用了 `manual_browser_mgr.close_session(self.account_id)`，将刚注册的新会话自身的 `stop_event` 置位，导致主监听循环 `while not stop_evt.is_set():` 一次都未进入便立刻退出。
+* **解决方案**：
+  * 为 `BijiBrowserEngine.safe_launch_persistent_context()` 增加 `close_manual: bool = True` 参数；在 `ManualBrowserManager.launch_session()` 中传 `close_manual=False` 避免自杀。
+  * 在 `ManualBrowserManager.launch_session()` 循环中增加 `page.is_closed() or not context.pages` 检测（用户点窗口 `X` 时立刻退出并释放锁），并改为跟踪 `last_captured_rt` 变化，确保重新扫码后的新 `refresh_token` 必然落盘。
+
+---
+
+## Bug: 作品时间流与详情 TOP10 共用抽屉 DOM ID (`drawer-inner-${note.id}`) 冲突及缺少摘要/全部作品接口字段
+
+* **发生时间**：2026-11-26
+* **问题现象**：
+  1. 在「最新作品总览」与「博主详情 → 已验证爆款选题」同时渲染同一条作品时，两张表均生成相同 DOM ID `drawer-inner-${note.id}`，展开抽屉时 `document.getElementById` 只会命中首个节点导致另一张表无法展开；
+  2. `GET /api/notes/all` 与 `GET /api/bloggers/{name}/notes` 未返回 `summary`、`cleaned_summary`、`biji_post_url` 字段且后者仅按 `likes DESC` 排序，前端既无摘要 Tab 切换，博主详情内页也没有「全部作品」查看入口。
+* **解决方案**：
+  * 新增前端模块 [note_works.js](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/modules/note_works.js)，通过 `scope`（`timeline` / `top` / `works`）隔离抽屉 DOM ID，并在内容区实现「完整文案 / 语音转录」与「AI 摘要」双 Tab 切换及博主「全部作品」多维筛选/排序视图；
+  * 后端 [app.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/app.py) 补全两接口的摘要及元数据字段并支持 `sort` 参数；[biji_protocol.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/biji_protocol.py) 支持已有文案老作品直接用 `list_follow_posts` 自带摘要补齐（免调详查）。
+
+
+---
+
+## Bug: 选题池左栏卡片 CSS 类名与样式表脱节导致状态标签竖排无样式堆叠且缺失引用来源展示
+
+* **发生时间**：2026-11-27
+* **问题现象**：中央选题池左侧卡片中，`热点借壳`、`待写终稿`、`素材✓` 等徽章竖向挤作一团且没有任何边框、色块区分和语义说明，同时卡片底部未显示该条选题引用的对标作品与借壳热点；单凭一句混写的 `why_it_works` 也难以快速看清目标人群、核心痛点与解题价值。
+* **主要根源**：`web/frontend/modules/my_accounts.js` 的 `_renderTopicCards()` 已采用 `.my-acc-topic-head`、`.my-acc-strategy-tag`、`.my-acc-mat-pill`、`.my-acc-topic-title`、`.my-acc-topic-hook`、`.my-acc-topic-actions`、`.my-acc-mini-action` 等新版类名，而 `web/frontend/style.css` 仅保留旧版 `.my-acc-strategy-badge`、`.my-acc-hook-box`、`.my-acc-card-footer`，上述 7 个类全部未定义；同时左栏卡片与右栏预览均未渲染已入库的 `ref_notes` / `ref_hotspot_title` 及结构化立项字段。
+* **解决方案**：
+  1. **补全并重构杂志风卡片样式**：在 [style.css](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/style.css) 与 [my_accounts.js](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/modules/my_accounts.js) 完整实现顶栏状态分区（明确标注 `策略` / `成稿：` / `素材：` 语义及缺项悬停提示）、2 行截断前 3 秒钩子、底部 `热点 / 对标` 引用来源条（含爆款倍率标签及完整信息悬停提示）与独立次级操作栏。
+  2. **引入 6 维结构化选题立项卡 (`editorial_brief`)**：在 `my_account_topics` 表新增 `editorial_brief_json` 列并自动迁移（[database.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/database.py)），在 [my_accounts.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/my_accounts.py)、[content_producer.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/content_producer.py) 与 `skills/account-architect/` 全链路落地 `target_audience`（给谁看）/ `pain_point`（核心痛点）/ `solution_value`（解决什么）/ `why_this_topic`（为什么做）/ `interaction_trigger`（互动抓手）/ `fresh_angle`（差异切口），左栏紧凑展示前 3 项速览、右栏展示完整 6 维网格与引用详情，并平滑回退兼容历史选题的 `why_it_works`。
+
+
+---
+
+## Bug: `cdnjs.cloudflare.com` 断连导致 `gsap is not defined` 瘫痪所有 SPA 页面切换，且首屏漏载 `/api/dashboard`
+
+* **发生时间**：2026-11-27
+* **问题现象**：浏览器访问 `http://127.0.0.1:8000/` 后，后台仅收到 `GET /api/biji/schedule` 一次接口请求，未拉取 `/api/dashboard`；点击左侧边栏包括「选题与成稿库」在内的任意导航菜单均毫无反应，控制台报错 `Failed to load resource: net::ERR_CONNECTION_CLOSED` 与 `ReferenceError: gsap is not defined`。
+* **主要根源**：
+  1. `web/frontend/index.html` 从 `cdnjs.cloudflare.com` 引入 `gsap.min.js` 在本地网络环境下发生 `ERR_CONNECTION_CLOSED`，`window.gsap` 未定义；而 `web/frontend/app.js` 的 `switchTab()`、`showToast()`、`toggleAddBloggerForm()` 及 6 处列表入场动画直接调用 `gsap.*`，未做 `typeof gsap !== "undefined"` 安全守卫，导致点击 Tab 时抛错并中断后续切换与数据加载。
+  2. `index.html` 给 `#page-dashboard` 预设了 `class="page-section active"` 且 `app.js` 初始 `currentTab = "dashboard"`，`DOMContentLoaded` 调用 `switchTab("dashboard")` 时命中早退分支直接 `return`，未执行 `loadTabData("dashboard")` / `fetchDashboardStats()`。
+* **解决方案**：
+  1. 在 [app.js](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/app.js) 新增 `canUseGsapMotion()` 守卫并统一接管所有 `gsap` 动效与无 GSAP 降级分支（同时为 `new Chart` 增加 `typeof Chart === "undefined"` 保护），确保在任意外部 CDN 异常或离线条件下页面切换、提示气泡与展开收起均正常工作。
+  2. 将 `DOMContentLoaded` 初始加载改为 `switchTab("dashboard", true)` 强制拉取首屏统计，导航点击改用 `e.currentTarget.getAttribute("data-tab")`。
+  3. 将 [index.html](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/index.html) 中的 GSAP CDN 切换为 `https://cdn.jsdelivr.net/npm/gsap@3.12.2/dist/gsap.min.js` 并更新 `app.js?v=20261127_2`。
