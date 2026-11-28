@@ -1002,3 +1002,18 @@
   1. 在 [app.js](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/app.js) 新增 `canUseGsapMotion()` 守卫并统一接管所有 `gsap` 动效与无 GSAP 降级分支（同时为 `new Chart` 增加 `typeof Chart === "undefined"` 保护），确保在任意外部 CDN 异常或离线条件下页面切换、提示气泡与展开收起均正常工作。
   2. 将 `DOMContentLoaded` 初始加载改为 `switchTab("dashboard", true)` 强制拉取首屏统计，导航点击改用 `e.currentTarget.getAttribute("data-tab")`。
   3. 将 [index.html](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/index.html) 中的 GSAP CDN 切换为 `https://cdn.jsdelivr.net/npm/gsap@3.12.2/dist/gsap.min.js` 并更新 `app.js?v=20261127_2`。
+
+
+---
+
+## Bug: 录入对标账号时跨得到账号同名知识库串号、硬编码旧库 `40Dk9QrY` 及无 30 人配额拦截
+
+* **发生时间**：2026-11-28
+* **问题现象**：
+  1. 在存在多个得到账号（如 `account_01` 与 `account_02`）时，`POST /api/bloggers` 仅按知识库名/Alias 全局查找 `bloggers` 表而不限制 `biji_browser_id = 目标账号`，切到 `account_02` 后仍会拿到 `account_01` 的 `alias` 导致订阅失败；
+  2. 新账号无本地缓存时 `GET /api/biji/topics/{account_id}` 会硬编码兜底旧账号知识库 `40Dk9QrY`；
+  3. 系统未统计单号 30 个对标上限，既无法按顺序自动切到下一个未满账号，也无法在全池满员时先存本地标记「待上传得到」并后续一键补传；删除副账号时还会把名下博主强写回 `account_01` 撑爆配额。
+* **解决方案**：
+  1. 在 [biji_migrator.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/biji_migrator.py) 与 [biji_protocol.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/biji_protocol.py) 扩充 `biji_browser_accounts.max_bloggers`（默认 30）、`remote_follow_count` 云端校准关注数与 `bloggers.biji_sync_status` / `biji_sync_error`，并在同步查询中严格过滤 `pending_upload` / `skipped` 与空 `biji_browser_id`。
+  2. 新增 [biji_quota.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/biji_quota.py)：实现本地+云端双口径容量统计、按顺序填满 (`account_01 -> account_02 -> ...`) 的 `resolve_target_biji_account()`，以及按目标账号隔离的 `resolve_topic_for_account()`（跨号自动匹配/新建同名知识库）。
+  3. 改造 [app.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/app.py)、[index.html](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/index.html) 与 [app.js](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/app.js)：录入表单默认启用「⚡ 自动按顺序分配未满账号」、实时显示每个号 `已用/30` 与剩余席位；全池满员时先入库本地标记 `⏳ 待上传得到`，并新增 `POST /api/bloggers/biji/upload-pending` 与前端一键补传入口及运行期上限 Failover 切换。

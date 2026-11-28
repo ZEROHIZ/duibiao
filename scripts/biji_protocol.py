@@ -85,6 +85,16 @@ def mask_secret(val: Optional[str]) -> str:
     return f"{s[:8]}...{s[-4:]}"
 
 
+def is_account_quota_limit_error(err: Exception) -> bool:
+    """判断得到服务端报错是否属于“单号订阅博主数量达到上限(30个)”。"""
+    msg = str(err or "").lower()
+    if not msg:
+        return False
+    has_limit_word = any(k in msg for k in ("上限", "最多", "已满", "超出", "超过", "limit", "quota", "exceed", "maximum"))
+    has_scope_word = any(k in msg for k in ("订阅", "关注", "博主", "数量", "名额", "30", "follow", "account"))
+    return has_limit_word and has_scope_word
+
+
 def _is_valid_follow_name(name_str: Any) -> bool:
     if not name_str:
         return False
@@ -127,7 +137,10 @@ def _ensure_account_columns(conn: sqlite3.Connection) -> None:
                 token_expire_at INTEGER DEFAULT 0,
                 refresh_token_expire_at INTEGER DEFAULT 0,
                 proxy_url TEXT DEFAULT '',
-                credential_updated_at TEXT DEFAULT ''
+                credential_updated_at TEXT DEFAULT '',
+                max_bloggers INTEGER DEFAULT 30,
+                remote_follow_count INTEGER DEFAULT 0,
+                remote_count_updated_at TEXT DEFAULT ''
             );
             """
         )
@@ -141,6 +154,9 @@ def _ensure_account_columns(conn: sqlite3.Connection) -> None:
         ("refresh_token_expire_at", "INTEGER DEFAULT 0"),
         ("proxy_url", "TEXT DEFAULT ''"),
         ("credential_updated_at", "TEXT DEFAULT ''"),
+        ("max_bloggers", "INTEGER DEFAULT 30"),
+        ("remote_follow_count", "INTEGER DEFAULT 0"),
+        ("remote_count_updated_at", "TEXT DEFAULT ''"),
     ]
     for col_name, col_def in needed:
         if col_name not in cols:
@@ -167,6 +183,9 @@ def load_account_credentials(account_id: str = "account_01", db_path: str = DB_P
         "refresh_token_expire_at": 0,
         "proxy_url": "",
         "credential_updated_at": "",
+        "max_bloggers": 30,
+        "remote_follow_count": 0,
+        "remote_count_updated_at": "",
     }
     if not os.path.exists(db_path):
         return defaults
@@ -179,7 +198,8 @@ def load_account_credentials(account_id: str = "account_01", db_path: str = DB_P
             """
             SELECT account_id, nickname, alias_name, user_id, status, last_login_at,
                    refresh_token, access_token, device_id, token_expire_at,
-                   refresh_token_expire_at, proxy_url, credential_updated_at
+                   refresh_token_expire_at, proxy_url, credential_updated_at,
+                   max_bloggers, remote_follow_count, remote_count_updated_at
             FROM biji_browser_accounts
             WHERE account_id = ?;
             """,
@@ -208,6 +228,9 @@ def save_account_credentials(
     nickname: Optional[str] = None,
     user_id: Optional[str] = None,
     status: Optional[str] = None,
+    max_bloggers: Optional[int] = None,
+    remote_follow_count: Optional[int] = None,
+    remote_count_updated_at: Optional[str] = None,
     db_path: str = DB_PATH,
 ) -> None:
     """幂等写入或热更新账号协议凭证，仅覆盖传入的非 None 字段。"""
@@ -267,6 +290,12 @@ def save_account_credentials(
             updates["user_id"] = str(user_id).strip()
         if status is not None and str(status).strip():
             updates["status"] = str(status).strip()
+        if max_bloggers is not None:
+            updates["max_bloggers"] = max(1, int(max_bloggers))
+        if remote_follow_count is not None:
+            updates["remote_follow_count"] = max(0, int(remote_follow_count))
+        if remote_count_updated_at is not None:
+            updates["remote_count_updated_at"] = str(remote_count_updated_at).strip()
 
         if updates:
             set_clauses = [f"{col} = ?" for col in updates.keys()]
@@ -590,6 +619,47 @@ class BijiProtocolEngine:
             )
         return result
 
+    def _refresh_remote_follow_count(
+        self,
+        client: BijiClient,
+        topics_raw: Optional[List[Dict[str, Any]]] = None,
+    ) -> int:
+        """
+        汇总云端已订阅博主数并回写 `remote_follow_count`：
+        优先累加知识库 `extend_data.follow_accounts_count`，必要时通过 `list_follows(topic_id=-1, page_size=1)` 校准总数。
+        """
+        total_remote = 0
+        try:
+            for t in (topics_raw or []):
+                ext = t.get("extend_data") or {}
+                cnt = ext.get("follow_accounts_count")
+                if cnt is None:
+                    cnt = ext.get("follow_count")
+                if cnt is not None:
+                    total_remote += max(0, int(cnt))
+        except Exception:
+            total_remote = 0
+
+        try:
+            res = client.list_follows(topic_id=-1, topic_id_alias="", page=1, page_size=1) or {}
+            if isinstance(res, dict) and res.get("total") is not None:
+                api_total = max(0, int(res.get("total") or 0))
+                if api_total > 0 or total_remote == 0:
+                    total_remote = api_total
+        except BijiAuthError:
+            raise
+        except Exception:
+            pass
+
+        now_ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        save_account_credentials(
+            self.account_id,
+            remote_follow_count=total_remote,
+            remote_count_updated_at=now_ts,
+            db_path=self.db_path,
+        )
+        return total_remote
+
     def verify_account(self) -> Dict[str, Any]:
         """验证账号协议凭证有效性，刷新元数据并返回连通摘要。"""
         creds = self._ensure_credentials_ready(auto_extract_if_missing=True)
@@ -606,6 +676,7 @@ class BijiProtocolEngine:
                     curr_nick = str(creds.get("nickname") or "").strip()
                     new_nick = creator_name if (creator_name and curr_nick in ("", "默认账号", "已登录用户")) else None
                     uid_val = str(client.uid) if client.uid is not None else None
+                    remote_cnt = self._refresh_remote_follow_count(client, topics_raw)
 
                     save_account_credentials(
                         self.account_id,
@@ -626,6 +697,7 @@ class BijiProtocolEngine:
                         "uid": uid_val or updated_creds.get("user_id") or "",
                         "nickname": updated_creds.get("nickname") or "",
                         "topics_count": len(topics_raw),
+                        "remote_follow_count": remote_cnt,
                         "token_expires_at": int(client.token_expires_at or 0),
                         "refresh_token_expire_at": int(client.refresh_token_expire_at or updated_creds.get("refresh_token_expire_at") or 0),
                     }
@@ -640,6 +712,7 @@ class BijiProtocolEngine:
             try:
                 with self._build_client(creds) as client:
                     topics_raw = self._list_topics_with_client(client)
+                    self._refresh_remote_follow_count(client, topics_raw)
                     save_account_credentials(self.account_id, status="LOGGED_IN", db_path=self.db_path)
                     return self._format_topics(topics_raw)
             except BijiAuthError:
@@ -779,6 +852,17 @@ class BijiProtocolEngine:
                 self.log(f"⚠️ [数据库回写跳过] 未在数据库中定位到唯一博主记录 (home_url={home_url}, name={blogger_name})")
                 return
 
+            b_cols = {r[1] for r in cursor.execute("PRAGMA table_info(bloggers);").fetchall()}
+            for col_name, col_def in (
+                ("biji_sync_status", "TEXT DEFAULT ''"),
+                ("biji_sync_error", "TEXT DEFAULT ''"),
+            ):
+                if col_name not in b_cols:
+                    try:
+                        cursor.execute(f"ALTER TABLE bloggers ADD COLUMN {col_name} {col_def};")
+                    except sqlite3.OperationalError:
+                        pass
+
             cursor.execute(
                 """
                 UPDATE bloggers
@@ -788,7 +872,9 @@ class BijiProtocolEngine:
                     biji_topic_alias = ?,
                     biji_topic_name = CASE WHEN COALESCE(biji_topic_name, '') = '' AND ? != '' THEN ? ELSE biji_topic_name END,
                     biji_follow_id = ?,
-                    biji_url = ?
+                    biji_url = ?,
+                    biji_sync_status = 'synced',
+                    biji_sync_error = ''
                 WHERE id = ?;
                 """,
                 (
@@ -929,9 +1015,21 @@ class BijiProtocolEngine:
                         home_url=clean_url,
                         real_name=real_name,
                     )
+                    self._refresh_remote_follow_count(client, topics_raw)
                     return biji_url
             except BijiAuthError:
                 save_account_credentials(self.account_id, status="NEED_LOGIN", db_path=self.db_path)
+                raise
+            except BijiAPIError as e:
+                if is_account_quota_limit_error(e):
+                    max_lim = max(30, int(creds.get("max_bloggers") or 30))
+                    save_account_credentials(
+                        self.account_id,
+                        remote_follow_count=max_lim,
+                        remote_count_updated_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+                        db_path=self.db_path,
+                    )
+                    self.log(f"⚠️ [配额上限触发] 账号 '{self.account_id}' 已触及服务端订阅上限，已标记为已满 ({max_lim}/{max_lim})。")
                 raise
 
     def _get_target_bloggers_for_account(self) -> List[Dict[str, Any]]:
@@ -947,7 +1045,8 @@ class BijiProtocolEngine:
                                 b.biji_topic_id, b.biji_topic_alias, b.biji_topic_name
                 FROM bloggers b
                 JOIN blogger_notes n ON n.blogger_id = b.id
-                WHERE COALESCE(NULLIF(b.biji_browser_id, ''), 'account_01') = ?
+                WHERE COALESCE(b.biji_browser_id, '') = ?
+                  AND COALESCE(b.biji_sync_status, '') NOT IN ('pending_upload', 'skipped')
                   AND (
                       (n.type = 'video' AND (
                           n.desc LIKE 'http://%'
@@ -966,7 +1065,8 @@ class BijiProtocolEngine:
                     SELECT id, name, home_url, biji_url, biji_follow_id,
                            biji_topic_id, biji_topic_alias, biji_topic_name
                     FROM bloggers
-                    WHERE COALESCE(NULLIF(biji_browser_id, ''), 'account_01') = ?;
+                    WHERE COALESCE(biji_browser_id, '') = ?
+                      AND COALESCE(biji_sync_status, '') NOT IN ('pending_upload', 'skipped');
                     """,
                     (self.account_id,),
                 ).fetchall()
@@ -1166,8 +1266,10 @@ class BijiProtocolEngine:
             try:
                 rows = conn.execute(
                     """
-                    SELECT DISTINCT COALESCE(NULLIF(biji_browser_id, ''), 'account_01') AS acc_id
+                    SELECT DISTINCT biji_browser_id AS acc_id
                     FROM bloggers
+                    WHERE COALESCE(biji_browser_id, '') != ''
+                      AND COALESCE(biji_sync_status, '') NOT IN ('pending_upload', 'skipped')
                     ORDER BY acc_id ASC;
                     """
                 ).fetchall()
@@ -1245,6 +1347,7 @@ class BijiProtocolEngine:
             try:
                 with self._build_client(creds) as client:
                     topics_raw = self._list_topics_with_client(client)
+                    self._refresh_remote_follow_count(client, topics_raw)
                     save_account_credentials(
                         self.account_id,
                         user_id=str(client.uid) if client.uid is not None else None,

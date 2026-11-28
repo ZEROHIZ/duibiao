@@ -1058,6 +1058,7 @@ function setupEventListeners() {
             if (newAccountBox) {
                 newAccountBox.style.display = val === "new" ? "block" : "none";
             }
+            _renderBijiQuotaHint(val);
             loadBijiTopicsForAccount(val);
         });
     }
@@ -1070,6 +1071,13 @@ function setupEventListeners() {
             if (newTopicBox) {
                 newTopicBox.style.display = val === "new" ? "block" : "none";
             }
+        });
+    }
+
+    const btnUploadPendingBiji = document.getElementById("btn-upload-pending-biji");
+    if (btnUploadPendingBiji) {
+        btnUploadPendingBiji.addEventListener("click", () => {
+            uploadPendingBloggersToBiji(null);
         });
     }
 
@@ -1387,14 +1395,20 @@ async function loadSidebarAccounts() {
                 ? `<span style="font-size: 0.68rem; color: #4a8a5f; margin-left: 0.3rem;">🔑 协议就绪</span>`
                 : `<span style="font-size: 0.68rem; color: var(--ink-tertiary); margin-left: 0.3rem;">⚪ 未配凭证</span>`;
 
+            const usedCnt = Number(acc.used_count ?? acc.local_count ?? 0);
+            const maxCnt = Number(acc.max_bloggers ?? 30);
+            const quotaHtml = acc.is_full
+                ? `<span style="color: #c94f3b; font-weight: 600;">${usedCnt}/${maxCnt} 已满</span>`
+                : `<span>已用 ${usedCnt}/${maxCnt}</span>`;
+
             card.innerHTML = `
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.25rem; gap: 0.25rem;">
                     <span style="font-weight: bold; font-size: 0.88rem; color: var(--ink-primary);">${alias}</span>
                     <span>${badgeHtml}${credBadgeHtml}</span>
                 </div>
-                <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.72rem; color: var(--ink-tertiary); font-family: var(--font-mono);">
+                <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.72rem; color: var(--ink-tertiary); font-family: var(--font-mono); gap: 0.35rem;">
                     <span>ID: ${accId}</span>
-                    <span>${acc.nickname || ''}</span>
+                    <span>${quotaHtml}${acc.nickname ? ` · ${acc.nickname}` : ''}</span>
                 </div>
             `;
 
@@ -1662,21 +1676,122 @@ function toggleAddBloggerForm() {
     }
 }
 
+let _bijiAccountsPayload = {
+    accounts: [],
+    recommended_account_id: "",
+    recommended_status: "",
+    recommended_reason: "",
+    pending_upload_count: 0,
+};
+
+function _renderBijiQuotaHint(selectedVal) {
+    const hintEl = document.getElementById("add-form-biji-quota-hint");
+    if (!hintEl) return;
+    const val = (selectedVal || "auto").trim();
+    const accounts = _bijiAccountsPayload.accounts || [];
+
+    if (val === "new") {
+        hintEl.style.color = "var(--ink-secondary)";
+        hintEl.innerHTML = "将新建得到浏览器账号；若暂未登录/配凭证，录入后需在「远程桌面」扫码或配 <code>refresh_token</code>。";
+        return;
+    }
+
+    if (val === "auto" || !val) {
+        const recId = _bijiAccountsPayload.recommended_account_id;
+        if (recId) {
+            const recAcc = accounts.find(a => a.account_id === recId);
+            const name = recAcc ? (recAcc.alias_name || recAcc.account_id) : recId;
+            const used = recAcc ? Number(recAcc.used_count || 0) : 0;
+            const max = recAcc ? Number(recAcc.max_bloggers || 30) : 30;
+            const rem = Math.max(0, max - used);
+            hintEl.style.color = "var(--ink-secondary)";
+            hintEl.innerHTML = `按顺序填满：本次将优先分配至 <strong>${name}</strong>（当前 ${used}/${max}，还剩 ${rem} 席），满 30 后自动切下一号。`;
+        } else {
+            const reason = _bijiAccountsPayload.recommended_reason || "当前所有得到账号已满 30/30 或未就绪";
+            hintEl.style.color = "var(--accent-primary)";
+            hintEl.innerHTML = `⚠️ ${reason}；若仍要录入，将先存入本地并标记「<strong>待上传得到</strong>」。`;
+        }
+        return;
+    }
+
+    const acc = accounts.find(a => a.account_id === val);
+    if (!acc) {
+        hintEl.textContent = "";
+        return;
+    }
+    const used = Number(acc.used_count || 0);
+    const max = Number(acc.max_bloggers || 30);
+    if (acc.is_full) {
+        hintEl.style.color = "var(--accent-primary)";
+        hintEl.innerHTML = `⚠️ 该账号已满（${used}/${max}），提交后将先存入本地标记「<strong>待上传得到</strong>」，建议改选「⚡ 自动按顺序分配」或新增账号。`;
+    } else {
+        hintEl.style.color = "var(--ink-secondary)";
+        hintEl.innerHTML = `当前已用 ${used}/${max} 席，还剩 ${Math.max(0, max - used)} 席。`;
+    }
+}
+
+function _escHtmlBiji(str) {
+    return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+}
+
+function renderBijiQuotaBar(payload) {
+    const bar = document.getElementById("biji-accounts-quota-bar");
+    if (!bar) return;
+    const accounts = (payload && Array.isArray(payload.accounts)) ? payload.accounts : [];
+    if (!accounts.length) {
+        bar.innerHTML = `<span class="biji-quota-label">得到配额：</span><span class="biji-quota-pill is-unready">暂无得到账号</span><button type="button" class="btn-text biji-quota-manage-btn" onclick="switchTab('novnc')">⚙ 新增/配凭证</button>`;
+        return;
+    }
+
+    const pills = accounts.map(acc => {
+        const alias = acc.alias_name || acc.nickname || acc.account_id;
+        const used = Number(acc.used_count ?? acc.local_count ?? 0);
+        const max = Number(acc.max_bloggers ?? 30);
+        const rem = Math.max(0, max - used);
+        const localCnt = Number(acc.local_count ?? 0);
+        const remoteCnt = Number(acc.remote_follow_count ?? 0);
+        const cls = acc.is_full ? "is-full" : (!acc.is_ready ? "is-unready" : "");
+        const stateText = acc.is_full ? "已满" : (!acc.is_ready ? "待配凭证" : `剩${rem}席`);
+        const tip = `账号ID: ${acc.account_id} | 本地绑定 ${localCnt} | 云端校准 ${remoteCnt} | 上限 ${max}`;
+        return `<span class="biji-quota-pill ${cls}" title="${_escHtmlBiji(tip)}">${_escHtmlBiji(alias)} ${used}/${max}（${stateText}）</span>`;
+    }).join("");
+
+    bar.innerHTML = `<span class="biji-quota-label">得到账号配额：</span>${pills}<button type="button" class="btn-text biji-quota-manage-btn" onclick="switchTab('novnc')">⚙ 管理/新增得到号</button>`;
+}
+
 async function loadBijiAccountsList() {
     const accountSelect = document.getElementById("add-form-biji-account");
-    if (!accountSelect) return;
     try {
-        const res = await fetch(`${API_BASE}/api/biji/accounts`);
+        const res = await fetch(`${API_BASE}/api/biji/accounts?t=${Date.now()}`);
         const json = await res.json();
         if (json.status === "success" && json.accounts) {
-            accountSelect.innerHTML = json.accounts.map(acc => {
-                const readyLabel = acc.has_credentials ? '协议就绪' : (acc.status === 'LOGGED_IN' ? '已就绪' : '新账号');
-                return `<option value="${acc.account_id}">${acc.alias_name || acc.account_id} (${readyLabel})</option>`;
-            }).join("") + `<option value="new">➕ 新增得到账号...</option>`;
-            
-            if (json.accounts.length > 0) {
-                loadBijiTopicsForAccount(json.accounts[0].account_id);
-            }
+            _bijiAccountsPayload = json;
+            renderBijiQuotaBar(json);
+            if (!accountSelect) return;
+
+            const prevVal = accountSelect.value || "auto";
+            const accountOpts = json.accounts.map(acc => {
+                const used = Number(acc.used_count ?? acc.local_count ?? 0);
+                const max = Number(acc.max_bloggers ?? 30);
+                const rem = Math.max(0, max - used);
+                const quotaText = acc.is_full ? `${used}/${max}·已满` : `${used}/${max}·剩${rem}席`;
+                const readyLabel = acc.has_credentials ? "协议就绪" : (acc.status === "LOGGED_IN" ? "已就绪" : "待配凭证");
+                return `<option value="${acc.account_id}">${_escHtmlBiji(acc.alias_name || acc.account_id)} [${quotaText} · ${readyLabel}]</option>`;
+            }).join("");
+
+            accountSelect.innerHTML =
+                `<option value="auto">⚡ 自动按顺序分配未满账号（推荐）</option>` +
+                accountOpts +
+                `<option value="new">➕ 新增得到账号...</option>`;
+
+            const hasPrev = Array.from(accountSelect.options).some(o => o.value === prevVal);
+            accountSelect.value = hasPrev ? prevVal : "auto";
+            _renderBijiQuotaHint(accountSelect.value);
+            loadBijiTopicsForAccount(accountSelect.value);
         }
     } catch (e) {
         console.error("加载得到账号列表失败:", e);
@@ -1685,21 +1800,76 @@ async function loadBijiAccountsList() {
 
 async function loadBijiTopicsForAccount(accountId) {
     const topicSelect = document.getElementById("add-form-biji-topic");
+    const newTopicBox = document.getElementById("new-topic-input-box");
     if (!topicSelect) return;
+    if (newTopicBox) newTopicBox.style.display = "none";
+
     if (accountId === "new") {
-        topicSelect.innerHTML = `<option value="">暂不自动添加至得到</option><option value="new">➕ 新建得到知识库...</option>`;
+        topicSelect.innerHTML =
+            `<option value="">暂不自动添加至得到</option>` +
+            `<option value="new_default">➕ 自动新建「默认知识库」</option>` +
+            `<option value="new">➕ 新建自定义得到知识库...</option>`;
         return;
     }
     try {
-        const res = await fetch(`${API_BASE}/api/biji/topics/${accountId}`);
+        const targetAcc = accountId || "auto";
+        const res = await fetch(`${API_BASE}/api/biji/topics/${encodeURIComponent(targetAcc)}?t=${Date.now()}`);
         const json = await res.json();
-        if (json.status === "success" && json.topics) {
-            topicSelect.innerHTML = `<option value="">暂不自动添加至得到</option>` + json.topics.map(t => 
-                `<option value="${t.alias}">${t.name} (${t.alias})</option>`
-            ).join("") + `<option value="new">➕ 新建得到知识库...</option>`;
+        if (json.status === "success" && Array.isArray(json.topics)) {
+            const topicOpts = json.topics.map(t => {
+                const suffix = t.pending_create ? "待新号建同名库" : t.alias;
+                return `<option value="${t.alias}">${t.name} (${suffix})</option>`;
+            }).join("");
+            const fallbackCreate = json.topics.length === 0
+                ? `<option value="new_default">➕ 自动新建「默认知识库」</option>`
+                : "";
+            topicSelect.innerHTML =
+                `<option value="">暂不自动添加至得到</option>` +
+                topicOpts +
+                fallbackCreate +
+                `<option value="new">➕ 新建自定义得到知识库...</option>`;
+            if (json.topics.length > 0) {
+                topicSelect.value = json.topics[0].alias;
+            } else {
+                topicSelect.value = "new_default";
+            }
         }
     } catch (e) {
         console.error("加载得到知识库列表失败:", e);
+    }
+}
+
+async function uploadPendingBloggersToBiji(bloggerIds = null) {
+    try {
+        const payload = {
+            blogger_ids: Array.isArray(bloggerIds) && bloggerIds.length ? bloggerIds : null,
+            biji_account_id: "auto",
+            topic_name: "",
+        };
+        const res = await fetch(`${API_BASE}/api/bloggers/biji/upload-pending`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        });
+        const json = await res.json();
+        if (!res.ok) {
+            showToast(json.detail || "当前没有可用的未满得到账号，请先新增并配好新账号凭证。", "error");
+            return;
+        }
+        showToast(`📤 ${json.message || "已启动补传任务"}，可在任务日志查看进度`, "success");
+        if (json.task_id) {
+            switchTab("logs");
+            setTimeout(() => {
+                if (typeof loadLogsPageData === "function") {
+                    loadLogsPageData(json.task_id);
+                }
+            }, 400);
+        } else {
+            loadBloggersList();
+            loadBijiAccountsList();
+        }
+    } catch (err) {
+        showToast(`补传请求失败: ${err.message}`, "error");
     }
 }
 
@@ -1715,7 +1885,7 @@ async function handleAddBloggerSubmit(e) {
 
     if (!nameInput) return;
 
-    let selectedAccountId = bijiAccountSelect ? bijiAccountSelect.value : "account_01";
+    let selectedAccountId = bijiAccountSelect ? bijiAccountSelect.value : "auto";
     let selectedTopicAlias = bijiTopicSelect ? bijiTopicSelect.value : "";
     let selectedTopicName = "";
 
@@ -1741,7 +1911,10 @@ async function handleAddBloggerSubmit(e) {
     }
 
     // 2. 如果选择了新建得到知识库
-    if (selectedTopicAlias === "new") {
+    if (selectedTopicAlias === "new_default") {
+        selectedTopicAlias = "new";
+        selectedTopicName = "默认知识库";
+    } else if (selectedTopicAlias === "new") {
         selectedTopicName = newTopicInput ? newTopicInput.value.trim() : "";
         if (!selectedTopicName) {
             alert("请输入新知识库的名称！");
@@ -1753,7 +1926,7 @@ async function handleAddBloggerSubmit(e) {
         name: nameInput ? nameInput.value.trim() : "",
         home_url: urlInput ? urlInput.value.trim() : "",
         platform: platformSelect ? platformSelect.value : "douyin",
-        biji_account_id: selectedAccountId,
+        biji_account_id: selectedAccountId || "auto",
         biji_topic_alias: selectedTopicAlias,
         biji_topic_name: selectedTopicName
     };
@@ -1767,21 +1940,29 @@ async function handleAddBloggerSubmit(e) {
 
         if (res.ok) {
             const jsonRes = await res.json();
-            const displayName = payload.name || "新博主";
-            showToast(`🎉 博主“${displayName}”已保存！正在跳转至【任务日志】实时推流...`, "success");
+            const displayName = (jsonRes.data && jsonRes.data.name) || payload.name || "新博主";
             document.getElementById("add-blogger-form").reset();
             document.getElementById("add-blogger-form-container").style.display = "none";
             fetchDashboardStats();
             loadBloggersList();
             loadBijiAccountsList();
 
-            if (jsonRes.task_id) {
+            if (jsonRes.biji_sync_status === "pending_upload") {
+                showToast(
+                    `⏸️ 博主「${displayName}」已存入本地并标记为【待上传得到】：${jsonRes.pending_reason || "得到账号已满 30 个，请新增账号后点一键补传"}`,
+                    "warning"
+                );
+            } else if (jsonRes.task_id) {
+                const accInfo = jsonRes.assigned_biji_account ? `（分配至 ${jsonRes.assigned_biji_account}）` : "";
+                showToast(`🎉 博主“${displayName}”已保存${accInfo}！正在跳转至【任务日志】实时推流...`, "success");
                 switchTab("logs");
                 setTimeout(() => {
                     if (typeof loadLogsPageData === "function") {
                         loadLogsPageData(jsonRes.task_id);
                     }
                 }, 500);
+            } else {
+                showToast(`✅ 博主“${displayName}”已保存至本地监控池`, "success");
             }
         } else {
             const err = await res.json();
@@ -1793,6 +1974,9 @@ async function handleAddBloggerSubmit(e) {
 }
 
 async function loadBloggersList() {
+    if (typeof loadBijiAccountsList === "function") {
+        loadBijiAccountsList();
+    }
     const tableBody = document.querySelector("#table-bloggers-management tbody");
     const gridContainer = document.getElementById("blogger-grid-container");
     
@@ -1808,7 +1992,22 @@ async function loadBloggersList() {
             const emptyHtml = `<tr><td colspan="10" style="font-style: italic;" class="lead-text">暂无对标账号，点击上方“录入监控博主”进行添加。</td></tr>`;
             tableBody.innerHTML = emptyHtml;
             gridContainer.innerHTML = `<div class="lead-text" style="font-style: italic;">暂无对标账号。</div>`;
+            const pendingBtn = document.getElementById("btn-upload-pending-biji");
+            if (pendingBtn) pendingBtn.style.display = "none";
             return;
+        }
+
+        const pendingCount = data.filter(
+            b => (b.biji_sync_status === "pending_upload" || b.biji_sync_status === "failed") && b.home_url
+        ).length;
+        const pendingBtn = document.getElementById("btn-upload-pending-biji");
+        if (pendingBtn) {
+            if (pendingCount > 0) {
+                pendingBtn.style.display = "inline-block";
+                pendingBtn.textContent = `📤 补传待上传博主 (${pendingCount})`;
+            } else {
+                pendingBtn.style.display = "none";
+            }
         }
 
         // 1. 渲染表格管理视图
@@ -1851,10 +2050,34 @@ async function loadBloggersList() {
                 ? `<span class="editable-field home-url-link" data-id="${b.id}" data-field="home_url" data-url="${urlVal}" title="单击在新标签页打开，双击编辑链接" style="cursor: pointer; border-bottom: 1px dashed var(--accent-primary); color: var(--accent-primary); font-family: var(--font-sans); font-size: 0.88rem; font-weight: 500; display: inline-block; padding-bottom: 2px;">主页链接 ↗</span>`
                 : `<span class="editable-field home-url-link" data-id="${b.id}" data-field="home_url" data-url="" title="双击配置个人主页链接" style="cursor: pointer; border-bottom: 1px dashed var(--ink-tertiary); color: var(--ink-tertiary); font-family: var(--font-sans); font-size: 0.85rem; display: inline-block; padding-bottom: 2px;">未配置 (双击设置)</span>`;
 
-            // 得到账号 Badge（映射名称如：得到账号_01 / Get达人，提示包含原始 ID）
-            const accNameDisp = b.biji_account_name || b.biji_account || '得到账号_01';
-            const rawAccId = b.biji_account || 'account_01';
-            const bijiAccountBadge = `<span title="账号凭据 ID: ${rawAccId}" style="font-size: 0.78rem; border: 1px solid var(--border-primary); background: var(--bg-tertiary); padding: 0.15rem 0.5rem; border-radius: 3px; color: var(--ink-primary); font-weight: 500; font-family: var(--font-sans); display: inline-block;">${accNameDisp}</span>`;
+            // 得到账号 & 上传状态 Badge
+            const syncStatus = b.biji_sync_status || "";
+            const syncErr = (b.biji_sync_error || "").replace(/"/g, "&quot;");
+            let bijiAccountBadge = "";
+            if (syncStatus === "pending_upload") {
+                bijiAccountBadge = `
+                    <div style="display: inline-flex; align-items: center; gap: 0.3rem;">
+                        <span title="${syncErr || '等待新增/解锁得到账号后上传'}" style="font-size: 0.76rem; border: 1px dashed var(--accent-primary); background: var(--accent-light); padding: 0.15rem 0.45rem; color: var(--accent-primary); font-weight: 600;">⏳ 待上传得到</span>
+                        ${urlVal ? `<button type="button" class="btn-text" style="font-size: 0.72rem; padding: 0.12rem 0.38rem; border: 1px solid var(--accent-primary); color: var(--accent-primary);" onclick="event.stopPropagation(); uploadPendingBloggersToBiji([${b.id}])">补传</button>` : ""}
+                    </div>`;
+            } else if (syncStatus === "failed") {
+                bijiAccountBadge = `
+                    <div style="display: inline-flex; align-items: center; gap: 0.3rem;">
+                        <span title="${syncErr || '上传得到失败'}" style="font-size: 0.76rem; border: 1px solid #c94f3b; padding: 0.15rem 0.45rem; color: #c94f3b; font-weight: 600;">❌ 上传失败</span>
+                        ${urlVal ? `<button type="button" class="btn-text" style="font-size: 0.72rem; padding: 0.12rem 0.38rem; border: 1px solid var(--ink-primary);" onclick="event.stopPropagation(); uploadPendingBloggersToBiji([${b.id}])">重试</button>` : ""}
+                    </div>`;
+            } else if (syncStatus === "skipped" || (!b.biji_account && !b.biji_url)) {
+                bijiAccountBadge = `
+                    <div style="display: inline-flex; align-items: center; gap: 0.3rem;">
+                        <span style="font-size: 0.76rem; border: 1px dashed var(--border-primary); padding: 0.15rem 0.45rem; color: var(--ink-tertiary);">仅本地监控</span>
+                        ${urlVal ? `<button type="button" class="btn-text" style="font-size: 0.72rem; padding: 0.12rem 0.38rem; border: 1px solid var(--border-primary);" onclick="event.stopPropagation(); uploadPendingBloggersToBiji([${b.id}])">上传</button>` : ""}
+                    </div>`;
+            } else {
+                const accNameDisp = b.biji_account_name || b.biji_account || "得到账号_01";
+                const rawAccId = b.biji_account || "account_01";
+                const syncingTag = syncStatus === "syncing" ? " ⏳" : "";
+                bijiAccountBadge = `<span title="账号凭据 ID: ${rawAccId}" style="font-size: 0.78rem; border: 1px solid var(--border-primary); background: var(--bg-tertiary); padding: 0.15rem 0.5rem; color: var(--ink-primary); font-weight: 500; font-family: var(--font-sans); display: inline-block;">${accNameDisp}${syncingTag}</span>`;
+            }
 
             // 得到知识库 & biji_url Badge
             const topicNameStr = b.biji_topic_name || b.biji_topic_alias || "默认知识库";

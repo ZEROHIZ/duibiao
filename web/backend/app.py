@@ -60,6 +60,12 @@ from services.blogger_artifacts import (
     save_blogger_distill_artifacts,
     sync_legacy_artifacts_to_db,
 )
+from services.biji_quota import (
+    ensure_biji_quota_columns,
+    get_biji_accounts_with_quota,
+    resolve_target_biji_account,
+    resolve_topic_for_account,
+)
 
 app = FastAPI(title="博主蒸馏器 Web 看板", description="信息源监控仪表盘 API")
 
@@ -586,6 +592,16 @@ class BijiCredentialsUpdate(BaseModel):
     verify: bool = True
 
 
+class BijiAccountQuotaUpdate(BaseModel):
+    max_bloggers: int = 30
+
+
+class PendingBijiUploadRequest(BaseModel):
+    blogger_ids: Optional[List[int]] = None
+    biji_account_id: str = "auto"
+    topic_name: str = ""
+
+
 class BloggerShortcutCreate(BaseModel):
     name: str = ""
     text: str
@@ -719,7 +735,12 @@ def get_bloggers_list():
                b.avg_likes, b.avg_collects, b.avg_comments, 
                b.total_likes, b.total_collects, b.total_comments, b.category, b.is_transcribe, b.platform,
                b.biji_browser_id as biji_account, b.biji_topic_name, b.biji_topic_alias, b.biji_url, b.biji_follow_id,
-               COALESCE(NULLIF(a.alias_name, ''), NULLIF(a.nickname, ''), b.biji_browser_id, '得到账号_01') as biji_account_name,
+               COALESCE(b.biji_sync_status, '') as biji_sync_status,
+               COALESCE(b.biji_sync_error, '') as biji_sync_error,
+               CASE
+                   WHEN COALESCE(b.biji_browser_id, '') = '' THEN ''
+                   ELSE COALESCE(NULLIF(a.alias_name, ''), NULLIF(a.nickname, ''), b.biji_browser_id)
+               END as biji_account_name,
                n.title as latest_note_title, n.published_at as latest_note_time
         FROM bloggers b
         LEFT JOIN biji_browser_accounts a ON a.account_id = b.biji_browser_id
@@ -732,6 +753,7 @@ def get_bloggers_list():
         ORDER BY b.total_likes DESC;
     """
     try:
+        ensure_biji_quota_columns(conn)
         try:
             cursor.execute(sql)
         except sqlite3.OperationalError:
@@ -862,56 +884,28 @@ def update_blogger_platform(blogger_id: int, body: BloggerPlatformUpdate):
 
 @app.get("/api/biji/accounts")
 def get_biji_accounts():
-    """获取所有已配置的得到账号列表（含协议凭证脱敏状态，不返回明文 Token）"""
+    """获取所有已配置的得到账号列表（含配额占用、协议凭证脱敏状态与自动推荐目标账号）"""
     conn = get_db_connection()
-    cursor = conn.cursor()
-    sql = """
-        SELECT account_id, nickname, alias_name, user_id, status, last_login_at,
-               refresh_token, access_token, device_id, token_expire_at,
-               refresh_token_expire_at, proxy_url, credential_updated_at
-        FROM biji_browser_accounts
-        ORDER BY account_id ASC;
-    """
     try:
-        try:
-            cursor.execute(sql)
-        except sqlite3.OperationalError:
-            try:
-                from biji_migrator import migrate_database
-                db_path = os.path.join(ROOT_DIR, "data", "distiller.db")
-                migrate_database(db_path)
-            except:
-                pass
-            cursor.execute(sql)
-
-        rows = cursor.fetchall()
-        if not rows:
-            cursor.execute("""
-                INSERT INTO biji_browser_accounts (account_id, nickname, alias_name, status)
-                VALUES ('account_01', '默认账号', '得到账号_01', 'NEW')
-            """)
-            conn.commit()
-            cursor.execute(sql)
-            rows = cursor.fetchall()
-
-        from biji_protocol import mask_secret
-        accounts = []
-        for r in rows:
-            d = dict(r)
-            rt = (d.pop("refresh_token", None) or "").strip()
-            at = (d.pop("access_token", None) or "").strip()
-            d["has_credentials"] = bool(rt or at)
-            d["has_refresh_token"] = bool(rt)
-            d["refresh_token_preview"] = mask_secret(rt) if rt else (mask_secret(at) if at else "")
-            d["device_id"] = d.get("device_id") or ""
-            d["proxy_url"] = d.get("proxy_url") or ""
-            d["user_id"] = d.get("user_id") or ""
-            d["token_expire_at"] = int(d.get("token_expire_at") or 0)
-            d["refresh_token_expire_at"] = int(d.get("refresh_token_expire_at") or 0)
-            d["credential_updated_at"] = d.get("credential_updated_at") or ""
-            accounts.append(d)
-
-        return {"status": "success", "accounts": accounts}
+        accounts = get_biji_accounts_with_quota(conn)
+        pending_row = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM bloggers
+            WHERE COALESCE(biji_sync_status, '') IN ('pending_upload', 'failed')
+              AND COALESCE(home_url, '') != '';
+            """
+        ).fetchone()
+        pending_upload_count = int(pending_row["cnt"] or 0) if pending_row else 0
+        auto_route = resolve_target_biji_account(conn, "auto")
+        return {
+            "status": "success",
+            "accounts": accounts,
+            "pending_upload_count": pending_upload_count,
+            "recommended_account_id": auto_route.get("account_id") or "",
+            "recommended_status": auto_route.get("status") or "",
+            "recommended_reason": auto_route.get("reason") or "",
+        }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
@@ -971,15 +965,37 @@ def update_biji_account_alias(account_id: str, body: BijiAccountAliasUpdate):
         conn.close()
 
 
+@app.put("/api/biji/accounts/{account_id}/quota")
+def update_biji_account_quota(account_id: str, body: BijiAccountQuotaUpdate):
+    """更新指定得到账号的最大订阅博主上限（默认 30，支持 1~100 调节）"""
+    max_lim = max(1, min(100, int(body.max_bloggers or 30)))
+    conn = get_db_connection()
+    try:
+        ensure_biji_quota_columns(conn)
+        row = conn.execute("SELECT account_id FROM biji_browser_accounts WHERE account_id = ?;", (account_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="未找到该得到账号")
+        conn.execute("UPDATE biji_browser_accounts SET max_bloggers = ? WHERE account_id = ?;", (max_lim, account_id))
+        conn.commit()
+        return {"status": "success", "account_id": account_id, "max_bloggers": max_lim}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        conn.close()
+
+
 @app.delete("/api/biji/accounts/{account_id}")
 def delete_biji_account(account_id: str):
-    """删除指定的浏览器账号沙箱"""
+    """删除指定的浏览器账号沙箱（名下博主安全回退为待上传得到状态，避免撑爆 account_01）"""
     if account_id == "account_01":
         raise HTTPException(status_code=400, detail="默认基础账号 (account_01) 不能删除！")
 
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
+        ensure_biji_quota_columns(conn)
         cursor.execute("SELECT account_id FROM biji_browser_accounts WHERE account_id = ?;", (account_id,))
         if not cursor.fetchone():
             raise HTTPException(status_code=404, detail="未找到该账号沙箱")
@@ -991,7 +1007,20 @@ def delete_biji_account(account_id: str):
             pass
 
         cursor.execute("DELETE FROM biji_browser_accounts WHERE account_id = ?;", (account_id,))
-        cursor.execute("UPDATE bloggers SET biji_browser_id = 'account_01' WHERE biji_browser_id = ?;", (account_id,))
+        cursor.execute(
+            """
+            UPDATE bloggers
+            SET biji_browser_id = '',
+                biji_topic_id = NULL,
+                biji_topic_alias = '',
+                biji_follow_id = NULL,
+                biji_url = '',
+                biji_sync_status = 'pending_upload',
+                biji_sync_error = '原得到账号已删除，待重新分配上传'
+            WHERE biji_browser_id = ?;
+            """,
+            (account_id,),
+        )
         conn.commit()
 
         context_dir = os.path.join(ROOT_DIR, "data", "browser_context", account_id)
@@ -1190,14 +1219,46 @@ def get_active_browser_sessions_api():
 
 @app.get("/api/biji/topics/{account_id}")
 def get_biji_topics(account_id: str):
-    """获取指定得到账号下的知识库列表（协议模式优先实时拉取云端，失败时优雅降级本地缓存）"""
+    """获取指定得到账号下的知识库列表（支持 account_id='auto' 自动解析未满可用账号，不再写死 40Dk9QrY）"""
+    target_acc = (account_id or "").strip()
+    pending_warning = ""
+    if not target_acc or target_acc.lower() in ("auto", "default", "自动"):
+        conn_route = get_db_connection()
+        try:
+            route = resolve_target_biji_account(conn_route, "auto")
+            if route["status"] == "ok":
+                target_acc = route["account_id"]
+            else:
+                pending_warning = route.get("reason") or ""
+                rows = conn_route.execute(
+                    """
+                    SELECT DISTINCT biji_topic_name
+                    FROM bloggers
+                    WHERE COALESCE(biji_topic_name, '') != ''
+                    ORDER BY biji_topic_name ASC;
+                    """
+                ).fetchall()
+                topics = [
+                    {"id": None, "alias": str(r["biji_topic_name"]), "name": str(r["biji_topic_name"]), "pending_create": True}
+                    for r in rows
+                ]
+                return {
+                    "status": "success",
+                    "source": "pending_pool",
+                    "resolved_account_id": "",
+                    "topics": topics,
+                    "warning": pending_warning,
+                }
+        finally:
+            conn_route.close()
+
     warning_msg = ""
     if get_biji_sync_mode() == "protocol":
         try:
             from biji_protocol import BijiProtocolEngine
             db_path = os.path.join(ROOT_DIR, "data", "distiller.db")
-            topics = BijiProtocolEngine(account_id=account_id, db_path=db_path).list_topics()
-            return {"status": "success", "source": "protocol", "topics": topics}
+            topics = BijiProtocolEngine(account_id=target_acc, db_path=db_path).list_topics()
+            return {"status": "success", "source": "protocol", "resolved_account_id": target_acc, "topics": topics}
         except Exception as e:
             warning_msg = str(e)
 
@@ -1207,8 +1268,8 @@ def get_biji_topics(account_id: str):
         cursor.execute("""
             SELECT DISTINCT biji_topic_id, biji_topic_alias, biji_topic_name 
             FROM bloggers 
-            WHERE biji_browser_id = ? AND biji_topic_alias IS NOT NULL AND biji_topic_alias != '';
-        """, (account_id,))
+            WHERE biji_browser_id = ? AND COALESCE(biji_topic_alias, '') NOT IN ('', 'new');
+        """, (target_acc,))
         rows = cursor.fetchall()
         topics = [
             {
@@ -1218,9 +1279,7 @@ def get_biji_topics(account_id: str):
             }
             for r in rows
         ]
-        if not topics:
-            topics = [{"id": None, "alias": "40Dk9QrY", "name": "默认知识库 (40Dk9QrY)"}]
-        resp = {"status": "success", "source": "local_cache", "topics": topics}
+        resp = {"status": "success", "source": "local_cache", "resolved_account_id": target_acc, "topics": topics}
         if warning_msg:
             resp["warning"] = warning_msg
         return resp
@@ -1403,12 +1462,339 @@ def parse_blogger_input(raw_text: str, explicit_name: str = ""):
     return clean_url, blogger_name, name_verified, detected_platform
 
 
-@app.post("/api/bloggers")
-def create_blogger(body: BloggerCreate):
-    """录入新对标博主 (先录入数据库，后台注册任务并可视化推流)"""
-    import sqlite3
+def _extract_desired_topic_name(conn: sqlite3.Connection, raw_topic: str, explicit_topic_name: str = "") -> str:
+    """当所有得到账号满员暂存本地时，提取人类可读的知识库名称以便后续补传时自动匹配/建库。"""
+    clean_explicit = (explicit_topic_name or "").strip()
+    if clean_explicit:
+        return clean_explicit
+    clean_raw = (raw_topic or "").strip()
+    if not clean_raw or clean_raw == "new":
+        return "默认知识库"
+    is_alias_code = len(clean_raw) == 8 and clean_raw.isalnum() and not any("\u4e00" <= c <= "\u9fff" for c in clean_raw)
+    if is_alias_code:
+        row = conn.execute(
+            "SELECT biji_topic_name FROM bloggers WHERE biji_topic_alias = ? AND COALESCE(biji_topic_name, '') != '' LIMIT 1;",
+            (clean_raw,),
+        ).fetchone()
+        if row and (row["biji_topic_name"] or "").strip():
+            return str(row["biji_topic_name"]).strip()
+    return clean_raw
+
+
+def _upload_one_blogger_with_failover(
+    *,
+    blogger_id: int,
+    blogger_name: str,
+    home_url: str,
+    platform_val: str,
+    initial_account_id: str,
+    raw_topic: str,
+    explicit_topic_name: str,
+    log_msg,
+    allow_failover: bool = True,
+) -> dict:
+    """
+    执行单名博主向得到知识库的建库与关注；
+    若开启 allow_failover 且遇单号 30 人配额上限报错，自动顺延切换至下一个未满可用账号并建立同名库。
+    """
+    from biji_protocol import BijiProtocolEngine, is_account_quota_limit_error
+
+    db_path_local = os.path.join(ROOT_DIR, "data", "distiller.db")
+    sync_mode = get_biji_sync_mode()
+    tried_accounts = set()
+    curr_account = initial_account_id
+    curr_raw_topic = raw_topic
+    curr_topic_name = explicit_topic_name
+
+    while True:
+        tried_accounts.add(curr_account)
+        conn_local = get_db_connection()
+        try:
+            ensure_biji_quota_columns(conn_local)
+            target_alias, target_topic_name = resolve_topic_for_account(
+                conn_local,
+                curr_account,
+                curr_raw_topic,
+                curr_topic_name,
+            )
+            conn_local.execute(
+                """
+                UPDATE bloggers
+                SET biji_browser_id = ?,
+                    biji_topic_alias = ?,
+                    biji_topic_name = CASE WHEN COALESCE(?, '') != '' THEN ? ELSE biji_topic_name END,
+                    biji_sync_status = 'syncing',
+                    biji_sync_error = ''
+                WHERE id = ?;
+                """,
+                (
+                    curr_account,
+                    "" if target_alias == "new" else target_alias,
+                    target_topic_name,
+                    target_topic_name,
+                    blogger_id,
+                ),
+            )
+            conn_local.commit()
+        finally:
+            conn_local.close()
+
+        target_topic_id = None
+        try:
+            if sync_mode == "protocol":
+                engine = BijiProtocolEngine(account_id=curr_account, log_func=log_msg, db_path=db_path_local)
+                if target_alias == "new" or (not target_alias and target_topic_name):
+                    create_name = target_topic_name or "默认知识库"
+                    log_msg(f"📁 [步骤 1/2] 正在通过协议在账号『{curr_account}』为博主『{blogger_name}』创建知识库: 『{create_name}』...")
+                    create_res = engine.create_biji_topic(create_name)
+                    if create_res and create_res.get("alias"):
+                        target_alias = create_res["alias"]
+                        target_topic_id = create_res.get("id")
+                        log_msg(f"✅ [得到建库成功] 知识库: 『{create_name}』 | ID: {target_topic_id} | Alias: {target_alias}")
+                        db_conn = get_db_connection()
+                        try:
+                            db_conn.execute(
+                                "UPDATE bloggers SET biji_topic_id = ?, biji_topic_alias = ?, biji_topic_name = ? WHERE id = ?;",
+                                (target_topic_id, target_alias, create_name, blogger_id),
+                            )
+                            db_conn.commit()
+                        finally:
+                            db_conn.close()
+                    else:
+                        raise RuntimeError(f"未能拿到新知识库 '{create_name}' 的 Alias")
+
+                if target_alias and target_alias != "new" and home_url:
+                    log_msg(f"👤 [步骤 2/2] 正在通过协议向账号『{curr_account}』知识库 (Alias: {target_alias}) 订阅博主...")
+                    engine.add_blogger_to_biji(
+                        target_alias,
+                        home_url,
+                        blogger_name=blogger_name,
+                        topic_id=target_topic_id,
+                        platform=platform_val,
+                    )
+            else:
+                from biji_browser import BijiBrowserEngine
+                headless_mode = get_headless_setting()
+                log_msg(f"🌐 [浏览器兜底模式] 账号: {curr_account} | 无头模式: {headless_mode}")
+                engine = BijiBrowserEngine(account_id=curr_account, headless=headless_mode, log_func=log_msg)
+
+                if target_alias == "new" or (not target_alias and target_topic_name):
+                    create_name = target_topic_name or "默认知识库"
+                    log_msg(f"📁 [步骤 1/2] 正在为博主『{blogger_name}』在得到自动创建知识库: 『{create_name}』...")
+                    create_res = engine.create_biji_topic(create_name)
+                    if create_res and create_res.get("alias"):
+                        target_alias = create_res["alias"]
+                        log_msg(f"✅ [得到建库成功] 知识库: 『{create_name}』 | Alias: {target_alias}")
+                        db_conn = get_db_connection()
+                        try:
+                            db_conn.execute(
+                                "UPDATE bloggers SET biji_topic_alias = ?, biji_topic_name = ? WHERE id = ?;",
+                                (target_alias, create_name, blogger_id),
+                            )
+                            db_conn.commit()
+                        finally:
+                            db_conn.close()
+                    else:
+                        log_msg("⚠️ [建库提示] 未拿到新建 Alias，尝试继续关联页面...")
+
+                if target_alias and target_alias != "new" and home_url:
+                    log_msg(f"👤 [步骤 2/2] 正在打开得到知识库 (Alias: {target_alias}) 关注博主...")
+                    engine.add_blogger_to_biji(target_alias, home_url, blogger_name=blogger_name)
+
+            db_ok = get_db_connection()
+            try:
+                db_ok.execute(
+                    "UPDATE bloggers SET biji_sync_status = 'synced', biji_sync_error = '' WHERE id = ?;",
+                    (blogger_id,),
+                )
+                db_ok.commit()
+            finally:
+                db_ok.close()
+
+            return {"ok": True, "pending": False, "account_id": curr_account, "alias": target_alias or ""}
+        except Exception as err:
+            if allow_failover and is_account_quota_limit_error(err):
+                conn_next = get_db_connection()
+                try:
+                    next_route = resolve_target_biji_account(conn_next, "auto", exclude_accounts=tried_accounts)
+                finally:
+                    conn_next.close()
+
+                if next_route["status"] == "ok":
+                    next_acc = next_route["account_id"]
+                    log_msg(f"🔁 [自动顺延切号] 账号『{curr_account}』已触及 30 个上限，切换至『{next_acc}』继续上传...")
+                    curr_account = next_acc
+                    curr_raw_topic = target_topic_name or curr_raw_topic or "默认知识库"
+                    curr_topic_name = target_topic_name or curr_topic_name or "默认知识库"
+                    continue
+
+                pending_msg = next_route.get("reason") or "所有得到账号均已达 30 个上限，待新增得到账号后补传"
+                db_pend = get_db_connection()
+                try:
+                    db_pend.execute(
+                        """
+                        UPDATE bloggers
+                        SET biji_browser_id = '',
+                            biji_topic_id = NULL,
+                            biji_topic_alias = '',
+                            biji_topic_name = CASE WHEN COALESCE(?, '') != '' THEN ? ELSE biji_topic_name END,
+                            biji_sync_status = 'pending_upload',
+                            biji_sync_error = ?
+                        WHERE id = ?;
+                        """,
+                        (target_topic_name, target_topic_name, pending_msg[:260], blogger_id),
+                    )
+                    db_pend.commit()
+                finally:
+                    db_pend.close()
+                log_msg(f"⏸️ [全池已满 · 转为待上传] 『{blogger_name}』已保留在本地池：{pending_msg}")
+                return {"ok": False, "pending": True, "reason": pending_msg}
+
+            db_fail = get_db_connection()
+            try:
+                db_fail.execute(
+                    "UPDATE bloggers SET biji_sync_status = 'failed', biji_sync_error = ? WHERE id = ?;",
+                    (str(err)[:260], blogger_id),
+                )
+                db_fail.commit()
+            finally:
+                db_fail.close()
+            raise
+
+
+def _launch_biji_single_upload_task(
+    *,
+    blogger_id: int,
+    blogger_name: str,
+    home_url: str,
+    platform_val: str,
+    target_account: str,
+    raw_topic: str,
+    explicit_topic_name: str,
+    allow_failover: bool,
+) -> str:
+    """启动单名博主后台上传/建库任务，返回 task_id。"""
     import threading
     import uuid
+
+    task_id = f"biji_add_{uuid.uuid4().hex[:8]}"
+    log_dir = os.path.join(ROOT_DIR, "data", "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    log_path = os.path.join(log_dir, f"{task_id}.log")
+    now_iso = datetime.now().isoformat()
+    biji_add_t0 = time.time()
+    sync_mode = get_biji_sync_mode()
+    task_engine_name = "biji_protocol" if sync_mode == "protocol" else "playwright"
+    task_model_name = "http_api" if sync_mode == "protocol" else "chromium"
+
+    with tasks_lock:
+        active_crawl_tasks[task_id] = {
+            "id": task_id,
+            "task_id": task_id,
+            "blogger": f"⚡ 得到自动建库/关注: {blogger_name}",
+            "status": "running",
+            "created_at": now_iso,
+            "started_at": now_iso,
+            "finished_at": None,
+            "log_path": log_path,
+            "task_type": "biji_add",
+        }
+
+    create_task_run(
+        task_id=task_id,
+        category="crawl",
+        task_type="biji_add",
+        task_label="得到建库与关注",
+        target_name=f"{blogger_name} ({target_account})",
+        engine=task_engine_name,
+        model_name=task_model_name,
+        status="running",
+        input_data={
+            "mode": sync_mode,
+            "account_id": target_account,
+            "blogger": blogger_name,
+            "home_url": home_url,
+            "topic_name": explicit_topic_name or raw_topic,
+            "allow_failover": allow_failover,
+        },
+        log_path=log_path,
+    )
+
+    def log_msg(msg: str):
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        formatted = f"[{ts}] {msg}\n"
+        print(formatted, end="")
+        try:
+            with open(log_path, "a", encoding="utf-8") as lf:
+                lf.write(formatted)
+        except Exception:
+            pass
+
+    def async_biji_pipeline():
+        try:
+            log_msg(f"🚀 [得到自动化任务启动] TaskID: {task_id} | 模式: {sync_mode} | 初始分配账号: {target_account}")
+            log_msg(f"📌 博主名称: {blogger_name} | 平台: {platform_val} | 主页链接: {home_url}")
+            res = _upload_one_blogger_with_failover(
+                blogger_id=blogger_id,
+                blogger_name=blogger_name,
+                home_url=home_url,
+                platform_val=platform_val,
+                initial_account_id=target_account,
+                raw_topic=raw_topic,
+                explicit_topic_name=explicit_topic_name,
+                log_msg=log_msg,
+                allow_failover=allow_failover,
+            )
+            if res.get("ok"):
+                used_acc = res.get("account_id") or target_account
+                used_alias = res.get("alias") or ""
+                log_msg(f"🎉 [完成] 博主『{blogger_name}』已通过账号『{used_acc}』关注完毕！")
+                with tasks_lock:
+                    if task_id in active_crawl_tasks:
+                        active_crawl_tasks[task_id]["status"] = "success"
+                        active_crawl_tasks[task_id]["finished_at"] = datetime.now().isoformat()
+                finish_task_run(
+                    task_id,
+                    status="success",
+                    summary=f"已分配账号 {used_acc}，关联知识库 {used_alias} 并关注『{blogger_name}』",
+                    output_data={"nav_tab": "bloggers", "blogger": blogger_name, "account_id": used_acc, "alias": used_alias},
+                    started_ts=biji_add_t0,
+                )
+            else:
+                reason = res.get("reason") or "已转入待上传得到队列"
+                with tasks_lock:
+                    if task_id in active_crawl_tasks:
+                        active_crawl_tasks[task_id]["status"] = "failed"
+                        active_crawl_tasks[task_id]["finished_at"] = datetime.now().isoformat()
+                finish_task_run(
+                    task_id,
+                    status="failed",
+                    summary=f"配额已满，『{blogger_name}』已存本地标记待上传",
+                    error_msg=reason,
+                    started_ts=biji_add_t0,
+                )
+        except Exception as err:
+            log_msg(f"❌ [得到自动化流程异常]: {err}")
+            with tasks_lock:
+                if task_id in active_crawl_tasks:
+                    active_crawl_tasks[task_id]["status"] = "failed"
+                    active_crawl_tasks[task_id]["finished_at"] = datetime.now().isoformat()
+            finish_task_run(
+                task_id,
+                status="failed",
+                summary=f"得到自动化流程异常: {str(err)[:140]}",
+                error_msg=str(err),
+                started_ts=biji_add_t0,
+            )
+
+    threading.Thread(target=async_biji_pipeline, daemon=True).start()
+    return task_id
+
+
+@app.post("/api/bloggers")
+def create_blogger(body: BloggerCreate):
+    """录入新对标博主（支持顺序填满自动分流；全池满 30 时允许先存本地并标记 pending_upload）"""
+    import sqlite3
 
     raw_input_text = body.home_url.strip() if body.home_url else ""
     if not raw_input_text:
@@ -1421,262 +1807,306 @@ def create_blogger(body: BloggerCreate):
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
-        # 3. 平台 (platform) 智能识别与别名映射
+        ensure_biji_quota_columns(conn)
+
         raw_platform = (body.platform or "").strip().lower()
         PLATFORM_MAP = {
             "抖音": "douyin", "dy": "douyin", "douyin": "douyin",
             "小红书": "xiaohongshu", "xhs": "xiaohongshu", "red": "xiaohongshu", "xiaohongshu": "xiaohongshu",
-            "b站": "bilibili", "bili": "bilibili", "bilibili": "bilibili"
+            "b站": "bilibili", "bili": "bilibili", "bilibili": "bilibili",
         }
         if not raw_platform or raw_platform == "douyin":
             platform_val = detected_platform if detected_platform != "douyin" else PLATFORM_MAP.get(raw_platform, "douyin")
         else:
             platform_val = PLATFORM_MAP.get(raw_platform, raw_platform)
 
-        # 4. 得到浏览器账号 (account / biji_account_id) 别名与阿拉伯数字映射 (如 1, 01 -> account_01)
-        raw_account = (body.account or body.biji_account_id or "account_01").strip()
-        b_account = "account_01"
-        if raw_account:
-            if raw_account.isdigit():
-                b_account = f"account_{int(raw_account):02d}"
-            elif raw_account.lower().startswith("account_"):
-                num_part = raw_account.lower().replace("account_", "")
-                if num_part.isdigit():
-                    b_account = f"account_{int(num_part):02d}"
-                else:
-                    b_account = raw_account
-            else:
-                cursor.execute("SELECT account_id FROM biji_browser_accounts WHERE alias_name = ? OR nickname = ? OR account_id = ?;", (raw_account, raw_account, raw_account))
-                acc_row = cursor.fetchone()
-                if acc_row:
-                    b_account = acc_row["account_id"]
-                else:
-                    b_account = raw_account
+        raw_account = (body.account or body.biji_account_id or "auto").strip()
+        raw_topic = (body.topic or body.biji_topic_alias or body.biji_topic_name or "").strip()
+        explicit_topic_name = (body.biji_topic_name or "").strip()
+        wants_biji_upload = bool((raw_topic or explicit_topic_name) and clean_home_url)
 
-        # 5. 得到知识库 (topic / biji_topic_name / biji_topic_alias) 名字与 Alias 智能查找绑定
-        raw_topic = (body.topic or body.biji_topic_name or body.biji_topic_alias or "").strip()
+        b_account = ""
         b_topic_alias = ""
         b_topic_name = ""
+        biji_sync_status = "skipped"
+        biji_sync_error = ""
+        allow_failover = False
+        need_new_biji_account = False
 
-        if raw_topic and raw_topic != "new":
-            cursor.execute("SELECT DISTINCT biji_topic_alias, biji_topic_name FROM bloggers WHERE biji_topic_alias = ?;", (raw_topic,))
-            alias_row = cursor.fetchone()
-            if alias_row:
-                b_topic_alias = alias_row["biji_topic_alias"]
-                b_topic_name = alias_row["biji_topic_name"] or raw_topic
+        if wants_biji_upload:
+            route = resolve_target_biji_account(conn, raw_account)
+            if route["status"] == "not_found":
+                raise HTTPException(status_code=400, detail=route["reason"])
+            allow_failover = route.get("mode") == "auto"
+
+            if route["status"] == "ok":
+                b_account = route["account_id"]
+                b_topic_alias, b_topic_name = resolve_topic_for_account(
+                    conn,
+                    b_account,
+                    raw_topic,
+                    explicit_topic_name,
+                )
+                biji_sync_status = "syncing"
             else:
-                cursor.execute("SELECT DISTINCT biji_topic_alias, biji_topic_name FROM bloggers WHERE biji_topic_name = ? AND biji_topic_alias IS NOT NULL AND biji_topic_alias != '' AND biji_topic_alias != 'new';", (raw_topic,))
-                name_row = cursor.fetchone()
-                if name_row:
-                    b_topic_alias = name_row["biji_topic_alias"]
-                    b_topic_name = name_row["biji_topic_name"]
-                else:
-                    if len(raw_topic) == 8 and raw_topic.isalnum() and not any('\u4e00' <= char <= '\u9fff' for char in raw_topic):
-                        b_topic_alias = raw_topic
-                        b_topic_name = raw_topic
-                    else:
-                        b_topic_alias = "new"
-                        b_topic_name = raw_topic
-        elif raw_topic == "new":
-            b_topic_alias = "new"
-            b_topic_name = body.biji_topic_name or "默认知识库"
+                # 账号池已全部达 30 上限或暂无就绪号：先存本地，标记 pending_upload
+                b_account = ""
+                b_topic_alias = ""
+                b_topic_name = _extract_desired_topic_name(conn, raw_topic, explicit_topic_name)
+                biji_sync_status = "pending_upload"
+                biji_sync_error = route.get("reason") or "所有得到账号均已达 30 个上限，待新增得到账号后补传"
+                need_new_biji_account = True
 
-        cursor.execute("""
-        INSERT INTO bloggers (
-            name, home_url, total_notes, video_count, normal_count, 
-            avg_likes, avg_collects, avg_comments, 
-            total_likes, total_collects, total_comments, is_transcribe, platform, name_verified,
-            biji_browser_id, biji_topic_alias, biji_topic_name
-        ) VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?);
-        """, (
-            blogger_name, 
-            clean_home_url, 
-            body.is_transcribe if body.is_transcribe is not None else 1,
-            platform_val,
-            name_verified,
-            b_account,
-            b_topic_alias if b_topic_alias != "new" else "",
-            b_topic_name
-        ))
+        cursor.execute(
+            """
+            INSERT INTO bloggers (
+                name, home_url, total_notes, video_count, normal_count,
+                avg_likes, avg_collects, avg_comments,
+                total_likes, total_collects, total_comments, is_transcribe, platform, name_verified,
+                biji_browser_id, biji_topic_alias, biji_topic_name, biji_sync_status, biji_sync_error
+            ) VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                blogger_name,
+                clean_home_url,
+                body.is_transcribe if body.is_transcribe is not None else 1,
+                platform_val,
+                name_verified,
+                b_account,
+                "" if b_topic_alias == "new" else b_topic_alias,
+                b_topic_name,
+                biji_sync_status,
+                biji_sync_error,
+            ),
+        )
         conn.commit()
-        
-        cursor.execute("SELECT id, is_transcribe, platform FROM bloggers WHERE name = ?;", (blogger_name,))
-        row = cursor.fetchone()
+
+        row = cursor.execute("SELECT id, is_transcribe, platform FROM bloggers WHERE name = ?;", (blogger_name,)).fetchone()
         new_id = row["id"] if row else None
         is_transcribe_val = row["is_transcribe"] if row else 1
         platform_val = row["platform"] if row else "douyin"
 
         created_task_id = None
-
-        # 先保存数据库，立即响应前端；得到的自动建库与关注作为可视化后台任务呈现
-        if (b_topic_alias or b_topic_name) and clean_home_url:
-            task_id = f"biji_add_{uuid.uuid4().hex[:8]}"
-            created_task_id = task_id
-            log_dir = os.path.join(ROOT_DIR, "data", "logs")
-            os.makedirs(log_dir, exist_ok=True)
-            log_path = os.path.join(log_dir, f"{task_id}.log")
-            now_iso = datetime.now().isoformat()
-
-            biji_add_t0 = time.time()
-            sync_mode = get_biji_sync_mode()
-            task_engine_name = "biji_protocol" if sync_mode == "protocol" else "playwright"
-            task_model_name = "http_api" if sync_mode == "protocol" else "chromium"
-
-            with tasks_lock:
-                active_crawl_tasks[task_id] = {
-                    "id": task_id,
-                    "task_id": task_id,
-                    "blogger": f"⚡ 得到自动建库/关注: {blogger_name}",
-                    "status": "running",
-                    "created_at": now_iso,
-                    "started_at": now_iso,
-                    "finished_at": None,
-                    "log_path": log_path,
-                    "task_type": "biji_add"
-                }
-
-            create_task_run(
-                task_id=task_id,
-                category="crawl",
-                task_type="biji_add",
-                task_label="得到建库与关注",
-                target_name=f"{blogger_name} ({b_account})",
-                engine=task_engine_name,
-                model_name=task_model_name,
-                status="running",
-                input_data={
-                    "mode": sync_mode,
-                    "account_id": b_account,
-                    "blogger": blogger_name,
-                    "home_url": clean_home_url,
-                    "topic_name": b_topic_name,
-                    "topic_alias": b_topic_alias,
-                },
-                log_path=log_path,
+        if wants_biji_upload and biji_sync_status == "syncing" and new_id and b_account:
+            created_task_id = _launch_biji_single_upload_task(
+                blogger_id=int(new_id),
+                blogger_name=blogger_name,
+                home_url=clean_home_url,
+                platform_val=platform_val,
+                target_account=b_account,
+                raw_topic=raw_topic,
+                explicit_topic_name=explicit_topic_name,
+                allow_failover=allow_failover,
             )
-
-            def log_msg(msg: str):
-                ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                formatted = f"[{ts}] {msg}\n"
-                print(formatted, end="")
-                try:
-                    with open(log_path, "a", encoding="utf-8") as lf:
-                        lf.write(formatted)
-                except:
-                    pass
-
-            def async_biji_pipeline():
-                try:
-                    log_msg(f"🚀 [得到自动化任务启动] TaskID: {task_id} | 模式: {sync_mode} | 账号: {b_account}")
-                    log_msg(f"📌 博主名称: {blogger_name} | 平台: {platform_val} | 主页链接: {clean_home_url}")
-
-                    target_alias = b_topic_alias
-                    target_topic_id = None
-
-                    if sync_mode == "protocol":
-                        from biji_protocol import BijiProtocolEngine
-                        db_path_local = os.path.join(ROOT_DIR, "data", "distiller.db")
-                        engine = BijiProtocolEngine(account_id=b_account, log_func=log_msg, db_path=db_path_local)
-
-                        if target_alias == "new" or (not target_alias and b_topic_name):
-                            log_msg(f"📁 [步骤 1/2] 正在通过协议为博主『{blogger_name}』创建知识库: 『{b_topic_name}』...")
-                            create_res = engine.create_biji_topic(b_topic_name or "默认知识库")
-                            if create_res and create_res.get("alias"):
-                                target_alias = create_res["alias"]
-                                target_topic_id = create_res.get("id")
-                                log_msg(f"✅ [得到建库成功] 知识库: 『{b_topic_name}』 | ID: {target_topic_id} | Alias: {target_alias}")
-                                if new_id:
-                                    db_conn = get_db_connection()
-                                    db_conn.cursor().execute(
-                                        "UPDATE bloggers SET biji_topic_id = ?, biji_topic_alias = ?, biji_topic_name = ? WHERE id = ?;",
-                                        (target_topic_id, target_alias, b_topic_name, new_id),
-                                    )
-                                    db_conn.commit()
-                                    db_conn.close()
-                            else:
-                                log_msg("⚠️ [建库提示] 未拿到新知识库 Alias，跳过后续订阅。")
-
-                        if target_alias and target_alias != "new" and clean_home_url:
-                            log_msg(f"👤 [步骤 2/2] 正在通过协议向知识库 (Alias: {target_alias}) 订阅博主...")
-                            engine.add_blogger_to_biji(
-                                target_alias,
-                                clean_home_url,
-                                blogger_name=blogger_name,
-                                topic_id=target_topic_id,
-                                platform=platform_val,
-                            )
-                            log_msg(f"🎉 [完成] 博主『{blogger_name}』已通过协议处理完毕！")
-                    else:
-                        from biji_browser import BijiBrowserEngine
-                        headless_mode = get_headless_setting()
-                        log_msg(f"🌐 [浏览器兜底模式] 无头模式: {headless_mode}")
-                        engine = BijiBrowserEngine(account_id=b_account, headless=headless_mode, log_func=log_msg)
-
-                        # 1. 若为新建知识库模式
-                        if target_alias == "new" or (not target_alias and b_topic_name):
-                            log_msg(f"📁 [步骤 1/2] 正在为博主『{blogger_name}』在得到自动创建知识库: 『{b_topic_name}』...")
-                            create_res = engine.create_biji_topic(b_topic_name or "默认知识库")
-                            if create_res and create_res.get("alias"):
-                                target_alias = create_res["alias"]
-                                log_msg(f"✅ [得到建库成功] 知识库: 『{b_topic_name}』 | Alias: {target_alias}")
-                                if new_id:
-                                    db_conn = get_db_connection()
-                                    db_conn.cursor().execute("UPDATE bloggers SET biji_topic_alias = ?, biji_topic_name = ? WHERE id = ?;", (target_alias, b_topic_name, new_id))
-                                    db_conn.commit()
-                                    db_conn.close()
-                            else:
-                                log_msg(f"⚠️ [建库提示] 抓取完成，尝试继续关联页面...")
-
-                        # 2. 若存在知识库 Alias 且有主页 URL，进行得到关注
-                        if target_alias and target_alias != "new" and clean_home_url:
-                            log_msg(f"👤 [步骤 2/2] 正在打开得到知识库 (Alias: {target_alias}) 关注博主...")
-                            engine.add_blogger_to_biji(target_alias, clean_home_url, blogger_name=blogger_name)
-                            log_msg(f"🎉 [完成] 博主『{blogger_name}』已成功处理完毕！")
-
-                    with tasks_lock:
-                        if task_id in active_crawl_tasks:
-                            active_crawl_tasks[task_id]["status"] = "success"
-                            active_crawl_tasks[task_id]["finished_at"] = datetime.now().isoformat()
-                    finish_task_run(
-                        task_id,
-                        status="success",
-                        summary=f"已关联得到知识库 {target_alias or b_topic_name or ''} 并关注『{blogger_name}』",
-                        output_data={"nav_tab": "bloggers", "blogger": blogger_name, "alias": target_alias or ""},
-                        started_ts=biji_add_t0,
-                    )
-                except Exception as err:
-                    log_msg(f"❌ [得到自动化流程异常]: {err}")
-                    with tasks_lock:
-                        if task_id in active_crawl_tasks:
-                            active_crawl_tasks[task_id]["status"] = "failed"
-                            active_crawl_tasks[task_id]["finished_at"] = datetime.now().isoformat()
-                    finish_task_run(
-                        task_id,
-                        status="failed",
-                        summary=f"得到自动化流程异常: {str(err)[:140]}",
-                        error_msg=str(err),
-                        started_ts=biji_add_t0,
-                    )
-            
-            threading.Thread(target=async_biji_pipeline, daemon=True).start()
 
         return {
             "status": "success",
             "task_id": created_task_id,
+            "biji_sync_status": biji_sync_status,
+            "assigned_biji_account": b_account,
+            "pending_reason": biji_sync_error,
+            "need_new_biji_account": need_new_biji_account,
             "data": {
                 "id": new_id,
                 "name": blogger_name,
                 "home_url": clean_home_url,
                 "is_transcribe": is_transcribe_val,
-                "platform": platform_val
-            }
+                "platform": platform_val,
+                "biji_account": b_account,
+                "biji_topic_name": b_topic_name,
+                "biji_sync_status": biji_sync_status,
+            },
         }
     except sqlite3.IntegrityError:
         raise HTTPException(status_code=400, detail=f"Blogger with name '{blogger_name}' already exists.")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         conn.close()
+
+
+@app.post("/api/bloggers/biji/upload-pending")
+def upload_pending_bloggers_to_biji(body: Optional[PendingBijiUploadRequest] = None):
+    """将暂存本地（pending_upload / failed / 未绑定得到）的对标博主按顺序填满批量补传至未满得到账号"""
+    import threading
+    import uuid
+
+    req = body or PendingBijiUploadRequest()
+    req_account = (req.biji_account_id or "auto").strip()
+    override_topic = (req.topic_name or "").strip()
+
+    conn = get_db_connection()
+    try:
+        ensure_biji_quota_columns(conn)
+        route = resolve_target_biji_account(conn, req_account)
+        if route["status"] != "ok":
+            raise HTTPException(status_code=400, detail=route["reason"])
+
+        if req.blogger_ids:
+            ids = [int(x) for x in req.blogger_ids if int(x) > 0]
+            if not ids:
+                raise HTTPException(status_code=400, detail="未提供有效的博主 ID")
+            phs = ",".join("?" for _ in ids)
+            rows = conn.execute(
+                f"""
+                SELECT id, name, home_url, platform, biji_topic_name, biji_topic_alias, biji_sync_status
+                FROM bloggers
+                WHERE id IN ({phs})
+                ORDER BY id ASC;
+                """,
+                ids,
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, name, home_url, platform, biji_topic_name, biji_topic_alias, biji_sync_status
+                FROM bloggers
+                WHERE COALESCE(biji_sync_status, '') IN ('pending_upload', 'failed')
+                  AND COALESCE(home_url, '') != ''
+                ORDER BY id ASC;
+                """
+            ).fetchall()
+
+        targets = [dict(r) for r in rows if (r["home_url"] or "").strip()]
+        if not targets:
+            raise HTTPException(status_code=400, detail="当前没有需要补传至得到的博主（或缺少主页链接）。")
+    finally:
+        conn.close()
+
+    task_id = f"biji_batch_{uuid.uuid4().hex[:8]}"
+    log_dir = os.path.join(ROOT_DIR, "data", "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    log_path = os.path.join(log_dir, f"{task_id}.log")
+    now_iso = datetime.now().isoformat()
+    batch_t0 = time.time()
+    sync_mode = get_biji_sync_mode()
+    allow_failover = req_account.lower() in ("", "auto", "自动", "default")
+
+    with tasks_lock:
+        active_crawl_tasks[task_id] = {
+            "id": task_id,
+            "task_id": task_id,
+            "blogger": f"📤 批量补传得到 ({len(targets)}位博主)",
+            "status": "running",
+            "created_at": now_iso,
+            "started_at": now_iso,
+            "finished_at": None,
+            "log_path": log_path,
+            "task_type": "biji_upload_pending",
+        }
+
+    create_task_run(
+        task_id=task_id,
+        category="crawl",
+        task_type="biji_upload_pending",
+        task_label="补传博主至得到",
+        target_name=f"{len(targets)} 位待上传博主 ({req_account})",
+        engine="biji_protocol" if sync_mode == "protocol" else "playwright",
+        model_name="http_api" if sync_mode == "protocol" else "chromium",
+        status="running",
+        input_data={"count": len(targets), "account_id": req_account, "topic_name": override_topic},
+        log_path=log_path,
+    )
+
+    def log_msg(msg: str):
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        formatted = f"[{ts}] {msg}\n"
+        print(formatted, end="")
+        try:
+            with open(log_path, "a", encoding="utf-8") as lf:
+                lf.write(formatted)
+        except Exception:
+            pass
+
+    def async_batch_upload():
+        ok_cnt = 0
+        pending_cnt = 0
+        fail_cnt = 0
+        try:
+            log_msg(f"🚀 [批量补传启动] 共 {len(targets)} 位博主 | 路由策略: {req_account}")
+            for idx, b in enumerate(targets, 1):
+                bid = int(b["id"])
+                bname = str(b.get("name") or f"博主#{bid}")
+                burl = str(b.get("home_url") or "").strip()
+                bplat = str(b.get("platform") or "douyin").strip()
+                desired_name = override_topic or str(b.get("biji_topic_name") or "").strip() or "默认知识库"
+
+                conn_pick = get_db_connection()
+                try:
+                    cur_route = resolve_target_biji_account(conn_pick, req_account)
+                finally:
+                    conn_pick.close()
+
+                if cur_route["status"] != "ok":
+                    reason = cur_route.get("reason") or "账号池配额已满"
+                    conn_mark = get_db_connection()
+                    try:
+                        conn_mark.execute(
+                            "UPDATE bloggers SET biji_browser_id = '', biji_sync_status = 'pending_upload', biji_sync_error = ? WHERE id = ?;",
+                            (reason[:260], bid),
+                        )
+                        conn_mark.commit()
+                    finally:
+                        conn_mark.close()
+                    pending_cnt += 1
+                    log_msg(f"⏸️ [{idx}/{len(targets)}] 『{bname}』配额不足，保持待上传：{reason}")
+                    continue
+
+                assigned_acc = cur_route["account_id"]
+                log_msg(f"\n📌 [{idx}/{len(targets)}] 正在为『{bname}』分配账号『{assigned_acc}』→ 知识库『{desired_name}』...")
+                try:
+                    res = _upload_one_blogger_with_failover(
+                        blogger_id=bid,
+                        blogger_name=bname,
+                        home_url=burl,
+                        platform_val=bplat,
+                        initial_account_id=assigned_acc,
+                        raw_topic=desired_name,
+                        explicit_topic_name=desired_name,
+                        log_msg=log_msg,
+                        allow_failover=allow_failover,
+                    )
+                    if res.get("ok"):
+                        ok_cnt += 1
+                    elif res.get("pending"):
+                        pending_cnt += 1
+                    else:
+                        fail_cnt += 1
+                except Exception as one_err:
+                    fail_cnt += 1
+                    log_msg(f"❌ [{idx}/{len(targets)}] 『{bname}』补传失败: {one_err}")
+
+            summary_str = f"补传完成：成功 {ok_cnt} 个，因满员留待下次 {pending_cnt} 个，失败 {fail_cnt} 个"
+            log_msg(f"\n📊 [{summary_str}]")
+            final_status = "failed" if (ok_cnt == 0 and fail_cnt > 0) else "success"
+            with tasks_lock:
+                if task_id in active_crawl_tasks:
+                    active_crawl_tasks[task_id]["status"] = final_status
+                    active_crawl_tasks[task_id]["finished_at"] = datetime.now().isoformat()
+            finish_task_run(
+                task_id,
+                status=final_status,
+                summary=summary_str,
+                output_data={"nav_tab": "bloggers", "ok": ok_cnt, "pending": pending_cnt, "failed": fail_cnt},
+                started_ts=batch_t0,
+            )
+        except Exception as err:
+            log_msg(f"❌ [批量补传异常]: {err}")
+            with tasks_lock:
+                if task_id in active_crawl_tasks:
+                    active_crawl_tasks[task_id]["status"] = "failed"
+                    active_crawl_tasks[task_id]["finished_at"] = datetime.now().isoformat()
+            finish_task_run(task_id, status="failed", summary=f"批量补传异常: {str(err)[:140]}", error_msg=str(err), started_ts=batch_t0)
+
+    threading.Thread(target=async_batch_upload, daemon=True).start()
+    return {
+        "status": "success",
+        "task_id": task_id,
+        "count": len(targets),
+        "message": f"已启动 {len(targets)} 位待上传博主的补传任务",
+    }
 
 
 @app.post("/api/bloggers/shortcut")
@@ -1709,12 +2139,14 @@ def create_blogger_shortcut(body: BloggerShortcutCreate):
                 detail=f"该主页链接已录入，博主名称为: {existing_url['name']}"
             )
 
+        ensure_biji_quota_columns(conn)
         cursor.execute("""
         INSERT INTO bloggers (
             name, home_url, total_notes, video_count, normal_count, 
             avg_likes, avg_collects, avg_comments, 
-            total_likes, total_collects, total_comments, platform, name_verified
-        ) VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, ?, ?);
+            total_likes, total_collects, total_comments, platform, name_verified,
+            biji_browser_id, biji_topic_name, biji_sync_status, biji_sync_error
+        ) VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, ?, ?, '', '默认知识库', 'pending_upload', '快捷录入暂存本地，待一键补传至得到');
         """, (extracted_name, extracted_url, detected_platform, name_verified))
         conn.commit()
         

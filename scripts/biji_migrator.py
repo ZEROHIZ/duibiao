@@ -1,9 +1,9 @@
 """
 Get 笔记 (biji.com) 数据库 Migration 扩充脚本
 核心职责：
-1. 建立 biji_browser_accounts 表，存储多账号浏览器沙箱与协议凭证（refresh_token / access_token / device_id / 代理等）。
+1. 建立 biji_browser_accounts 表，存储多账号浏览器沙箱、协议凭证（refresh_token / access_token / device_id / 代理等）及账号级订阅配额（max_bloggers / remote_follow_count / remote_count_updated_at）。
 2. 建立 biji_transcripts 表，作为得到云端转录文案、AI 摘要、封面与得到原链接的独立解耦存储层。
-3. 扩展 bloggers 表，增加得到账号绑定 (biji_browser_id)、知识库 (biji_topic_id / biji_topic_alias) 与 Follow ID 字段。
+3. 扩展 bloggers 表，增加得到账号绑定 (biji_browser_id)、知识库 (biji_topic_id / biji_topic_alias)、Follow ID 及上传状态 (biji_sync_status / biji_sync_error) 字段。
 4. 扩展 blogger_notes 表，增加得到转录文案、摘要与原视频链接关联字段。
 """
 
@@ -53,6 +53,9 @@ def migrate_database(db_path="data/distiller.db"):
         ("refresh_token_expire_at", "INTEGER DEFAULT 0"),
         ("proxy_url", "TEXT DEFAULT ''"),
         ("credential_updated_at", "TEXT DEFAULT ''"),
+        ("max_bloggers", "INTEGER DEFAULT 30"),
+        ("remote_follow_count", "INTEGER DEFAULT 0"),
+        ("remote_count_updated_at", "TEXT DEFAULT ''"),
     ]
     for col_name, col_type in account_cols:
         try:
@@ -102,7 +105,9 @@ def migrate_database(db_path="data/distiller.db"):
         ("biji_topic_alias", "TEXT"),
         ("biji_topic_name", "TEXT"),
         ("biji_follow_id", "INTEGER"),
-        ("biji_url", "TEXT")
+        ("biji_url", "TEXT"),
+        ("biji_sync_status", "TEXT DEFAULT ''"),
+        ("biji_sync_error", "TEXT DEFAULT ''"),
     ]
     for col_name, col_type in blogger_cols:
         try:

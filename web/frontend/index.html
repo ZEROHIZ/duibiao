@@ -18,7 +18,7 @@
         rel="stylesheet">
 
     <!-- Custom Style Sheet -->
-    <link rel="stylesheet" href="style.css?v=20261127_2">
+    <link rel="stylesheet" href="style.css?v=20261128_2">
 
     <!-- GSAP for Smooth Stagger Animations -->
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.2/dist/gsap.min.js"></script>
@@ -187,6 +187,9 @@
                                 <button id="btn-sync-biji-now" class="btn-text"
                                     style="border: 1px solid var(--accent-primary); color: var(--accent-primary); padding: 0.35rem 0.85rem; font-weight: 600;">⚡
                                     一键同步得到文案</button>
+                                <button id="btn-upload-pending-biji" class="btn-text"
+                                    style="display: none; border: 1px solid var(--accent-primary); background: var(--accent-light); color: var(--accent-primary); padding: 0.35rem 0.85rem; font-weight: 600;">📤
+                                    补传待上传博主 (0)</button>
                                 <button id="btn-open-biji-schedule" class="btn-text"
                                     style="border: 1px solid var(--ink-secondary); color: var(--ink-primary); padding: 0.35rem 0.85rem; font-weight: 500;">⏱️
                                     定时同步设置</button>
@@ -194,6 +197,7 @@
                                     style="font-size: 0.72rem; padding: 0.2rem 0.55rem; cursor: pointer;">⚪ 定时:
                                     已禁用</span>
                             </div>
+                            <div id="biji-accounts-quota-bar" class="biji-quota-bar"></div>
                             <div id="add-blogger-form-container"
                                 style="display: none; border: 1px solid var(--ink-primary); padding: 1.25rem; margin-top: 0.75rem; background-color: var(--bg-secondary); max-width: 550px;">
                                 <h4 class="aside-title" style="margin-bottom: 0.75rem; font-size: 1.05rem;">录入对标账号</h4>
@@ -216,15 +220,16 @@
                                         </select>
                                     </div>
                                     <div class="form-group" style="margin-bottom: 0.75rem;">
-                                        <label for="add-form-biji-account">得到浏览器账号</label>
+                                        <label for="add-form-biji-account">得到浏览器账号（单号上限 30 个对标）</label>
                                         <select id="add-form-biji-account"
                                             style="width: 100%; padding: 0.45rem; border: 1px solid var(--ink-secondary); background: var(--bg-secondary); color: var(--ink-primary); outline: none; font-size: 0.9rem; font-family: var(--font-sans);">
-                                            <option value="account_01">得到账号_01 (默认)</option>
+                                            <option value="auto">⚡ 自动按顺序分配未满账号（推荐）</option>
                                             <option value="new">➕ 新增得到账号...</option>
                                         </select>
+                                        <div id="add-form-biji-quota-hint" style="margin-top: 0.35rem; font-size: 0.78rem; color: var(--ink-secondary); line-height: 1.45;"></div>
                                         <div id="new-account-input-box" style="display:none; margin-top:0.4rem;">
                                             <input type="text" id="add-form-new-account-alias"
-                                                placeholder="请输入新账号别名（如：主号_01）..."
+                                                placeholder="请输入新账号别名（如：主号_02）..."
                                                 style="width: 100%; padding: 0.35rem 0.5rem; font-size: 0.85rem; border: 1px dashed var(--accent-primary); background: var(--bg-primary);">
                                         </div>
                                     </div>
@@ -233,7 +238,6 @@
                                         <select id="add-form-biji-topic"
                                             style="width: 100%; padding: 0.45rem; border: 1px solid var(--ink-secondary); background: var(--bg-secondary); color: var(--ink-primary); outline: none; font-size: 0.9rem; font-family: var(--font-sans);">
                                             <option value="">暂不自动添加至得到</option>
-                                            <option value="40Dk9QrY">默认知识库 (40Dk9QrY)</option>
                                             <option value="new">➕ 新建得到知识库...</option>
                                         </select>
                                         <div id="new-topic-input-box" style="display:none; margin-top:0.4rem;">
@@ -2360,7 +2364,7 @@
     <script src="modules/my_accounts.js?v=20261127_2"></script>
     <script src="modules/task_logs.js?v=20261126_2"></script>
     <script src="modules/note_works.js?v=20261126_2"></script>
-    <script src="app.js?v=20261127_2"></script>
+    <script src="app.js?v=20261128_2"></script>
 </body>
 
 </html>

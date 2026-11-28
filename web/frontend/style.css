@@ -4333,3 +4333,64 @@ body {
 }
 
 
+
+
+/* 对标博主页常驻得到账号配额条 */
+.biji-quota-bar {
+    margin-top: 0.65rem;
+    padding: 0.45rem 0.75rem;
+    border: 1px dashed var(--border-primary);
+    background: var(--bg-secondary);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.76rem;
+}
+
+.biji-quota-label {
+    font-family: var(--font-mono);
+    font-size: 0.71rem;
+    font-weight: 700;
+    color: var(--ink-secondary);
+    white-space: nowrap;
+}
+
+.biji-quota-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.14rem 0.5rem;
+    border: 1px solid var(--border-primary);
+    background: var(--bg-primary);
+    color: var(--ink-primary);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    white-space: nowrap;
+}
+
+.biji-quota-pill.is-full {
+    border-color: var(--accent-primary);
+    background: var(--accent-light);
+    color: var(--accent-primary);
+    font-weight: 700;
+}
+
+.biji-quota-pill.is-unready {
+    border-style: dashed;
+    color: var(--ink-tertiary);
+}
+
+.biji-quota-manage-btn {
+    margin-left: auto;
+    padding: 0.14rem 0.52rem;
+    border: 1px solid var(--ink-primary);
+    background: var(--bg-primary);
+    color: var(--ink-primary);
+    font-size: 0.72rem;
+}
+
+.biji-quota-manage-btn:hover {
+    background: var(--ink-primary);
+    color: var(--bg-primary);
+}
