@@ -392,22 +392,10 @@ function setupEventListeners() {
         });
     }
 
-    // 思维模型快速添加表单提交
-    const quickForm = document.getElementById("quick-knowledge-form");
-    if (quickForm) {
-        quickForm.addEventListener("submit", handleQuickKnowledgeSubmit);
-    }
-
-    // 思维模型搜索监听 (防抖处理)
-    let searchTimeout;
-    const searchInput = document.getElementById("k-search");
-    if (searchInput) {
-        searchInput.addEventListener("input", (e) => {
-            clearTimeout(searchTimeout);
-            searchTimeout = setTimeout(() => {
-                loadKnowledgeBaseData(null, e.target.value);
-            }, 300);
-        });
+    // 快速投喂故事素材表单提交
+    const quickMatForm = document.getElementById("quick-material-form");
+    if (quickMatForm) {
+        quickMatForm.addEventListener("submit", handleQuickMaterialSubmit);
     }
 
     // 返回博主列表按钮
@@ -626,6 +614,41 @@ function setupEventListeners() {
             } finally {
                 btnSettingsFetchOpenai.disabled = false;
                 btnSettingsFetchOpenai.textContent = "拉取模型";
+            }
+        });
+    }
+
+    // 系统设置页：OpenAI HTTP API 上游模型选择器联动与主动拉取
+    const settingOpenaiApiSelect = document.getElementById("setting-openai-model");
+    const settingOpenaiApiCustom = document.getElementById("setting-openai-model-custom");
+    if (settingOpenaiApiSelect) {
+        settingOpenaiApiSelect.addEventListener("change", (e) => {
+            if (settingOpenaiApiCustom) {
+                if (e.target.value === "custom") {
+                    settingOpenaiApiCustom.style.display = "inline-block";
+                    settingOpenaiApiCustom.focus();
+                } else {
+                    settingOpenaiApiCustom.style.display = "none";
+                }
+            }
+            if (typeof updateOpenaiApiModelHint === "function") {
+                updateOpenaiApiModelHint(window._cachedOpenaiApiModels || []);
+            }
+        });
+    }
+    if (settingOpenaiApiCustom) {
+        settingOpenaiApiCustom.addEventListener("input", () => {
+            if (typeof updateOpenaiApiModelHint === "function") {
+                updateOpenaiApiModelHint(window._cachedOpenaiApiModels || []);
+            }
+        });
+    }
+
+    const btnFetchOpenaiApi = document.getElementById("btn-settings-fetch-openai-api-models");
+    if (btnFetchOpenaiApi) {
+        btnFetchOpenaiApi.addEventListener("click", () => {
+            if (typeof fetchOpenaiApiModelsForSettings === "function") {
+                fetchOpenaiApiModelsForSettings(true, false);
             }
         });
     }
@@ -1194,6 +1217,9 @@ function showToast(message, type = "info") {
 
 // 5. 核心：单页面应用 (SPA) Tab 切换控制与 GSAP 动画
 function switchTab(tabId, force = false) {
+    if (tabId === "knowledge") {
+        tabId = "story-studio";
+    }
     const prevSection = document.querySelector(".page-section.active");
     const nextSection = document.getElementById(`page-${tabId}`);
     if (!nextSection) return;
@@ -1259,8 +1285,10 @@ function loadTabData(tabId) {
     switch (tabId) {
         case "dashboard":
             break;
-        case "knowledge":
-            loadKnowledgeBaseData();
+        case "story-studio":
+            if (window.StoryStudio && typeof window.StoryStudio.initOrRefresh === "function") {
+                window.StoryStudio.initOrRefresh();
+            }
             break;
         case "bloggers":
             if (!activeBloggerName) {
@@ -1455,7 +1483,9 @@ async function fetchDashboardStats() {
         const json = await res.json();
         if (json.status === "success") {
             const d = json.data;
-            document.getElementById("stat-k-count").innerText = d.knowledge_count;
+            const fwCnt = d.story_frameworks_count !== undefined ? d.story_frameworks_count : 0;
+            const matCnt = d.story_materials_count !== undefined ? d.story_materials_count : 0;
+            document.getElementById("stat-k-count").innerText = `${fwCnt} / ${matCnt}`;
             document.getElementById("stat-b-count").innerText = d.bloggers_count;
             document.getElementById("stat-n-count").innerText = d.niches_count !== undefined ? d.niches_count : d.news_count;
             document.getElementById("stat-t-count").innerText = d.trending_count;
@@ -1465,26 +1495,33 @@ async function fetchDashboardStats() {
     }
 }
 
-async function handleQuickKnowledgeSubmit(e) {
+async function handleQuickMaterialSubmit(e) {
     e.preventDefault();
-    const topic = document.getElementById("form-topic").value.trim();
-    const niche = document.getElementById("form-niche").value;
-    const insight = document.getElementById("form-insight").value;
-    const pitfall = document.getElementById("form-pitfall").value;
-    const analogy = document.getElementById("form-analogy").value;
-
-    const payload = { topic, niche, insight, pitfall, analogy };
+    const title = document.getElementById("quick-mat-title").value.trim();
+    const material_type = document.getElementById("quick-mat-type").value;
+    const tagsRaw = document.getElementById("quick-mat-tags").value.trim();
+    const content = document.getElementById("quick-mat-content").value.trim();
+    const tags = tagsRaw.split(/[,，、/\s]+/).map(x => x.trim()).filter(Boolean);
 
     try {
-        const res = await fetch(`${API_BASE}/api/knowledge`, {
+        const res = await fetch(`${API_BASE}/api/story-studio/materials`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload)
+            body: JSON.stringify({
+                title,
+                material_type,
+                tags,
+                summary: content.slice(0, 80),
+                content,
+                source_info: "仪表盘快速投喂"
+            })
         });
 
         if (res.ok) {
-            alert(`思维模型《${topic}》已成功存盘！`);
-            document.getElementById("quick-knowledge-form").reset();
+            if (typeof showToast === "function") {
+                showToast(`素材《${title}》已存入故事素材库！`, "success");
+            }
+            document.getElementById("quick-material-form").reset();
             fetchDashboardStats();
         } else {
             const err = await res.json();
@@ -3153,6 +3190,193 @@ function populateCliModelSelect(selectEl, customInputEl, modelsOrItems, currentV
     }
 }
 
+function updateOpenaiApiModelHint(models) {
+    const hintEl = document.getElementById("setting-openai-model-hint");
+    const selEl = document.getElementById("setting-openai-model");
+    const custEl = document.getElementById("setting-openai-model-custom");
+    if (!hintEl || !selEl) return;
+
+    const list = Array.isArray(models) ? models : [];
+    const curVal = selEl.value === "custom" ? (custEl?.value || "").trim() : (selEl.value || "").trim();
+    if (!list.length) {
+        hintEl.textContent = curVal ? `当前配置模型：${curVal}（点击右侧「拉取模型」自动同步上游列表与识图能力）` : "请先填写 API Key 与 Base URL，系统将自动拉取上游模型。";
+        return;
+    }
+
+    const visionCount = list.filter((m) => m.supports_images === true).length;
+    const found = list.find((m) => m.id === curVal);
+    if (!found) {
+        hintEl.style.color = "var(--accent-primary)";
+        hintEl.textContent = `⚠️ 当前值 "${curVal || "未选"}" 不在上游 ${list.length} 个对话模型中，建议从上方下拉框直接改选真实上游模型（${visionCount} 个支持识图）。`;
+        return;
+    }
+
+    hintEl.style.color = found.supports_images === false ? "var(--accent-primary)" : "var(--ink-secondary)";
+    const parts = [];
+    if (found.provider && found.provider !== "default") {
+        parts.push(`服务商: ${found.provider}`);
+    }
+    parts.push(`ID: ${found.id}`);
+    if (found.supports_images === true) {
+        parts.push(found.supports_video ? "✓ 支持识图 + 视频" : "✓ 支持图片识别");
+    } else if (found.supports_images === false) {
+        parts.push("⚠️ 不支持图片识别（仅文本）");
+    } else {
+        parts.push("上游未标注识图字段");
+    }
+    if (found.max_input_tokens > 0) {
+        parts.push(`上下文 ${Math.round(found.max_input_tokens / 1000)}K`);
+    }
+    if (found.credits) {
+        parts.push(`消耗 ${found.credits}`);
+    }
+    hintEl.textContent = parts.join(" · ");
+}
+
+function populateOpenaiApiModelSelect(models, currentVal) {
+    const selEl = document.getElementById("setting-openai-model");
+    const custEl = document.getElementById("setting-openai-model-custom");
+    if (!selEl) return;
+
+    const list = Array.isArray(models) ? models : [];
+    window._cachedOpenaiApiModels = list;
+    const cur = String(currentVal || "").trim();
+
+    selEl.innerHTML = "";
+    const seen = new Set();
+    const providerOrder = [];
+    const byProvider = new Map();
+
+    list.forEach((m) => {
+        const id = String(m?.id || "").trim();
+        if (!id || seen.has(id)) return;
+        seen.add(id);
+        const prov = String(m?.provider || "").trim() || "默认服务商";
+        if (!byProvider.has(prov)) {
+            byProvider.set(prov, []);
+            providerOrder.push(prov);
+        }
+        byProvider.get(prov).push(m);
+    });
+
+    const useGroups = providerOrder.length > 1 || (providerOrder.length === 1 && providerOrder[0] !== "默认服务商");
+    if (useGroups) {
+        providerOrder.forEach((prov) => {
+            const pModels = byProvider.get(prov) || [];
+            const visCnt = pModels.filter((x) => x.supports_images === true).length;
+            const grp = document.createElement("optgroup");
+            grp.label = visCnt > 0 ? `${prov}（${pModels.length} 个 · ${visCnt} 识图）` : `${prov}（${pModels.length} 个）`;
+            pModels.forEach((m) => {
+                const opt = document.createElement("option");
+                opt.value = String(m.id).trim();
+                opt.textContent = String(m?.label || m.id).trim();
+                grp.appendChild(opt);
+            });
+            selEl.appendChild(grp);
+        });
+    } else {
+        list.forEach((m) => {
+            const id = String(m?.id || "").trim();
+            if (!id) return;
+            const opt = document.createElement("option");
+            opt.value = id;
+            opt.textContent = String(m?.label || id).trim();
+            selEl.appendChild(opt);
+        });
+    }
+
+    if (!list.length) {
+        const emptyOpt = document.createElement("option");
+        emptyOpt.value = "";
+        emptyOpt.textContent = "等待拉取上游模型...";
+        selEl.appendChild(emptyOpt);
+    }
+
+    const customOpt = document.createElement("option");
+    customOpt.value = "custom";
+    customOpt.textContent = "-- 自定义模型 ID --";
+    selEl.appendChild(customOpt);
+
+    if (cur && seen.has(cur)) {
+        selEl.value = cur;
+        if (custEl) {
+            custEl.value = "";
+            custEl.style.display = "none";
+        }
+    } else if (cur && !list.length) {
+        selEl.value = "custom";
+        if (custEl) {
+            custEl.value = cur;
+            custEl.style.display = "inline-block";
+        }
+    } else if (cur) {
+        selEl.value = "custom";
+        if (custEl) {
+            custEl.value = cur;
+            custEl.style.display = "inline-block";
+        }
+    } else if (list.length) {
+        const def = list.find((m) => m.is_default) || list.find((m) => m.supports_images === true) || list[0];
+        selEl.value = def.id;
+        if (custEl) {
+            custEl.value = "";
+            custEl.style.display = "none";
+        }
+    }
+
+    updateOpenaiApiModelHint(list);
+}
+
+async function fetchOpenaiApiModelsForSettings(forceRefresh = true, silent = false) {
+    const btn = document.getElementById("btn-settings-fetch-openai-api-models");
+    const selEl = document.getElementById("setting-openai-model");
+    const custEl = document.getElementById("setting-openai-model-custom");
+    const keyEl = document.getElementById("setting-openai-key");
+    const baseEl = document.getElementById("setting-openai-base");
+
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = "拉取中...";
+    }
+    try {
+        const curSelected = selEl
+            ? (selEl.value === "custom" ? (custEl?.value || "").trim() : (selEl.value || "").trim())
+            : "";
+        const res = await fetch(`${API_BASE}/api/settings/openai-models`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                openai_api_key: (keyEl?.value || "").trim() || null,
+                openai_base_url: (baseEl?.value || "").trim() || null,
+                force_refresh: forceRefresh,
+            }),
+        });
+        const data = await res.json();
+        if (data.status === "success" && Array.isArray(data.models) && data.models.length > 0) {
+            populateOpenaiApiModelSelect(data.models, curSelected || data.current_model || data.default_model || "");
+            if (!silent) {
+                const provCnt = Array.isArray(data.providers) ? data.providers.length : 0;
+                const provTxt = provCnt > 0 ? `从 ${provCnt} 个服务商` : "从上游";
+                const capMsg = data.has_capability_meta
+                    ? `，其中 ${data.vision_count} 个支持识图${data.video_count ? `、${data.video_count} 个支持视频` : ""}`
+                    : "（上游未标注识图字段）";
+                showToast(`已${provTxt}拉取 ${data.total} 个可用对话模型${capMsg}`, "success");
+            }
+        } else if (!silent) {
+            showToast(`拉取上游模型失败: ${data.message || "请检查 Base URL 与 API Key"}`, "error");
+        }
+    } catch (err) {
+        if (!silent) {
+            showToast(`拉取上游模型异常: ${err.message}`, "error");
+        }
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = "拉取模型";
+        }
+    }
+}
+
 async function loadSettingsPageData() {
     // 加载参数配置
     try {
@@ -3182,7 +3406,10 @@ async function loadSettingsPageData() {
         
         document.getElementById("setting-openai-key").value = settings.openai_api_key || "";
         document.getElementById("setting-openai-base").value = settings.openai_base_url || "https://api.openai.com/v1";
-        document.getElementById("setting-openai-model").value = settings.openai_model_name || "gpt-4";
+        populateOpenaiApiModelSelect(settings.openai_api_models_meta || [], settings.openai_model_name || "");
+        if (settings.openai_api_key && settings.openai_base_url) {
+            fetchOpenaiApiModelsForSettings(false, true);
+        }
         
         document.getElementById("setting-proxy-url").value = settings.proxy_url || "";
         document.getElementById("setting-google-login-cmd").value = settings.google_login_cmd || "antigravity login --no-browser";
@@ -3252,7 +3479,11 @@ async function handleSystemSettingsSubmit(e) {
     
     const openai_api_key = document.getElementById("setting-openai-key").value.trim();
     const openai_base_url = document.getElementById("setting-openai-base").value.trim();
-    const openai_model_name = document.getElementById("setting-openai-model").value.trim();
+    const oApiSel = document.getElementById("setting-openai-model");
+    const oApiCust = document.getElementById("setting-openai-model-custom");
+    const openai_model_name = oApiSel
+        ? (oApiSel.value === "custom" ? (oApiCust?.value || "").trim() : oApiSel.value.trim())
+        : "";
     const proxy_url = document.getElementById("setting-proxy-url").value.trim();
     const google_login_cmd = document.getElementById("setting-google-login-cmd").value.trim();
     const openai_login_cmd = document.getElementById("setting-openai-login-cmd").value.trim();

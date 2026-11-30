@@ -88,6 +88,7 @@ def init_db():
         collects INTEGER,
         comments INTEGER,
         shares INTEGER,
+        duration_sec INTEGER DEFAULT 0,
         category TEXT,
         tags_json TEXT,
         comments_json TEXT,
@@ -95,6 +96,9 @@ def init_db():
         FOREIGN KEY(blogger_id) REFERENCES bloggers(id)
     );
     """)
+    existing_note_cols = {col[1] for col in cursor.execute("PRAGMA table_info(blogger_notes);").fetchall()}
+    if "duration_sec" not in existing_note_cols:
+        cursor.execute("ALTER TABLE blogger_notes ADD COLUMN duration_sec INTEGER DEFAULT 0;")
 
     # 5. 博主蒸馏分析数据表（同时为主数据源：存储 SKILL.md 与报告 HTML，彻底解决博主改名/文件夹散落断联）
     cursor.execute("""
@@ -295,6 +299,88 @@ def init_db():
     """)
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_task_runs_created ON task_runs(created_at DESC);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_task_runs_cat_status ON task_runs(category, status);")
+
+    # 12. 故事框架库（爆款骨架 + 适用场景标签 + 变量槽位 + 视角变体 + 法证级拉片报告）
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS story_frameworks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        use_case_tags_json TEXT DEFAULT '[]',
+        core_engine TEXT DEFAULT '',
+        emotion_arc TEXT DEFAULT '',
+        slots_json TEXT DEFAULT '[]',
+        pov_variants_json TEXT DEFAULT '[]',
+        source_type TEXT DEFAULT 'manual',
+        source_url TEXT DEFAULT '',
+        source_note_id TEXT DEFAULT '',
+        source_transcript TEXT DEFAULT '',
+        contact_sheets_json TEXT DEFAULT '[]',
+        forensic_json TEXT DEFAULT '{}',
+        usage_count INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    existing_fw_cols = {col[1] for col in cursor.execute("PRAGMA table_info(story_frameworks);").fetchall()}
+    if "source_note_id" not in existing_fw_cols:
+        cursor.execute("ALTER TABLE story_frameworks ADD COLUMN source_note_id TEXT DEFAULT '';")
+    if "forensic_json" not in existing_fw_cols:
+        cursor.execute("ALTER TABLE story_frameworks ADD COLUMN forensic_json TEXT DEFAULT '{}';")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_frameworks_updated ON story_frameworks(updated_at DESC);")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_frameworks_note ON story_frameworks(source_note_id);")
+
+    # 13. 故事素材库（一卡双层：完整原文/片段 + 5维AI可提取要素）
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS story_materials (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        material_type TEXT NOT NULL DEFAULT 'full_story',
+        tags_json TEXT DEFAULT '[]',
+        summary TEXT DEFAULT '',
+        content TEXT DEFAULT '',
+        elements_json TEXT DEFAULT '{}',
+        emotion_tone TEXT DEFAULT '',
+        source_info TEXT DEFAULT '',
+        usage_count INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_materials_type ON story_materials(material_type, updated_at DESC);")
+
+    # 14. 故事融合改编记录表（可选框架 × 多素材自由角色 -> 槽位填空大纲 -> 纯对白/AI漫剧分镜剧本）
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS story_fusions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        framework_id INTEGER NOT NULL DEFAULT 0,
+        framework_title TEXT DEFAULT '',
+        material_ids_json TEXT DEFAULT '[]',
+        material_roles_json TEXT DEFAULT '{}',
+        account_id INTEGER DEFAULT 0,
+        pov_variant TEXT DEFAULT '',
+        output_format TEXT DEFAULT 'comic_storyboard',
+        ai_engine TEXT DEFAULT 'auto',
+        filled_slots_json TEXT DEFAULT '[]',
+        outline_summary TEXT DEFAULT '',
+        script_content TEXT DEFAULT '',
+        status TEXT DEFAULT 'outline',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_fusions_updated ON story_fusions(updated_at DESC);")
+
+    # 兼容老表自动迁移：story_materials.elements_json / story_fusions.material_roles_json
+    cursor.execute("PRAGMA table_info(story_materials)")
+    mat_cols = [col[1] for col in cursor.fetchall()]
+    if "elements_json" not in mat_cols:
+        cursor.execute("ALTER TABLE story_materials ADD COLUMN elements_json TEXT DEFAULT '{}';")
+
+    cursor.execute("PRAGMA table_info(story_fusions)")
+    fusion_cols = [col[1] for col in cursor.fetchall()]
+    if "material_roles_json" not in fusion_cols:
+        cursor.execute("ALTER TABLE story_fusions ADD COLUMN material_roles_json TEXT DEFAULT '{}';")
 
     conn.commit()
     conn.close()

@@ -18,7 +18,7 @@
         rel="stylesheet">
 
     <!-- Custom Style Sheet -->
-    <link rel="stylesheet" href="style.css?v=20261128_2">
+    <link rel="stylesheet" href="style.css?v=20261201_1">
 
     <!-- GSAP for Smooth Stagger Animations -->
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.2/dist/gsap.min.js"></script>
@@ -60,7 +60,7 @@
 
                 <div class="nav-group-label">视野与方法</div>
                 <button class="nav-tab" data-tab="explore">AI 探索发散</button>
-                <button class="nav-tab" data-tab="knowledge">思维模型</button>
+                <button class="nav-tab" data-tab="story-studio">故事框架与素材</button>
 
                 <div class="nav-group-label">运维与配置</div>
                 <button class="nav-tab" data-tab="logs">任务日志</button>
@@ -93,9 +93,9 @@
                             <p class="lead-text">汇集理论深度、对标数据与即时资讯。通过多渠道信息的交叉融合，构建起创作者独立且富有深度的“第二大脑”。</p>
 
                             <div class="dashboard-stats-grid">
-                                <div class="stat-card" data-tab-link="knowledge">
+                                <div class="stat-card" data-tab-link="story-studio">
                                     <span class="stat-num" id="stat-k-count">—</span>
-                                    <span class="stat-label">思维模型数</span>
+                                    <span class="stat-label">故事框架 / 素材</span>
                                 </div>
                                 <div class="stat-card" data-tab-link="bloggers">
                                     <span class="stat-num" id="stat-b-count">—</span>
@@ -114,30 +114,32 @@
 
                         <div class="editorial-aside">
                             <div class="aside-box">
-                                <h4 class="aside-title">快速录入思维模型</h4>
-                                <form id="quick-knowledge-form" class="editorial-form">
+                                <h4 class="aside-title">快速投喂故事素材</h4>
+                                <form id="quick-material-form" class="editorial-form">
                                     <div class="form-group">
-                                        <label for="form-topic">模型名称</label>
-                                        <input type="text" id="form-topic" placeholder="例如：幸存者偏差" required>
+                                        <label for="quick-mat-title">素材标题</label>
+                                        <input type="text" id="quick-mat-title" placeholder="例如：雨夜写字楼外的烤红薯" required>
                                     </div>
                                     <div class="form-group">
-                                        <label for="form-niche">适用赛道</label>
-                                        <input type="text" id="form-niche" placeholder="例如：商业分析 / 个人成长" required>
+                                        <label for="quick-mat-type">素材类型</label>
+                                        <select id="quick-mat-type">
+                                            <option value="story_prototype">故事原型（完整事件/新闻）</option>
+                                            <option value="character_setup">反差人设</option>
+                                            <option value="prop_symbol">信物道具</option>
+                                            <option value="conflict_beat">冲突桥段</option>
+                                            <option value="golden_line">情绪金句</option>
+                                        </select>
                                     </div>
                                     <div class="form-group">
-                                        <label for="form-insight">核心洞察</label>
-                                        <textarea id="form-insight" rows="3" placeholder="直白且深刻的原理解释..."
+                                        <label for="quick-mat-tags">适用场景标签（逗号或顿号分隔）</label>
+                                        <input type="text" id="quick-mat-tags" placeholder="例如：情感故事、亲情治愈、AI漫剧" required>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="quick-mat-content">素材正文 / 核心细节</label>
+                                        <textarea id="quick-mat-content" rows="4" placeholder="粘贴听到的好故事、社会新闻、反差人物或一句触动你的台词..."
                                             required></textarea>
                                     </div>
-                                    <div class="form-group">
-                                        <label for="form-pitfall">认知误区</label>
-                                        <input type="text" id="form-pitfall" placeholder="普通人常犯的理解错误..." required>
-                                    </div>
-                                    <div class="form-group">
-                                        <label for="form-analogy">经典类比</label>
-                                        <input type="text" id="form-analogy" placeholder="生活化/大白话的比喻..." required>
-                                    </div>
-                                    <button type="submit" class="btn-primary">保存至本地卡片库</button>
+                                    <button type="submit" class="btn-primary">保存至故事素材库</button>
                                 </form>
                             </div>
                         </div>
@@ -146,18 +148,410 @@
                     </div>
                 </section>
 
-                <!-- PAGE 2: KNOWLEDGE BASE -->
-                <section id="page-knowledge" class="page-section">
-                    <span class="section-label">FEEDS 01</span>
-                    <h2 class="page-header-title">理论与思维模型库</h2>
-                    <div class="filter-bar">
-                        <input type="text" id="k-search" placeholder="搜索主题或核心词..." class="input-search">
-                        <div class="filter-tags" id="k-niche-filters">
-                            <button class="filter-tag active" data-niche="all">全部赛道</button>
+                <!-- PAGE 2: STORY FRAMEWORK & MATERIAL STUDIO -->
+                <section id="page-story-studio" class="page-section">
+                    <div class="ss-header-row">
+                        <div>
+                            <span class="section-label">STORY STUDIO</span>
+                            <h2 class="page-header-title">故事框架与素材工坊</h2>
+                            <p class="lead-text">将「怎么讲（爆款骨架槽位）」与「讲什么（故事原型与细节）」彻底解耦，支持抖音视频每秒 1 帧 6 合 1 识图拆解、素材归档与融合改编为纯对白或 AI 漫剧分镜剧本。</p>
+                        </div>
+                        <div class="ss-mini-kpis">
+                            <div class="ss-kpi-box">
+                                <span class="ss-kpi-num" id="ss-stat-fw">—</span>
+                                <span class="ss-kpi-label">爆款框架</span>
+                            </div>
+                            <div class="ss-kpi-box">
+                                <span class="ss-kpi-num" id="ss-stat-mat">—</span>
+                                <span class="ss-kpi-label">故事素材</span>
+                            </div>
+                            <div class="ss-kpi-box">
+                                <span class="ss-kpi-num" id="ss-stat-fus">—</span>
+                                <span class="ss-kpi-label">改编剧本</span>
+                            </div>
                         </div>
                     </div>
-                    <div class="knowledge-cards-list" id="knowledge-list-container">
-                        <!-- Dynamic rendering -->
+
+                    <div class="detail-inner-tabs" style="margin-bottom: 1.5rem;">
+                        <button type="button" class="inner-tab active" data-ss-subtab="works">01 · 作品信息</button>
+                        <button type="button" class="inner-tab" data-ss-subtab="frameworks">02 · 爆款框架</button>
+                        <button type="button" class="inner-tab" data-ss-subtab="materials">03 · 故事素材库</button>
+                        <button type="button" class="inner-tab" data-ss-subtab="fusion">04 · 融合改编工坊</button>
+                    </div>
+
+                    <!-- SUBVIEW 1: 作品信息（对标选片直拆台 · 开放式全页列表 + 下拉懒加载） -->
+                    <div id="ss-subview-works" class="ss-subview active">
+                        <div id="ss-benchmark-picker-panel" class="ss-bench-flat-wrap">
+                            <div class="ss-bench-head-row">
+                                <h4 class="aside-title" style="margin:0;">对标爆款选片直拆台（先逐秒拉片 → 再抽离变量槽骨架）</h4>
+                                <span class="ss-bench-subhint">自动按每秒 1 帧抽取、每 6 张拼 1 张、每批最多 10 张发 AI 识图</span>
+                            </div>
+
+                            <div class="ss-bench-filter-bar">
+                                <div class="ss-filter-field">
+                                    <label for="ss-bench-blogger">对标账号</label>
+                                    <select id="ss-bench-blogger">
+                                        <option value="0">全部对标账号</option>
+                                    </select>
+                                </div>
+                                <div class="ss-filter-field">
+                                    <label for="ss-bench-days">时间范围</label>
+                                    <select id="ss-bench-days">
+                                        <option value="3">近 3 天</option>
+                                        <option value="7">近 7 天</option>
+                                        <option value="14">近 14 天</option>
+                                        <option value="30" selected>近 30 天</option>
+                                        <option value="90">近 90 天</option>
+                                        <option value="0">全部时间</option>
+                                    </select>
+                                </div>
+                                <div class="ss-filter-field">
+                                    <label for="ss-bench-min-likes">最低点赞</label>
+                                    <select id="ss-bench-min-likes">
+                                        <option value="0">不限点赞</option>
+                                        <option value="500">500+ 赞</option>
+                                        <option value="1000">1,000+ 赞</option>
+                                        <option value="5000">5,000+ 赞</option>
+                                        <option value="10000">10,000+ 赞</option>
+                                        <option value="50000">50,000+ 赞</option>
+                                    </select>
+                                </div>
+                                <div class="ss-filter-field">
+                                    <label for="ss-bench-duration">视频时长</label>
+                                    <select id="ss-bench-duration">
+                                        <option value="all">全部时长</option>
+                                        <option value="short">30 秒以内</option>
+                                        <option value="mid">30 秒 – 3 分钟</option>
+                                        <option value="long">3 分钟以上</option>
+                                    </select>
+                                </div>
+                                <div class="ss-filter-field">
+                                    <label for="ss-bench-sort">排序</label>
+                                    <select id="ss-bench-sort">
+                                        <option value="likes">点赞最高</option>
+                                        <option value="latest">最新发布</option>
+                                        <option value="collects">收藏最多</option>
+                                        <option value="comments">评论最多</option>
+                                    </select>
+                                </div>
+                                <div class="ss-filter-field ss-filter-field-grow">
+                                    <label for="ss-bench-search">标题 / 文案关键词</label>
+                                    <input type="text" id="ss-bench-search" placeholder="筛选对标作品标题或正文...">
+                                </div>
+                                <div class="ss-filter-field ss-filter-btn-wrap">
+                                    <button type="button" id="ss-btn-refresh-bench" class="btn-text" style="border:1px solid var(--ink-primary); padding:0.44rem 0.85rem;">↻ 刷新</button>
+                                </div>
+                            </div>
+
+                            <!-- 显式拉片拆解引擎与模型配置条 -->
+                            <div class="ss-engine-bar">
+                                <div class="ss-filter-field" style="min-width:230px;">
+                                    <label for="ss-extract-engine">拉片拆解执行引擎</label>
+                                    <select id="ss-extract-engine"></select>
+                                </div>
+                                <div class="ss-filter-field" style="min-width:230px;">
+                                    <label for="ss-extract-model">指定模型</label>
+                                    <select id="ss-extract-model"></select>
+                                </div>
+                                <div class="ss-engine-hint-wrap">
+                                    <span id="ss-extract-engine-hint" class="ss-bench-subhint">正在检测可用 CLI / API 引擎...</span>
+                                    <button type="button" id="ss-btn-refresh-engines" class="btn-text" style="border:1px solid var(--border-primary); padding:0.2rem 0.55rem; font-size:0.74rem; margin-left:0.5rem;">刷新模型</button>
+                                </div>
+                            </div>
+
+                            <div id="ss-extract-progress" class="ss-progress-box" style="display:none; margin-bottom:1rem;"></div>
+                            <div id="ss-extract-preview" class="ss-extract-preview" style="display:none; margin-bottom:1rem;"></div>
+
+                            <div class="table-container">
+                                <table class="magazine-table ss-bench-table" id="ss-benchmark-works-table">
+                                    <thead>
+                                        <tr>
+                                            <th>发布时间</th>
+                                            <th>对标账号</th>
+                                            <th>作品标题与文案状态</th>
+                                            <th>时长</th>
+                                            <th>点赞</th>
+                                            <th>收藏 / 评论</th>
+                                            <th>操作</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr><td colspan="7" class="ss-empty-hint">加载对标作品中...</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            <div id="ss-bench-load-more" class="ss-bench-load-more"></div>
+                        </div>
+                    </div>
+
+                    <!-- SUBVIEW 2: 爆款框架（先概览卡片网格，点进去看图 2 完整详情） -->
+                    <div id="ss-subview-frameworks" class="ss-subview">
+                        <!-- 2A: 概览卡片网格视图 -->
+                        <div id="ss-fw-grid-view">
+                            <div class="ss-toolbar-row">
+                                <button type="button" id="ss-btn-new-manual-fw" class="btn-text" style="border:1px solid var(--ink-primary); padding:0.42rem 0.9rem;">+ 手工录入框架</button>
+                                <span class="ss-bench-subhint">点击任意框架卡片进入完整 4 列槽位拆解与拉片报告详情</span>
+                            </div>
+
+                            <div class="filter-bar" style="margin-top:1rem;">
+                                <input type="text" id="ss-fw-search" placeholder="搜索已拆解框架名称、底层引擎或槽位关键词..." class="input-search">
+                                <div class="filter-tags" id="ss-fw-tag-filters">
+                                    <button type="button" class="filter-tag active" data-fw-tag="all">全部场景</button>
+                                </div>
+                            </div>
+
+                            <div id="ss-frameworks-grid" class="ss-fw-overview-grid"></div>
+                        </div>
+
+                        <!-- 2B: 单框架完整详情视图（图 2 同款） -->
+                        <div id="ss-fw-detail-view" style="display:none;">
+                            <div class="ss-fw-detail-bar">
+                                <button type="button" id="ss-btn-back-fw-grid" class="btn-text" style="border:1px solid var(--ink-primary); padding:0.35rem 0.85rem;">← 返回框架卡片列表</button>
+                            </div>
+                            <div id="ss-framework-detail-container"></div>
+                        </div>
+                    </div>
+
+                    <!-- SUBVIEW 2: 故事种子库（150~300字最小因果事件卡 + AI 批量发散） -->
+                    <div id="ss-subview-materials" class="ss-subview">
+                        <div class="ss-toolbar-row" style="gap:0.6rem; flex-wrap:wrap;">
+                            <button type="button" id="ss-btn-toggle-brainstorm" class="btn-primary" style="width:auto; padding:0.45rem 1.05rem;">✨ AI 批量出故事种子</button>
+                            <button type="button" id="ss-btn-toggle-mat-form" class="btn-text" style="border:1px solid var(--ink-primary); padding:0.42rem 0.95rem;">+ 投喂外部语料 / 手工录入</button>
+                            <span class="ss-bench-subhint">每张种子保持 150~300 字完整因果链（人物反差 + 起压转 + 核心道具 + 原声金句）</span>
+                        </div>
+
+                        <div id="ss-seed-brainstorm-panel" class="ss-extract-panel" style="display:none;">
+                            <h4 class="aside-title" style="margin-bottom:0.75rem;">✨ AI 反向批量生成原创故事种子（只借框架情绪曲线，严禁复刻原片）</h4>
+                            <div class="ss-bench-filter-bar">
+                                <div class="ss-filter-field" style="min-width:220px; flex:1;">
+                                    <label for="ss-bs-fw-select">参照爆款框架（可选）</label>
+                                    <select id="ss-bs-fw-select">
+                                        <option value="0">不限定框架（自由反差构思）</option>
+                                    </select>
+                                </div>
+                                <div class="ss-filter-field" style="min-width:190px;">
+                                    <label for="ss-bs-account-select">目标账号定位（可选）</label>
+                                    <select id="ss-bs-account-select">
+                                        <option value="0">不限定账号</option>
+                                    </select>
+                                </div>
+                                <div class="ss-filter-field" style="min-width:95px;">
+                                    <label for="ss-bs-count">生成数量</label>
+                                    <select id="ss-bs-count">
+                                        <option value="3">3 个</option>
+                                        <option value="5" selected>5 个</option>
+                                    </select>
+                                </div>
+                                <div class="ss-filter-field" style="min-width:180px;">
+                                    <label for="ss-bs-engine">AI 引擎</label>
+                                    <select id="ss-bs-engine"></select>
+                                </div>
+                                <div class="ss-filter-field" style="min-width:200px;">
+                                    <label for="ss-bs-model">指定模型</label>
+                                    <select id="ss-bs-model"></select>
+                                </div>
+                            </div>
+                            <div class="ss-bench-filter-bar" style="margin-top:0.5rem; align-items:center;">
+                                <div class="ss-filter-field ss-filter-field-grow">
+                                    <label for="ss-bs-direction">题材方向 / 关键词（可选）</label>
+                                    <input type="text" id="ss-bs-direction" placeholder="例如：底层亲情 / 职场尊严 / 反向治愈（留空则由 AI 跨行业自由发散）">
+                                </div>
+                                <label style="display:inline-flex; align-items:center; gap:0.4rem; font-size:0.84rem; cursor:pointer; padding-top:1.1rem;">
+                                    <input type="checkbox" id="ss-bs-use-hotspots">
+                                    <span>结合近期全网热点寻找灵感</span>
+                                </label>
+                                <div class="ss-filter-field ss-filter-btn-wrap" style="padding-top:1rem;">
+                                    <button type="button" id="ss-btn-run-brainstorm" class="btn-primary" style="width:auto; padding:0.46rem 1.1rem;">⚡ 生成候选种子</button>
+                                </div>
+                            </div>
+                            <div id="ss-brainstorm-results" style="margin-top:0.9rem;"></div>
+                        </div>
+
+                        <div id="ss-mat-create-panel" class="ss-extract-panel" style="display:none;">
+                            <div class="ss-mat-dual-forms">
+                                <div class="ss-mat-form-col">
+                                    <h4 class="aside-title" style="margin-bottom:0.65rem;">✨ 外部语料浓缩为 200 字因果种子</h4>
+                                    <div class="form-group">
+                                        <label for="ss-mat-ai-raw">粘贴社会新闻、热评、长篇文章或聊天经历</label>
+                                        <textarea id="ss-mat-ai-raw" rows="6" placeholder="不管多长或多散，AI 都会去掉口水废话，浓缩成【150~300字完整前因后果 + 核心道具 + 1句真实台词】的因果故事种子..."></textarea>
+                                    </div>
+                                    <div class="ss-extract-grid" style="margin-top:0.5rem;">
+                                        <div class="form-group">
+                                            <label for="ss-mat-ai-engine">AI 引擎</label>
+                                            <select id="ss-mat-ai-engine"></select>
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="ss-mat-ai-model">指定模型</label>
+                                            <select id="ss-mat-ai-model"></select>
+                                        </div>
+                                    </div>
+                                    <button type="button" id="ss-btn-ai-organize-mat" class="btn-primary" style="margin-top:0.65rem;">✨ 浓缩提炼并入种子库</button>
+                                </div>
+
+                                <form id="ss-mat-manual-form" class="ss-mat-form-col editorial-form">
+                                    <h4 class="aside-title" style="margin-bottom:0.65rem;">手工精准录入种子</h4>
+                                    <div class="form-group">
+                                        <label for="ss-mat-form-title">种子标题</label>
+                                        <input type="text" id="ss-mat-form-title" placeholder="例如：大厂门口分吃烤红薯的保洁父子" required>
+                                    </div>
+                                    <div class="ss-extract-grid">
+                                        <div class="form-group">
+                                            <label for="ss-mat-form-type">类型</label>
+                                            <select id="ss-mat-form-type">
+                                                <option value="story_seed" selected>故事种子（150~300字因果卡）</option>
+                                                <option value="full_story">完整故事</option>
+                                                <option value="snippet">局部片段</option>
+                                            </select>
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="ss-mat-form-tone">情绪基调</label>
+                                            <input type="text" id="ss-mat-form-tone" placeholder="如：先酸后暖・治愈">
+                                        </div>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="ss-mat-form-tags">适用标签（顿号或逗号分隔）</label>
+                                        <input type="text" id="ss-mat-form-tags" placeholder="情感故事、亲情治愈、AI漫剧">
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="ss-mat-form-content">因果正文（起因 → 阻碍 → 触发反转 + 原声台词）</label>
+                                        <textarea id="ss-mat-form-content" rows="3" placeholder="建议 150~300 字写清前因后果，入库后可点进卡片提炼 5 维要素" required></textarea>
+                                    </div>
+                                    <button type="submit" class="btn-primary">保存种子</button>
+                                </form>
+                            </div>
+                        </div>
+
+                        <div id="ss-mat-selection-bar" class="ss-selection-bar" style="display:none;">
+                            <span>已勾选 <strong id="ss-mat-selected-count">0</strong> 条种子用于融合改编</span>
+                            <div style="display:flex; gap:0.6rem;">
+                                <button type="button" id="ss-btn-go-fusion-with-mats" class="btn-primary" style="width:auto; padding:0.35rem 0.9rem;">⚡ 带入融合改编工坊 →</button>
+                                <button type="button" id="ss-btn-clear-selected-mats" class="btn-text" style="border:1px solid var(--border-primary); padding:0.3rem 0.7rem;">清空勾选</button>
+                            </div>
+                        </div>
+
+                        <div id="ss-mat-grid-view">
+                            <div class="filter-bar" style="margin-top:1.25rem;">
+                                <input type="text" id="ss-mat-search" placeholder="搜索种子标题、标签、因果正文或 5 维要素..." class="input-search">
+                                <div class="filter-tags">
+                                    <button type="button" class="filter-tag active" data-ss-mat-origin="all">全部种子</button>
+                                    <button type="button" class="filter-tag" data-ss-mat-origin="ai_seed">AI 原创种子</button>
+                                    <button type="button" class="filter-tag" data-ss-mat-origin="external">外部语料提炼</button>
+                                    <button type="button" class="filter-tag" data-ss-mat-origin="manual">手工录入</button>
+                                </div>
+                            </div>
+
+                            <div id="ss-materials-list" class="ss-materials-grid"></div>
+                        </div>
+
+                        <div id="ss-mat-detail-view" style="display:none;">
+                            <div class="ss-mat-detail-bar">
+                                <button type="button" id="ss-btn-back-mat-grid" class="btn-text" style="border:1px solid var(--border-primary); padding:0.35rem 0.85rem;">← 返回种子库列表</button>
+                                <div style="display:flex; gap:0.55rem; align-items:center;">
+                                    <button type="button" id="ss-btn-mat-detail-to-fusion" class="btn-primary" style="width:auto; padding:0.35rem 0.9rem;">⚡ 加入配方并去融合</button>
+                                    <button type="button" id="ss-btn-del-mat-detail" class="btn-text" style="border:1px solid var(--border-primary); padding:0.35rem 0.75rem; color:var(--accent-primary);">删除</button>
+                                </div>
+                            </div>
+                            <div id="ss-mat-detail-body"></div>
+                        </div>
+                    </div>
+
+                    <!-- SUBVIEW 3: 融合改编工坊 -->
+                    <div id="ss-subview-fusion" class="ss-subview">
+                        <div class="ss-fusion-layout">
+                            <aside class="ss-fusion-left">
+                                <div class="aside-box" style="margin:0;">
+                                    <h4 class="aside-title" style="margin-bottom:0.85rem;">1. 可组合配方台（可选框架 × 多素材角色）</h4>
+
+                                    <div class="form-group">
+                                        <label for="ss-fusion-fw-select">选择爆款框架（可选 · 选「自由重组」则不套固定框架）</label>
+                                        <select id="ss-fusion-fw-select"></select>
+                                        <div id="ss-fusion-fw-hint" class="ss-fw-mini-hint"></div>
+                                    </div>
+
+                                    <div class="form-group" style="margin-top:0.75rem;">
+                                        <label for="ss-fusion-pov-select">选择叙事视角 / 一鱼多吃变体</label>
+                                        <select id="ss-fusion-pov-select"></select>
+                                    </div>
+
+                                    <div class="form-group" style="margin-top:0.75rem;">
+                                        <label>已选素材配方（可独立指定每条素材的取材角色）</label>
+                                        <div id="ss-fusion-recipe-list" class="ss-recipe-list"></div>
+                                    </div>
+
+                                    <div class="form-group" style="margin-top:0.75rem;">
+                                        <label>增减故事素材（勾选后即进入上方配方台）</label>
+                                        <div id="ss-fusion-mats-picker" class="ss-fusion-mats-picker"></div>
+                                    </div>
+
+                                    <div class="form-group" style="margin-top:0.75rem;">
+                                        <label for="ss-fusion-custom-idea">补充新选题 / 改编方向（可直接一句话起新题材）</label>
+                                        <textarea id="ss-fusion-custom-idea" rows="3" placeholder="例如：把职业换成凌晨收摊的烤冷面摊主父女，结尾在名校校门口交接..."></textarea>
+                                    </div>
+
+                                    <div class="form-group" style="margin-top:0.75rem;">
+                                        <label for="ss-fusion-account-select">绑定我的账号定位（可选）</label>
+                                        <select id="ss-fusion-account-select"></select>
+                                    </div>
+
+                                    <div class="ss-extract-grid" style="margin-top:0.75rem;">
+                                        <div class="form-group">
+                                            <label for="ss-fusion-format-select">目标剧本格式</label>
+                                            <select id="ss-fusion-format-select">
+                                                <option value="comic_storyboard">AI 漫剧分镜剧本</option>
+                                                <option value="dialogue">纯对白 / 旁白故事剧本</option>
+                                            </select>
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="ss-fusion-engine">AI 引擎</label>
+                                            <select id="ss-fusion-engine"></select>
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="ss-fusion-model">指定模型</label>
+                                            <select id="ss-fusion-model"></select>
+                                        </div>
+                                    </div>
+
+                                    <button type="button" id="ss-btn-generate-outline" class="btn-primary" style="margin-top:1rem;">⚡ 第一步：生成槽位填空大纲</button>
+                                    <div id="ss-fusion-progress" class="ss-progress-line" style="display:none; margin-top:0.65rem;"></div>
+                                </div>
+
+                                <div class="aside-box" style="margin:1rem 0 0 0;">
+                                    <h4 class="aside-title" style="margin-bottom:0.65rem;">历史融合记录</h4>
+                                    <div id="ss-fusion-history-list" class="ss-fusion-hist-list"></div>
+                                </div>
+                            </aside>
+
+                            <section class="ss-fusion-right">
+                                <div id="ss-fusion-empty" class="aside-box" style="margin:0;">
+                                    <p class="lead-text">在左侧选择「可选 1 个爆款框架 或 自由重组」+「故事素材配方（可为每条指定只取人物/道具/冲突/金句或主线）」，先生成【槽位填空大纲】确认结构无误后，再一键扩写为「纯对白故事剧本」或「AI 漫剧分镜剧本」。</p>
+                                </div>
+
+                                <div id="ss-fusion-active" style="display:none;">
+                                    <div class="ss-fusion-result-head">
+                                        <div>
+                                            <h3 id="ss-active-fusion-title" class="ss-fw-title"></h3>
+                                            <div id="ss-active-fusion-meta" class="ss-fw-meta-line"></div>
+                                        </div>
+                                    </div>
+                                    <p id="ss-active-fusion-summary" class="ss-engine-line" style="margin-bottom:1rem;"></p>
+
+                                    <h4 class="detail-section-title" style="font-size:1rem; margin-bottom:0.65rem;">第一步产物：新故事槽位填空表</h4>
+                                    <div id="ss-fusion-slots-preview"></div>
+
+                                    <div class="ss-script-action-bar">
+                                        <input type="text" id="ss-fusion-script-extra" placeholder="可选：补充扩写要求（如：强化结尾泪点、控制在 90 秒内、减少旁白多用对话）..." class="input-search" style="flex:1; min-width:220px;">
+                                        <button type="button" id="ss-btn-generate-script" class="btn-primary" style="width:auto; padding:0.45rem 1.15rem;">🎬 第二步：扩写完整剧本</button>
+                                        <button type="button" id="ss-btn-toggle-edit-script" class="btn-text" style="border:1px solid var(--ink-primary); padding:0.4rem 0.75rem;">编辑文本</button>
+                                        <button type="button" id="ss-btn-save-script" class="btn-primary" style="display:none; width:auto; padding:0.4rem 0.9rem;">保存修改</button>
+                                        <button type="button" id="ss-btn-copy-script" class="btn-text" style="border:1px solid var(--border-primary); padding:0.4rem 0.75rem;">复制剧本</button>
+                                    </div>
+
+                                    <div id="ss-fusion-script-preview" class="markdown-body ss-script-output"></div>
+                                    <textarea id="ss-fusion-script-editor" class="ss-script-editor" rows="20" style="display:none;"></textarea>
+                                </div>
+                            </section>
+                        </div>
                     </div>
                 </section>
 
@@ -1390,8 +1784,19 @@
                                             placeholder="https://api.openai.com/v1">
                                     </div>
                                     <div class="settings-field-item">
-                                        <label for="setting-openai-model">OPENAI MODEL NAME (分析使用模型)</label>
-                                        <input type="text" id="setting-openai-model" placeholder="gpt-4">
+                                        <label for="setting-openai-model">OPENAI MODEL NAME (分析使用模型 · 自动拉取上游)</label>
+                                        <div style="display: flex; gap: 0.45rem; align-items: center;">
+                                            <select id="setting-openai-model" style="flex: 1; min-width: 0; width: auto;">
+                                                <option value="">正在等待拉取上游模型...</option>
+                                                <option value="custom">-- 自定义模型 --</option>
+                                            </select>
+                                            <input type="text" id="setting-openai-model-custom" placeholder="输入自定义模型 ID"
+                                                style="display: none; width: 150px;">
+                                            <button type="button" id="btn-settings-fetch-openai-api-models" class="btn-text"
+                                                style="white-space: nowrap; border: 1px solid var(--accent-primary); color: var(--accent-primary); padding: 0 0.65rem; height: 2.2rem; font-size: 0.76rem; cursor: pointer;">拉取模型</button>
+                                        </div>
+                                        <div id="setting-openai-model-hint"
+                                            style="margin-top: 0.35rem; font-family: var(--font-mono); font-size: 0.74rem; color: var(--ink-secondary);"></div>
                                     </div>
                                 </div>
 
@@ -2357,6 +2762,71 @@
         </div>
     </div>
 
+    <!-- 故事工坊全局弹窗（置于 body 根节点下，避免被内层容器层叠上下文截断） -->
+    <div id="ss-fw-edit-modal" class="ss-modal-backdrop" style="display:none;">
+        <div class="ss-modal-card">
+            <div class="ss-modal-head">
+                <h3 id="ss-fw-modal-heading" class="aside-title" style="margin:0;">编辑爆款框架</h3>
+                <button type="button" id="ss-fw-modal-close" class="btn-text" style="font-size:1.1rem; border:none;">✕</button>
+            </div>
+            <form id="ss-fw-edit-form" class="editorial-form" style="margin-top:0.85rem;">
+                <div class="ss-extract-grid">
+                    <div class="form-group">
+                        <label for="ss-fw-edit-title">框架名称</label>
+                        <input type="text" id="ss-fw-edit-title" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="ss-fw-edit-tags">适用场景标签（顿号/逗号分隔）</label>
+                        <input type="text" id="ss-fw-edit-tags" placeholder="情感故事、AI漫剧、口播教程">
+                    </div>
+                </div>
+                <div class="ss-extract-grid" style="margin-top:0.65rem;">
+                    <div class="form-group">
+                        <label for="ss-fw-edit-engine">底层情绪引擎</label>
+                        <input type="text" id="ss-fw-edit-engine">
+                    </div>
+                    <div class="form-group">
+                        <label for="ss-fw-edit-arc">情绪曲线</label>
+                        <input type="text" id="ss-fw-edit-arc" placeholder="好奇 → 压抑 → 爆发 → 闭环">
+                    </div>
+                </div>
+                <div style="margin-top:0.85rem; display:flex; justify-content:space-between; align-items:center;">
+                    <label class="k-label" style="margin:0;">变量槽位明细</label>
+                    <button type="button" id="ss-fw-modal-add-slot" class="btn-text" style="border:1px solid var(--ink-primary); padding:0.2rem 0.55rem; font-size:0.78rem;">+ 添加槽位</button>
+                </div>
+                <div id="ss-fw-edit-slots-list" class="ss-fw-edit-slots-list"></div>
+                <div style="margin-top:1rem; display:flex; justify-content:flex-end; gap:0.6rem;">
+                    <button type="submit" class="btn-primary" style="width:auto; padding:0.45rem 1.4rem;">保存框架</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 拉片报告弹窗（4 视图） -->
+    <div id="ss-forensic-modal" class="ss-modal-backdrop" style="display:none;">
+        <div class="ss-modal-card ss-forensic-modal-card">
+            <div class="ss-modal-head">
+                <div>
+                    <span class="section-label" style="margin:0;">SHOT BREAKDOWN REPORT</span>
+                    <h3 id="ss-forensic-modal-title" class="aside-title" style="margin:0.15rem 0 0 0;">拉片报告</h3>
+                </div>
+                <button type="button" id="ss-forensic-modal-close" class="btn-text" style="font-size:1.15rem; border:none;">✕</button>
+            </div>
+            <div class="detail-inner-tabs" style="margin:0.85rem 0;">
+                <button type="button" class="inner-tab active" data-forensic-tab="report">01 · 综合报告与故事还原</button>
+                <button type="button" class="inner-tab" data-forensic-tab="formula">02 · 爆款脚本公式提炼</button>
+                <button type="button" class="inner-tab" data-forensic-tab="timeline">03 · 逐秒视听时间线</button>
+                <button type="button" class="inner-tab" data-forensic-tab="graph">04 · 角色与道具关系图谱</button>
+            </div>
+            <div id="ss-forensic-tab-body" class="ss-forensic-tab-body"></div>
+        </div>
+    </div>
+
+    <!-- 图片放大灯箱 -->
+    <div id="ss-image-lightbox" class="ss-modal-backdrop" style="display:none; cursor:zoom-out;">
+        <img id="ss-image-lightbox-img" src="" alt="拼图放大预览" style="max-width:92vw; max-height:90vh; border:2px solid var(--ink-primary); background:var(--bg-primary);">
+    </div>
+
     <!-- Modular UI Logic Scripts -->
     <script src="modules/explore.js?v=20261126_2"></script>
     <script src="modules/settings_ui.js?v=20261126_2"></script>
@@ -2364,7 +2834,8 @@
     <script src="modules/my_accounts.js?v=20261127_2"></script>
     <script src="modules/task_logs.js?v=20261126_2"></script>
     <script src="modules/note_works.js?v=20261126_2"></script>
-    <script src="app.js?v=20261128_2"></script>
+    <script src="modules/story_studio.js?v=20261201_1"></script>
+    <script src="app.js?v=20261130_4"></script>
 </body>
 
 </html>

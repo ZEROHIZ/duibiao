@@ -268,6 +268,7 @@ def analyze_notes(details_path, self_details_path=None):
             "tags": tags,
             "category": "",  # 先留空，后面动态分类
             "time": note.get("time", 0),
+            "duration_sec": int(note.get("duration") or 0),
         })
     
     # 动态构建标签聚类 → 内容分类
@@ -448,6 +449,7 @@ if __name__ == "__main__":
                 "tags": n["tags"],
                 "category": n["category"],
                 "time": n["time"],
+                "duration_sec": int(n.get("duration_sec") or 0),
             })
         save_data = {k: v for k, v in result.items() if k != "notes"}
         save_data["notes"] = save_notes

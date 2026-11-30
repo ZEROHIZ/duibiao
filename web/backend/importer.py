@@ -322,9 +322,9 @@ def import_blogger_file(analysis_path):
         cursor.execute("""
         INSERT INTO blogger_notes (
             id, blogger_id, title, desc, type, 
-            likes, collects, comments, shares, category, 
+            likes, collects, comments, shares, duration_sec, category, 
             tags_json, comments_json, published_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             blogger_id=excluded.blogger_id,
             title=excluded.title,
@@ -334,6 +334,7 @@ def import_blogger_file(analysis_path):
             collects=excluded.collects,
             comments=excluded.comments,
             shares=excluded.shares,
+            duration_sec=CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE COALESCE(blogger_notes.duration_sec, 0) END,
             category=excluded.category,
             tags_json=excluded.tags_json,
             comments_json=excluded.comments_json,
@@ -348,6 +349,7 @@ def import_blogger_file(analysis_path):
             note.get("collects", 0),
             note.get("comments_count", 0),
             note.get("shares", 0),
+            int(note.get("duration_sec") or note.get("duration") or 0),
             note.get("category", "其他"),
             json.dumps(note.get("tags", []), ensure_ascii=False),
             json.dumps(comments, ensure_ascii=False),

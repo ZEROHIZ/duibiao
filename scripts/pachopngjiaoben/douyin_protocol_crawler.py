@@ -164,6 +164,22 @@ def extract_title(desc: str) -> str:
     return first_line or "无标题视频"
 
 
+def _extract_duration_sec(v: dict) -> int:
+    """从抖音 aweme 原始结构提取视频时长（秒）；接口返回单位为毫秒"""
+    if not isinstance(v, dict):
+        return 0
+    raw_ms = v.get("duration")
+    if not raw_ms and isinstance(v.get("video"), dict):
+        raw_ms = v["video"].get("duration")
+    try:
+        ms = float(raw_ms or 0)
+    except Exception:
+        return 0
+    if ms <= 0:
+        return 0
+    return max(1, int(round(ms / 1000.0)))
+
+
 def normalize_douyin_video(v: dict):
     """将抖音原始 aweme 对象归一化为 douyin_data.json 单条结构（与 douyin_crawler.py 保持一致）"""
     if not v or "aweme_id" not in v:
@@ -173,6 +189,7 @@ def normalize_douyin_video(v: dict):
     desc_text = v.get("desc", "") or ""
     title = extract_title(desc_text)
     time_val = v.get("create_time", 0) or int(datetime.now().timestamp())
+    duration_sec = _extract_duration_sec(v)
 
     play_url = ""
     video_node = v.get("video", {}) or {}
@@ -192,6 +209,7 @@ def normalize_douyin_video(v: dict):
             "desc": desc,
             "type": "video",
             "time": time_val,
+            "duration": duration_sec,
             "shareUrl": f"https://www.douyin.com/video/{vid}",
             "interactInfo": {
                 "likedCount": str(statistics.get("digg_count", 0)),
@@ -230,6 +248,8 @@ def save_to_json(new_items: list, filename: str):
             existing["note"]["title"] = new_item["note"]["title"]
             existing["note"]["desc"] = new_item["note"]["desc"]
             existing["note"]["time"] = new_item["note"]["time"]
+            if new_item["note"].get("duration", 0) > 0:
+                existing["note"]["duration"] = new_item["note"]["duration"]
             existing["note"]["interactInfo"] = new_item["note"]["interactInfo"]
             if "shareUrl" in new_item["note"]:
                 existing["note"]["shareUrl"] = new_item["note"]["shareUrl"]
@@ -243,6 +263,153 @@ def save_to_json(new_items: list, filename: str):
 
     with open(filename, "w", encoding="utf-8") as f:
         json.dump(list(db_map.values()), f, ensure_ascii=False, indent=2)
+
+
+def _safe_nonneg_int(val) -> int:
+    try:
+        return max(0, int(float(val or 0)))
+    except Exception:
+        return 0
+
+
+def _refresh_existing_metrics(skipped_raw_list: list, raw_json_paths: list = None, db_path: str = None) -> int:
+    """增量去重跳过旧视频时，零额外请求顺便刷新已入库作品的点赞/收藏/评论/分享/视频时长并重算博主均值"""
+    if not skipped_raw_list:
+        return 0
+
+    metrics_by_id = {}
+    for raw_v in skipped_raw_list:
+        if not isinstance(raw_v, dict):
+            continue
+        vid = str(raw_v.get("aweme_id", "")).strip()
+        if not vid:
+            continue
+        stats = raw_v.get("statistics") or {}
+        metrics_by_id[vid] = {
+            "likes": _safe_nonneg_int(stats.get("digg_count", 0)),
+            "collects": _safe_nonneg_int(stats.get("collect_count", 0)),
+            "comments": _safe_nonneg_int(stats.get("comment_count", 0)),
+            "shares": _safe_nonneg_int(stats.get("share_count", 0)),
+            "duration_sec": _extract_duration_sec(raw_v),
+        }
+
+    if not metrics_by_id:
+        return 0
+
+    target_db = db_path or os.path.join(ROOT_DIR, "data", "distiller.db")
+    updated_notes = 0
+    if os.path.exists(target_db):
+        try:
+            conn = sqlite3.connect(target_db, timeout=15.0)
+            cursor = conn.cursor()
+            note_cols = {col[1] for col in cursor.execute("PRAGMA table_info(blogger_notes);").fetchall()}
+            if "duration_sec" not in note_cols:
+                cursor.execute("ALTER TABLE blogger_notes ADD COLUMN duration_sec INTEGER DEFAULT 0;")
+
+            affected_bloggers = set()
+            for vid, m in metrics_by_id.items():
+                row = cursor.execute("SELECT blogger_id FROM blogger_notes WHERE id = ?", (vid,)).fetchone()
+                if not row:
+                    continue
+                if row[0] is not None:
+                    affected_bloggers.add(row[0])
+                cursor.execute(
+                    """
+                    UPDATE blogger_notes
+                    SET likes = ?,
+                        collects = ?,
+                        comments = ?,
+                        shares = ?,
+                        duration_sec = CASE WHEN ? > 0 THEN ? ELSE COALESCE(duration_sec, 0) END
+                    WHERE id = ?
+                    """,
+                    (
+                        m["likes"],
+                        m["collects"],
+                        m["comments"],
+                        m["shares"],
+                        m["duration_sec"],
+                        m["duration_sec"],
+                        vid,
+                    ),
+                )
+                updated_notes += cursor.rowcount
+
+            for bid in affected_bloggers:
+                agg = cursor.execute(
+                    """
+                    SELECT
+                        COUNT(*),
+                        COALESCE(SUM(likes), 0),
+                        COALESCE(SUM(collects), 0),
+                        COALESCE(SUM(comments), 0)
+                    FROM blogger_notes
+                    WHERE blogger_id = ?
+                    """,
+                    (bid,),
+                ).fetchone()
+                cnt = int(agg[0] or 0) if agg else 0
+                if cnt > 0:
+                    t_likes = int(agg[1] or 0)
+                    t_collects = int(agg[2] or 0)
+                    t_comments = int(agg[3] or 0)
+                    cursor.execute(
+                        """
+                        UPDATE bloggers
+                        SET total_likes = ?,
+                            total_collects = ?,
+                            total_comments = ?,
+                            avg_likes = ?,
+                            avg_collects = ?,
+                            avg_comments = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            t_likes,
+                            t_collects,
+                            t_comments,
+                            round(t_likes / cnt),
+                            round(t_collects / cnt),
+                            round(t_comments / cnt),
+                            bid,
+                        ),
+                    )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            print(f"[ProtocolCrawler] 刷新已有作品互动指标失败（忽略）: {e}")
+
+    for raw_path in raw_json_paths or []:
+        if not raw_path or not os.path.exists(raw_path):
+            continue
+        try:
+            with open(raw_path, "r", encoding="utf-8") as f:
+                items = json.load(f)
+            if not isinstance(items, list):
+                continue
+            changed = False
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                fid = str(it.get("_feed_id", "")).strip()
+                if fid in metrics_by_id and isinstance(it.get("note"), dict):
+                    m = metrics_by_id[fid]
+                    it["note"]["interactInfo"] = {
+                        "likedCount": str(m["likes"]),
+                        "collectedCount": str(m["collects"]),
+                        "commentCount": str(m["comments"]),
+                        "sharedCount": str(m["shares"]),
+                    }
+                    if m["duration_sec"] > 0:
+                        it["note"]["duration"] = m["duration_sec"]
+                    changed = True
+            if changed:
+                with open(raw_path, "w", encoding="utf-8") as f:
+                    json.dump(items, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            print(f"[ProtocolCrawler] 同步更新原始 JSON 互动指标失败（忽略）: {e}")
+
+    return updated_notes
 
 
 def _sync_blogger_nickname_to_db(home_url: str, old_name: str, real_nickname: str) -> str:
@@ -317,6 +484,7 @@ def crawl_blogger_by_protocol(blogger_name: str, raw_url: str, max_videos: int =
         #    - 常规模式 (max_videos > 0): 仅扫描主页前 max_videos 条，跳过已抓视频，只抓其中的新增条数
         #    - 全量模式 (max_videos <= 0): 翻页扫描博主全部作品直到 has_more=False（最多 200 页防死循环）
         collected_raw = []
+        skipped_refresh_raw = []
         seen_in_run = set()
         max_cursor = "0"
         page_idx = 0
@@ -337,6 +505,7 @@ def crawl_blogger_by_protocol(blogger_name: str, raw_url: str, max_videos: int =
                 total_scanned += 1
                 if skip_existing and vid in existing_ids:
                     skipped_count += 1
+                    skipped_refresh_raw.append(raw_v)
                 else:
                     collected_raw.append(raw_v)
                 if not is_fetch_all and total_scanned >= max_videos:
@@ -346,14 +515,19 @@ def crawl_blogger_by_protocol(blogger_name: str, raw_url: str, max_videos: int =
             max_cursor = str(wres.get("max_cursor", "0"))
             time.sleep(0.4)
 
+        raw_paths_to_refresh = [os.path.join(ROOT_DIR, "data", "raw", real_name, "douyin_data.json")]
+        if real_name != blogger_name:
+            raw_paths_to_refresh.append(os.path.join(ROOT_DIR, "data", "raw", blogger_name, "douyin_data.json"))
+        refreshed_cnt = _refresh_existing_metrics(skipped_refresh_raw, raw_paths_to_refresh) if skipped_refresh_raw else 0
+
         if skip_existing and skipped_count > 0:
-            print(f"[ProtocolCrawler] 共扫描 {total_scanned} 条作品：跳过已抓 {skipped_count} 条，待抓新视频 {len(collected_raw)} 条")
+            print(f"[ProtocolCrawler] 共扫描 {total_scanned} 条作品：跳过已抓 {skipped_count} 条（已顺便刷新 {refreshed_cnt} 条互动点赞数据），待抓新视频 {len(collected_raw)} 条")
         else:
             print(f"[ProtocolCrawler] 成功拉取作品 {len(collected_raw)} 条，开始获取评论（每条上限 {max_comments} 条）...")
 
         if len(collected_raw) == 0:
             if skip_existing and total_scanned > 0:
-                print(f"✅ [ProtocolCrawler] 该博主暂无新增视频（已跳过 {skipped_count} 条历史视频），跳过重复采集。")
+                print(f"✅ [ProtocolCrawler] 该博主暂无新增视频（已跳过 {skipped_count} 条历史视频，刷新 {refreshed_cnt} 条点赞/互动指标），跳过重复采集。")
                 return
             raise RuntimeError("协议采集未获取到任何作品，请检查抖音 Cookie 是否过期或主页链接是否正确。")
 

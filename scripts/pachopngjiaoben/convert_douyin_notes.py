@@ -320,6 +320,7 @@ def convert_notes(input_data, whisper_url, model="medium", blogger_name=None, ex
                 "desc": desc_val,
                 "type": raw_note.get("type") or "normal",
                 "time": int(raw_note.get("time") or raw_note.get("create_time") or raw_note.get("publish_time") or 0),
+                "duration": int(raw_note.get("duration") or 0),
                 "interactInfo": interact_info
             },
             "comments": {

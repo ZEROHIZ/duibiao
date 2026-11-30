@@ -1017,3 +1017,70 @@
   1. 在 [biji_migrator.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/biji_migrator.py) 与 [biji_protocol.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/biji_protocol.py) 扩充 `biji_browser_accounts.max_bloggers`（默认 30）、`remote_follow_count` 云端校准关注数与 `bloggers.biji_sync_status` / `biji_sync_error`，并在同步查询中严格过滤 `pending_upload` / `skipped` 与空 `biji_browser_id`。
   2. 新增 [biji_quota.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/biji_quota.py)：实现本地+云端双口径容量统计、按顺序填满 (`account_01 -> account_02 -> ...`) 的 `resolve_target_biji_account()`，以及按目标账号隔离的 `resolve_topic_for_account()`（跨号自动匹配/新建同名知识库）。
   3. 改造 [app.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/app.py)、[index.html](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/index.html) 与 [app.js](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/app.js)：录入表单默认启用「⚡ 自动按顺序分配未满账号」、实时显示每个号 `已用/30` 与剩余席位；全池满员时先入库本地标记 `⏳ 待上传得到`，并新增 `POST /api/bloggers/biji/upload-pending` 与前端一键补传入口及运行期上限 Failover 切换。
+
+---
+
+## Bug: 抖音协议增量抓取跳过已存在视频时未刷新最新点赞与互动数据
+
+* **发生时间**：2026-11-30
+* **问题现象**：每日自动抓取对标博主主页前 N 条作品时，接口虽然已返回每条作品的最新 `statistics`（`digg_count` 点赞、`collect_count` 收藏、`comment_count` 评论、`share_count` 分享），但数据库 `blogger_notes` 中老作品的点赞数及博主均赞长期停留在首次入库时的数值，不会自动更新。
+* **主要根源**：`data/config.json` 默认启用 `douyin_skip_existing = true`，[douyin_protocol_crawler.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/pachopngjiaoben/douyin_protocol_crawler.py) 在翻页扫描到已存在 `aweme_id` 时直接计入 `skipped_count` 丢弃；若前 N 条均无新增视频则直接 `return` 退出，导致下游 `importer.py` 根本收不到最新互动指标。
+* **解决方案**：
+  * 在 [douyin_protocol_crawler.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/pachopngjiaoben/douyin_protocol_crawler.py) 中增加 `_refresh_existing_metrics()`，在不发任何额外网络请求、不重抓评论、不覆盖已转录 `desc` 的前提下，将本次扫描命中的旧作品最新 `likes/collects/comments/shares` 直接回写 `blogger_notes` 与 `douyin_data.json`，并同步重算 `bloggers` 表的总赞与均赞字段。
+
+---
+
+## Bug: 故事框架库与素材库删除最后一条记录后自动重生示例占位数据（删不掉）
+
+* **发生时间**：2026-11-30
+* **问题现象**：用户在「故事框架与素材工坊」中删除全部示例框架或示例素材后，刷新或切换标签页时，已删除的示例框架（`豪车红绿灯反差·低谷双向奔赴`）和示例素材（`雨夜写字楼外的烤红薯`、`磨破的旧鞋与不声张的新鞋`）会重新出现，无法彻底清空。
+* **主要根源**：`web/backend/routers/story_studio.py` 中的 `ensure_story_studio_seeded()` 被多个高频查询接口（`get_studio_summary`、`list_frameworks`、`list_benchmark_works_for_studio`、`list_materials`）在每次请求时调用，而该函数内部使用 `if fw_cnt == 0` 和 `if mat_cnt == 0` 判断空表后自动执行 `INSERT` 重写示例记录，导致用户把库删空时立即被接口重新播种恢复。
+* **解决方案**：
+  * 移除 [story_studio.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/story_studio.py) 中 `ensure_story_studio_seeded()` 的空表自动插入/回填示例占位数据的逻辑，仅保留 `init_db()` 建表初始化，允许框架库与素材库真正保持为空。
+  * 清理本地数据库中现存的 `source_type = 'seed'` 框架与 `source_info IN ('示例原型库', '示例要素库')` 素材。
+
+---
+
+## Bug: 对标作品拉片视频下载失败静默降级为纯文案推演，且缺失物理执行日志
+
+* **发生时间**：2026-11-30
+* **问题现象**：任务日志中显示对标作品拉片状态为“成功”，但产出的结果却是 `(7槽位, 0张拼图)`，时间线中出现大量 `(文案推断)`，且「原始执行日志」提示 `(该记录暂无文本输出日志)`，无法排查视频直链解析、下载和 FFmpeg 抽帧环节是否真正执行或在哪一步失败。
+* **主要根源**：
+  1. `web/backend/routers/story_studio.py` 中 `start_extract_benchmark_note()` 在视频下载或抽帧捕获异常后静默降级为仅靠本地 `desc` 跑 AI，未中断报错；
+  2. `create_task_run()` 未传入 `log_path`，也未在 `data/logs/` 落盘过程日志；
+  3. `video_keyframes.py` 中 `shutil.which("ffmpeg")` 在未重启终端刷新 `PATH` 时可能找不到新装在 `%LOCALAPPDATA%\Microsoft\WinGet\Links\ffmpeg.exe` 的程序。
+* **解决方案**：
+  * 在 [video_keyframes.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/video_keyframes.py) 增加 `_resolve_ffmpeg_bin()` 常见路径兜底，并将 6 合 1 拼图清晰度提升至 `480×360/格`，支持逐步 `log_cb` 回调。
+  * 在 [story_studio.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/story_studio.py) 新增 `_make_task_logger()`，将 `[1/5]~[5/5]` 完整过程与异常栈实时写入 `data/logs/story_studio_{run_id}.log` 并绑定 `task_runs.log_path`；对视频类作品取消静默降级，协议/下载/抽帧任一步失败直接标记 `failed` 报错。
+
+---
+
+## Bug: 故事工坊「拉片报告 / 编辑框架 / 图片灯箱」弹窗被内层页面容器截断遮罩
+
+* **发生时间**：2026-11-30
+* **问题现象**：打开拉片报告弹窗时，半透明黑幕仅覆盖右侧主内容区 `#page-story-studio`，未能覆盖左侧导航栏与顶部状态栏（与 Bug 01 现象一致）。
+* **主要根源**：`#ss-fw-edit-modal`、`#ss-forensic-modal` 与 `#ss-image-lightbox` DOM 节点此前错误放置在 `<section id="page-story-studio">` 内部，受页面动画/层叠上下文限制导致 `position: fixed` 无法相对于整个视口覆盖。
+* **解决方案**：
+  * 将上述三个弹窗整体移至 [index.html](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/index.html) 的 `<body>` 根节点末尾（与 `#task-detail-modal` 平级），并在 [style.css](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/style.css) 将 `#ss-image-lightbox` 的 `z-index` 设为 `2300`（高于弹窗的 `2100`），保证报告内点击时间线拼图可全屏盖在弹窗上方放大预览。
+
+---
+
+## Bug: 对标作品拉片直链解析报错 `cannot import name 'http_client' from 'utils'`
+
+* **发生时间**：2026-11-30
+* **问题现象**：在故事工坊触发「对标作品拉片与骨架拆解」（例如 `note_id=7702422092326636834`）时，`[1/5] 开始调用抖音协议接口解析作品无水印直链...` 立即报错：`ImportError: cannot import name 'http_client' from 'utils' (scripts/utils/__init__.py)`。
+* **主要根源**：与 `2026-11-20` `explore.py` 的同类历史案例一致——FastAPI 主进程启动时已将 `scripts/` 加入 `sys.path` 并缓存了 `sys.modules["utils"]`（指向 `scripts/utils/`）。`web/backend/services/video_keyframes.py` 的 `fetch_douyin_work_detail()` 在同进程内 `sys.path.insert(0, SPIDER_DIR)`、`os.chdir(SPIDER_DIR)` 并执行 `from dy_apis.douyin_api import DouyinAPI`，导致 `third_party/DouYin_Spider` 内部的 `from utils import http_client` 命中主进程的 `scripts/utils` 缓存（且同进程 `os.chdir()` 存在线程安全隐患）。
+* **解决方案**：
+  * 新增独立隔离子进程脚本 [douyin_work_detail.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/pachopngjiaoben/douyin_work_detail.py)，通过 `stdin` 接收 `{"work_url", "cookie"}`（避免 Cookie 暴露到命令行参数），在干净子进程命名空间内调用 `DouyinAPI().get_work_info()` 并输出单行 JSON。
+  * 重构 [video_keyframes.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/video_keyframes.py) 的 `fetch_douyin_work_detail()`，移除进程内 `import` 与 `os.chdir()`，改用 `subprocess.run`（清除 `PYTHONPATH`）调用上述隔离脚本，彻底隔离 `sys.modules['utils']` 并保证线程安全。
+
+---
+
+## Bug: 拉片报告「03 · 逐秒视听时间线」每个分镜左侧都只显示最前面 2 张拼图（0s-5s、6s-11s）
+
+* **发生时间**：2026-11-30
+* **问题现象**：作品包含 16 张 6 合 1 关键帧拼图（`0s-5s` 至 `90s-95s`），但在「03 · 逐秒视听时间线」中无论滚动到第几个分镜，左侧始终重复显示 `0s-5s` 与 `6s-11s` 两张拼图。
+* **主要根源**：`web/frontend/modules/story_studio.js` 中的 `_parseTimecodeToSec()` 正则使用了 `^...$` 全串锚定，当对白时间字段为区间格式（例如 `"00:00:30-00:00:38"`）时整体正则匹配失败，进而落入兜底数字匹配 `mNum = s.match(/(\d+(?:\.\d+)?)/)` 提取出开头的 `"00"`（即 `0` 秒），导致每个分镜的 `minSec` 都被拉低到 `0`；随后 `_matchSheetsForShot()` 从 `0` 秒起过滤并执行 `.slice(0, 2)`，致使所有分镜均被截断在最前面的 `0s-5s` 与 `6s-11s`。
+* **解决方案**：
+  * 在 [story_studio.js](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/modules/story_studio.js) 将 `_parseTimecodeToSec()` 重构为 `_extractTimecodeSecs()`，先全局提取区间/文本中的全部 `HH:MM:SS(.ms)` 与 `MM:SS(.ms)` 时间戳并转换为秒数组，仅在不存在任何冒号时间戳时才兜底解析纯数字秒数。
+  * 将 `_matchSheetsForShot()` 匹配上限从 `2` 张提升为 `4` 张，完整覆盖单镜头跨度 12–18 秒的多张 6 合 1 拼图；同步将 [index.html](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/index.html) 中 `story_studio.js` 缓存版本号递增为 `20261130_12`。

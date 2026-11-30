@@ -5,10 +5,12 @@ web/backend/services/cli_runtime.py
 """
 
 import os
+import re
 import shutil
 import subprocess
 import time
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 import requests
 from fastapi import HTTPException
@@ -19,11 +21,32 @@ _AGY_MODELS_CACHE: Dict[str, Any] = {
     "lookup": {},
 }
 
+_OPENAI_UPSTREAM_CACHE: Dict[Tuple[str, str, bool], Dict[str, Any]] = {}
+
+_NON_CHAT_KINDS = {"image", "audio", "embedding", "embeddings", "tts", "whisper", "rerank"}
+
 _FALLBACK_OPENAI_CLI_MODELS: List[Dict[str, str]] = [
     {"id": "gpt-4o", "slug": "gpt-4o", "label": "gpt-4o"},
     {"id": "gpt-4.1", "slug": "gpt-4.1", "label": "gpt-4.1"},
     {"id": "o3-mini", "slug": "o3-mini", "label": "o3-mini"},
 ]
+
+
+def _should_bypass_proxy(url: str) -> bool:
+    """内网 / 本机地址直连，避免被全局 HTTP 代理拦截"""
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except Exception:
+        host = ""
+    if not host:
+        return False
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return True
+    if host.startswith("192.168.") or host.startswith("10."):
+        return True
+    if re.match(r"^172\.(1[6-9]|2\d|3[01])\.", host):
+        return True
+    return False
 
 
 def resolve_agy_bin() -> Optional[str]:
@@ -142,39 +165,145 @@ def fetch_agy_models(
         return [], {}, f"拉取 agy 模型异常: {e}"
 
 
-def fetch_openai_cli_models(cfg: dict) -> Tuple[List[Dict[str, str]], Optional[str]]:
-    """查询 OpenAI 兼容接口可用模型列表，若无 Key 则提示错误。"""
-    openai_key = (cfg.get("openai_api_key") or "").strip() or (cfg.get("openai_access_token") or "").strip()
+def _parse_openai_model_item(obj: Dict[str, Any]) -> Dict[str, Any]:
+    mid = str(obj.get("id") or "").strip()
+    name = str(obj.get("name") or mid).strip()
+    kind = str(obj.get("kind") or "chat").strip().lower()
+    provider = str(obj.get("owned_by") or "default").strip() or "default"
+
+    raw_mods = obj.get("input_modalities")
+    input_modalities = (
+        [str(x).strip().lower() for x in raw_mods if str(x).strip()]
+        if isinstance(raw_mods, list)
+        else []
+    )
+
+    if isinstance(obj.get("supports_images"), bool):
+        supports_images: Optional[bool] = obj["supports_images"]
+    elif input_modalities:
+        supports_images = "image" in input_modalities
+    else:
+        supports_images = None
+
+    if isinstance(obj.get("supports_video"), bool):
+        supports_video = obj["supports_video"]
+    else:
+        supports_video = "video" in input_modalities
+
+    credits = str(obj.get("credits") or "").strip()
+    try:
+        max_input_tokens = int(obj.get("max_input_tokens") or 0)
+    except Exception:
+        max_input_tokens = 0
+    is_default = bool(obj.get("is_default"))
+
+    cap_parts: List[str] = []
+    if supports_images is True and supports_video:
+        cap_parts.append("识图+视频")
+    elif supports_images is True:
+        cap_parts.append("识图")
+    elif supports_images is False:
+        cap_parts.append("纯文本")
+    if credits:
+        cap_parts.append(credits)
+
+    label = f"{name} [{' · '.join(cap_parts)}]" if cap_parts else (f"{name} ({mid})" if name != mid else mid)
+
+    return {
+        "id": mid,
+        "slug": mid,
+        "name": name,
+        "provider": provider,
+        "label": label,
+        "kind": kind,
+        "input_modalities": input_modalities,
+        "supports_images": supports_images,
+        "supports_video": supports_video,
+        "credits": credits,
+        "max_input_tokens": max_input_tokens,
+        "is_default": is_default,
+    }
+
+
+def fetch_openai_upstream_models(
+    cfg: dict,
+    base_url_override: Optional[str] = None,
+    api_key_override: Optional[str] = None,
+    force_refresh: bool = False,
+    chat_only: bool = True,
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """查询 OpenAI 兼容上游 /v1/models 真实列表，并解析识图/视频/上下文/倍率元数据"""
+    openai_key = (
+        (api_key_override or "").strip()
+        or (cfg.get("openai_api_key") or "").strip()
+        or (cfg.get("openai_access_token") or "").strip()
+    )
     if openai_key.startswith("CLI_OAUTH:"):
         openai_key = openai_key.replace("CLI_OAUTH:", "").strip()
-    base_url = (cfg.get("openai_base_url") or "https://api.openai.com/v1").strip().rstrip("/")
+    base_url = ((base_url_override or "").strip() or (cfg.get("openai_base_url") or "https://api.openai.com/v1").strip()).rstrip("/")
     if not openai_key:
-        return list(_FALLBACK_OPENAI_CLI_MODELS), "未配置 OpenAI API Key / Access Token，已返回常用参考列表"
+        return [], "未配置 OpenAI API Key"
+
+    cache_key = (base_url, openai_key, bool(chat_only))
+    now_ts = time.time()
+    cached = _OPENAI_UPSTREAM_CACHE.get(cache_key)
+    if not force_refresh and cached and (now_ts - cached.get("ts", 0)) < 120 and cached.get("items"):
+        return list(cached["items"]), None
 
     try:
         headers = {"Authorization": f"Bearer {openai_key}"}
         proxies = None
         proxy_url = (cfg.get("proxy_url") or "").strip()
-        if proxy_url:
+        if proxy_url and not _should_bypass_proxy(base_url):
             proxies = {"http": proxy_url, "https": proxy_url}
-        resp = requests.get(f"{base_url}/models", headers=headers, timeout=8, proxies=proxies)
+        resp = requests.get(f"{base_url}/models", headers=headers, timeout=10, proxies=proxies)
         if resp.status_code != 200:
-            return [], f"OpenAI /models 返回状态 {resp.status_code}: {resp.text[:160]}"
+            return [], f"上游 /models 返回状态 {resp.status_code}: {resp.text[:160]}"
         data = resp.json()
-        raw_objs = data.get("data") if isinstance(data, dict) else []
-        items: List[Dict[str, str]] = []
+        raw_objs = data.get("data") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+
+        items: List[Dict[str, Any]] = []
         seen = set()
         for obj in raw_objs or []:
-            if isinstance(obj, dict) and obj.get("id"):
-                mid = str(obj["id"]).strip()
-                if mid and mid not in seen:
-                    seen.add(mid)
-                    items.append({"id": mid, "slug": mid, "label": mid})
+            if not isinstance(obj, dict) or not obj.get("id"):
+                continue
+            mid = str(obj["id"]).strip()
+            if not mid or mid in seen:
+                continue
+            parsed = _parse_openai_model_item(obj)
+            if chat_only and parsed["kind"] in _NON_CHAT_KINDS:
+                continue
+            seen.add(mid)
+            items.append(parsed)
+
         if not items:
-            return list(_FALLBACK_OPENAI_CLI_MODELS), None
+            return [], "上游 /models 返回列表为空"
+
+        # 按服务商归组排序，同服务商内把支持识图的对话模型排在前面
+        items.sort(
+            key=lambda x: (
+                str(x.get("provider") or "default").lower(),
+                0 if x.get("supports_images") is True else (1 if x.get("supports_images") is None else 2),
+            )
+        )
+        _OPENAI_UPSTREAM_CACHE[cache_key] = {"ts": now_ts, "items": list(items)}
         return items, None
     except Exception as e:
-        return [], f"请求 OpenAI 模型列表失败: {e}"
+        return [], f"请求上游模型列表失败: {e}"
+
+
+def fetch_openai_cli_models(cfg: dict) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """查询 OpenAI 兼容接口可用模型列表，若无 Key 则返回参考列表。"""
+    openai_key = (cfg.get("openai_api_key") or "").strip() or (cfg.get("openai_access_token") or "").strip()
+    if openai_key.startswith("CLI_OAUTH:"):
+        openai_key = openai_key.replace("CLI_OAUTH:", "").strip()
+    if not openai_key:
+        return list(_FALLBACK_OPENAI_CLI_MODELS), "未配置 OpenAI API Key / Access Token，已返回常用参考列表"
+
+    items, err = fetch_openai_upstream_models(cfg, force_refresh=True, chat_only=True)
+    if items:
+        return items, None
+    return [], err or "获取 OpenAI 模型列表失败"
 
 
 def select_cli_agent(cfg: dict) -> Tuple[str, str, Optional[str], Dict[str, str]]:

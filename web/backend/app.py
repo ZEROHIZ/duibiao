@@ -18,7 +18,7 @@ from fastapi import FastAPI, HTTPException, Query, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Any, Dict, List, Optional
 import requests
 from datetime import datetime
 
@@ -39,11 +39,13 @@ from routers.spider_updater import router as spider_updater_router, start_spider
 from routers.trending import router as trending_router, start_trending_sync_monitor
 from routers.my_accounts import router as my_accounts_router, start_my_accounts_monitor
 from routers.task_runs import router as task_runs_router
+from routers.story_studio import router as story_studio_router, ensure_story_studio_seeded
 from services.cli_runtime import (
     build_cli_env,
     build_cli_prompt_cmd,
     fetch_agy_models,
     fetch_openai_cli_models,
+    fetch_openai_upstream_models,
     select_cli_agent,
 )
 from services.task_logger import (
@@ -76,6 +78,7 @@ app.include_router(spider_updater_router)
 app.include_router(trending_router)
 app.include_router(my_accounts_router)
 app.include_router(task_runs_router)
+app.include_router(story_studio_router)
 start_spider_update_monitor()
 start_my_accounts_monitor()
 start_trending_sync_monitor()
@@ -541,6 +544,11 @@ def startup_event():
     start_auto_crawl_scheduler()
     # 6. 启动得到自动定时更新调度器
     start_biji_auto_sync_scheduler()
+    # 7. 初始化故事框架与素材工坊冷启动种子
+    try:
+        ensure_story_studio_seeded()
+    except Exception as se:
+        print(f"[StoryStudio] seed skipped: {se}")
 
 
 class KnowledgeCreate(BaseModel):
@@ -622,6 +630,12 @@ def get_dashboard_summary():
         cursor.execute("SELECT COUNT(*) as cnt FROM knowledge_base;")
         knowledge_count = cursor.fetchone()["cnt"]
 
+        cursor.execute("SELECT COUNT(*) as cnt FROM story_frameworks;")
+        story_frameworks_count = cursor.fetchone()["cnt"]
+
+        cursor.execute("SELECT COUNT(*) as cnt FROM story_materials;")
+        story_materials_count = cursor.fetchone()["cnt"]
+
         cursor.execute("SELECT COUNT(*) as cnt FROM industry_news_cache;")
         news_count = cursor.fetchone()["cnt"]
 
@@ -644,6 +658,8 @@ def get_dashboard_summary():
             "status": "success",
             "data": {
                 "knowledge_count": knowledge_count,
+                "story_frameworks_count": story_frameworks_count,
+                "story_materials_count": story_materials_count,
                 "news_count": news_count,
                 "niches_count": niches_count,
                 "bloggers_count": bloggers_count,
@@ -2782,6 +2798,7 @@ DEFAULT_SETTINGS = {
     "openai_model": "gpt-4o",
     "google_models_list": [],
     "openai_models_list": [],
+    "openai_api_models_meta": [],
     "douyin_crawl_mode": "protocol",
     "douyin_cookie": "",
     "douyin_max_comments": 20,
@@ -3253,6 +3270,7 @@ class SettingsUpdate(BaseModel):
     openai_model: Optional[str] = None
     google_models_list: Optional[List[str]] = None
     openai_models_list: Optional[List[str]] = None
+    openai_api_models_meta: Optional[List[Dict[str, Any]]] = None
     douyin_crawl_mode: str = "protocol"
     douyin_cookie: str = ""
     douyin_max_comments: int = 20
@@ -3335,6 +3353,8 @@ def update_settings_endpoint(settings: SettingsUpdate):
         existing["google_models_list"] = settings.google_models_list
     if settings.openai_models_list is not None:
         existing["openai_models_list"] = settings.openai_models_list
+    if settings.openai_api_models_meta is not None:
+        existing["openai_api_models_meta"] = settings.openai_api_models_meta
     if settings.biji_sync_mode is not None:
         biji_mode = settings.biji_sync_mode.strip().lower()
         existing["biji_sync_mode"] = biji_mode if biji_mode in ("protocol", "browser") else "protocol"
@@ -3342,6 +3362,84 @@ def update_settings_endpoint(settings: SettingsUpdate):
         return {"status": "success"}
     else:
         raise HTTPException(status_code=500, detail="Failed to save settings")
+
+
+class OpenaiModelsFetchBody(BaseModel):
+    openai_api_key: Optional[str] = None
+    openai_base_url: Optional[str] = None
+    force_refresh: bool = True
+
+
+def _run_fetch_openai_api_models(
+    base_url_override: Optional[str] = None,
+    api_key_override: Optional[str] = None,
+    force_refresh: bool = True,
+):
+    settings = load_settings()
+    items, err = fetch_openai_upstream_models(
+        settings,
+        base_url_override=base_url_override,
+        api_key_override=api_key_override,
+        force_refresh=force_refresh,
+        chat_only=True,
+    )
+    if not items:
+        return {
+            "status": "failed",
+            "message": err or "未能获取上游模型列表",
+            "models": [],
+            "total": 0,
+            "vision_count": 0,
+            "video_count": 0,
+            "has_capability_meta": False,
+        }
+
+    if not base_url_override or base_url_override.strip().rstrip("/") == (settings.get("openai_base_url") or "").strip().rstrip("/"):
+        settings["openai_api_models_meta"] = items
+        save_settings(settings)
+
+    vision_count = sum(1 for m in items if m.get("supports_images") is True)
+    video_count = sum(1 for m in items if m.get("supports_video"))
+    has_cap_meta = any(m.get("supports_images") is not None for m in items)
+    provider_stats_map: Dict[str, Dict[str, Any]] = {}
+    for m in items:
+        pname = str(m.get("provider") or "default").strip() or "default"
+        st = provider_stats_map.setdefault(pname, {"name": pname, "total": 0, "vision_count": 0, "video_count": 0})
+        st["total"] += 1
+        if m.get("supports_images") is True:
+            st["vision_count"] += 1
+        if m.get("supports_video"):
+            st["video_count"] += 1
+
+    def_item = next(
+        (m for m in items if m.get("is_default")),
+        next((m for m in items if m.get("supports_images") is True), items[0]),
+    )
+    return {
+        "status": "success",
+        "models": items,
+        "providers": list(provider_stats_map.values()),
+        "total": len(items),
+        "vision_count": vision_count,
+        "video_count": video_count,
+        "has_capability_meta": has_cap_meta,
+        "default_model": def_item["id"],
+        "current_model": (settings.get("openai_model_name") or "").strip(),
+    }
+
+
+@app.get("/api/settings/openai-models")
+def get_openai_api_models_endpoint(force_refresh: bool = Query(True)):
+    return _run_fetch_openai_api_models(force_refresh=force_refresh)
+
+
+@app.post("/api/settings/openai-models")
+def post_openai_api_models_endpoint(body: OpenaiModelsFetchBody):
+    return _run_fetch_openai_api_models(
+        base_url_override=body.openai_base_url,
+        api_key_override=body.openai_api_key,
+        force_refresh=body.force_refresh,
+    )
 
 
 # === Get 笔记 (biji.com) 自动化同步接口 ===
@@ -5241,6 +5339,12 @@ SCREENSHOTS_DIR = os.path.join(ROOT_DIR, "screenshots")
 os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
 app.mount("/screenshots", StaticFiles(directory=SCREENSHOTS_DIR), name="screenshots")
 print(f"[FastAPI] Mounted screenshots directory: {SCREENSHOTS_DIR}")
+
+# 挂载故事框架与素材工坊媒体目录（6合1关键帧拼图与上传图片）
+STORY_STUDIO_MEDIA_DIR = os.path.join(ROOT_DIR, "data", "story_studio")
+os.makedirs(STORY_STUDIO_MEDIA_DIR, exist_ok=True)
+app.mount("/story_studio_media", StaticFiles(directory=STORY_STUDIO_MEDIA_DIR), name="story_studio_media")
+print(f"[FastAPI] Mounted story studio media directory: {STORY_STUDIO_MEDIA_DIR}")
 
 # 获取前端资源的路径
 FRONTEND_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend")
