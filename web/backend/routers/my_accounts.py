@@ -47,7 +47,7 @@ try:
         score_candidate_note_by_mode,
     )
     from web.backend.services.blogger_artifacts import get_blogger_skill_md, resolve_blogger_row
-    from web.backend.services.cli_runtime import build_cli_env, select_cli_agent
+    from web.backend.services.cli_runtime import build_cli_env, build_cli_prompt_cmd, select_cli_agent
     from web.backend.services.content_producer import extend_viral_topic, produce_topic_script
     from web.backend.services.task_logger import (
         create_task_run,
@@ -64,7 +64,7 @@ except ImportError:
         score_candidate_note_by_mode,
     )
     from services.blogger_artifacts import get_blogger_skill_md, resolve_blogger_row
-    from services.cli_runtime import build_cli_env, select_cli_agent
+    from services.cli_runtime import build_cli_env, build_cli_prompt_cmd, select_cli_agent
     from services.content_producer import extend_viral_topic, produce_topic_script
     from services.task_logger import (
         create_task_run,
@@ -987,27 +987,14 @@ def _call_cli_skill_json(
         f"再阅读任务输入简报 {abs_input}。{work_clause}{tail_clause}"
     )
 
-    if agent_cmd == "agy":
-        cmd = [
-            bin_path,
-            "--dangerously-skip-permissions",
-            "--add-dir",
-            ROOT_DIR,
-            "--output-format",
-            "text",
-        ]
-        if model_arg:
-            cmd.extend(["--model", model_arg])
-        cmd.extend(["-p", prompt_text])
-    else:
-        if os.name == "nt" and bin_path.lower().endswith(".ps1"):
-            cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", bin_path]
-        else:
-            cmd = [bin_path]
-        cmd.append("--dangerously-bypass-approvals-and-sandbox")
-        if model_arg:
-            cmd.extend(["--model", model_arg])
-        cmd.extend(["-p", prompt_text])
+    cmd = build_cli_prompt_cmd(
+        agent_cmd,
+        bin_path,
+        model_arg,
+        prompt_text,
+        ROOT_DIR,
+        output_format="text" if agent_cmd == "agy" else None,
+    )
 
     with open(log_path, "w", encoding="utf-8") as lf:
         lf.write(f"=== Account Architect CLI Task ({task_tag}) ===\n")

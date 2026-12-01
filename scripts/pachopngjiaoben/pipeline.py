@@ -152,82 +152,52 @@ def trigger_agent_cli(blogger, auto_agent=None):
         print("[Agent CLI] 自动唤醒智能体 CLI 设置已关闭 (enable_auto_agent=False)，跳过自动蒸馏步骤。")
         return True
         
+    if ROOT_DIR not in sys.path:
+        sys.path.insert(0, ROOT_DIR)
+    from web.backend.services.cli_runtime import build_cli_env, build_cli_prompt_cmd, select_cli_agent
+
     google_token = settings.get("google_access_token", "")
     openai_token = settings.get("openai_access_token", "")
     proxy_url = settings.get("proxy_url", "")
-    
-    # 判定使用哪个智能体 CLI
-    agent_cmd = None
-    env_vars = {}
-    
-    if google_token:
-        agent_cmd = "agy"
-        env_vars["GOOGLE_OAUTH_ACCESS_TOKEN"] = google_token
-    elif openai_token:
-        agent_cmd = "codex"
-        env_vars["OPENAI_API_KEY"] = openai_token
-    else:
+
+    if not google_token and not openai_token:
         print("[Agent CLI] 尚未配置任何智能体授权 Token，跳过自动蒸馏步骤。")
         return True
-        
+
+    try:
+        agent_cmd, bin_path, model_arg, extra_env = select_cli_agent(settings)
+    except Exception as exc:
+        print(f"[Agent CLI] 未检测到可用的智能体 CLI ({exc})，跳过自动蒸馏步骤。")
+        return True
+
     task_file = os.path.join(ROOT_DIR, "output", f"{blogger}_AI蒸馏任务.md")
     if not os.path.exists(task_file):
         # 兼容路径
         task_file = os.path.join(ROOT_DIR, "output", "_过程文件", "原始素材", f"{blogger}_AI蒸馏任务.md")
-        
+
     if not os.path.exists(task_file):
         print(f"[Agent CLI] 未找到蒸馏任务底稿文件: {task_file}，跳过。")
         return True
 
-    google_model = settings.get("google_model", "gemini-2.5-pro")
-    openai_model = settings.get("openai_model", "gpt-4o")
+    prompt_text = (
+        f"请加载项目并执行该蒸馏任务中的全部指令，严格按照里面规定的格式和质量红线生成最终报告与文件夹：{task_file}"
+    )
+    cmd = build_cli_prompt_cmd(agent_cmd, bin_path, model_arg, prompt_text, ROOT_DIR)
 
-    AGY_MODEL_MAP = {
-        "gemini-2.5-pro":           "Gemini 2.5 Pro",
-        "gemini-3.5-flash-medium":  "Gemini 3.5 Flash (Medium)",
-        "gemini-3.5-flash-high":    "Gemini 3.5 Flash (High)",
-        "gemini-3.5-flash-low":     "Gemini 3.5 Flash (Low)",
-        "gemini-3.1-pro-low":       "Gemini 3.1 Pro (Low)",
-        "gemini-3.1-pro-high":      "Gemini 3.1 Pro (High)",
-    }
-    agy_model_name = AGY_MODEL_MAP.get(google_model, google_model)
-
-    if agent_cmd == "agy":
-        cmd = [
-            agent_cmd,
-            "--dangerously-skip-permissions",
-            "--model", agy_model_name,
-            "-p",
-            f"请加载项目并执行该蒸馏任务中的全部指令，严格按照里面规定的格式和质量红线生成最终报告与文件夹：{task_file}"
-        ]
-    else:
-        cmd = [
-            agent_cmd,
-            "--dangerously-bypass-approvals-and-sandbox",
-            "--model", openai_model,
-            "-p",
-            f"请加载项目并执行该蒸馏任务中的全部指令，严格按照里面规定的格式和质量红线生成最终报告与文件夹：{task_file}"
-        ]
-    
     print(f"\n==================================================")
     print(f">>> 唤醒智能体 CLI 自动生成报告与 Skill 目录: {agent_cmd} ({blogger})")
     print(f">>> 命令行: {' '.join(cmd)}")
     if proxy_url:
         print(f">>> 注入代理服务器: {proxy_url}")
     print(f"==================================================")
-    
-    env = os.environ.copy()
-    env.update(env_vars)
-    if proxy_url:
-        env["HTTP_PROXY"] = proxy_url
-        env["HTTPS_PROXY"] = proxy_url
-        
+
+    env = build_cli_env(settings, extra_env)
+
     try:
-        # 同步运行并实时打印智能体输出，方便在后台队列日志中显示
-        is_windows = os.name == "nt"
+        # 同步运行并实时打印智能体输出，方便在后台队列日志中显示（禁止 shell=True 截断参数）
         process = subprocess.Popen(
             cmd,
-            shell=is_windows,
+            shell=False,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

@@ -1084,3 +1084,14 @@
 * **解决方案**：
   * 在 [story_studio.js](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/modules/story_studio.js) 将 `_parseTimecodeToSec()` 重构为 `_extractTimecodeSecs()`，先全局提取区间/文本中的全部 `HH:MM:SS(.ms)` 与 `MM:SS(.ms)` 时间戳并转换为秒数组，仅在不存在任何冒号时间戳时才兜底解析纯数字秒数。
   * 将 `_matchSheetsForShot()` 匹配上限从 `2` 张提升为 `4` 张，完整覆盖单镜头跨度 12–18 秒的多张 6 合 1 拼图；同步将 [index.html](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/index.html) 中 `story_studio.js` 缓存版本号递增为 `20261130_12`。
+
+---
+
+## Bug: 新版 `agy` CLI (1.5.20) 移除了 `--verbose` 参数导致调用直接报错 `code=2: flags provided but not defined: -verbose`
+
+* **发生时间**：2026-12-01
+* **问题现象**：通过本地 `agy` CLI 执行「AI 批量生成故事种子」或其他提示词任务时立即失败，返回 `CLI 智能体 (agy) 执行失败 (code=2): flags provided but not defined: -verbose`。
+* **主要根源**：新版 `agy.EXE` (`1.5.20`) 的命令行参数解析已移除 `--verbose` 开关（此前为 Bug 60 手工注入）；`web/backend/services/cli_runtime.py` 中 `build_cli_prompt_cmd()` 仍在 `agy` 命令列表固定传入 `"--verbose"`，导致参数解析报错退出。
+* **解决方案**：
+  * 从 [cli_runtime.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/cli_runtime.py#L364-L382) 的 `build_cli_prompt_cmd()` 中移除 `"--verbose"`，保留 `agy --help` 当前支持的参数（`--dangerously-skip-permissions`、`--add-dir`、`--model`、`-p`）。
+  * 新增防复发加固（按 `(bin_path, mtime, subcommand)` 缓存 `--help` 能力探测 `probe_cli_capabilities()`，仅传入当前版本实际支持的可选参数；支持新版 `codex exec` 位置参数；将 [my_accounts.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/my_accounts.py) 与 [pipeline.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/pachopngjiaoben/pipeline.py) 全部收口至 `build_cli_prompt_cmd()`，并在 [cli_diag.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/cli_diag.py) 升级完成后自动执行 `verify_cli_compatibility()` 自检）。

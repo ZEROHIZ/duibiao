@@ -1,6 +1,6 @@
 """
 web/backend/routers/cli_diag.py
-核心职责：智能体 CLI（Google Antigravity agy / OpenAI Codex）运行环境诊断、版本更新检查、一键安装与在线更新升级路由模块。
+核心职责：智能体 CLI（Google Antigravity agy / OpenAI Codex）运行环境诊断、版本更新检查、一键安装、在线更新升级及升级后 `--help` 兼容性自检路由模块。
 主要接口：
 1. GET  /api/auth/cli/status         检测 agy 与 codex 安装状态、可执行路径和当前版本号
 2. GET  /api/auth/cli/check-updates  纯检查 agy 与 codex 线上最新版本号（不触发下载安装）
@@ -18,6 +18,11 @@ import threading
 import requests
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+
+try:
+    from web.backend.services.cli_runtime import verify_cli_compatibility
+except ImportError:
+    from services.cli_runtime import verify_cli_compatibility
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 AGY_MANIFEST_BASE = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
@@ -240,6 +245,24 @@ def cli_install_endpoint(body: CLIInstallRequest):
                     pass
                 with state.lock:
                     state.output_buffer.append(f"\n[System] {label}命令已完成，退出码: {p.returncode}\n")
+
+                if p.returncode == 0:
+                    cfg_data = {}
+                    cfg_path = os.path.join(ROOT_DIR, "data", "config.json")
+                    if os.path.exists(cfg_path):
+                        try:
+                            with open(cfg_path, "r", encoding="utf-8") as cf:
+                                cfg_data = json.load(cf)
+                        except Exception:
+                            cfg_data = {}
+                    try:
+                        check = verify_cli_compatibility(provider, cfg_data)
+                        tag = "PASS" if check.get("ok") else "WARN"
+                        line_msg = f"[SelfCheck:{tag}] {check.get('summary', '')}\n"
+                    except Exception as exc:
+                        line_msg = f"[SelfCheck:WARN] 兼容性自检异常: {exc}\n"
+                    with state.lock:
+                        state.output_buffer.append(line_msg)
 
             threading.Thread(target=_read, args=(proc, global_cli_install, action_label), daemon=True).start()
             return {"status": "success", "message": f"{action_label}任务已启动"}

@@ -1,7 +1,8 @@
 """
 web/backend/services/cli_runtime.py
 核心职责：全站统一的本地智能体 CLI（Google Antigravity `agy` / OpenAI `codex`）二进制解析、
-环境变量组装、动态真实模型拉取与缓存、统一模型名验证（避免失效旧模型名硬传报错）及指令构建模块。
+环境变量组装、动态真实模型拉取与缓存、统一模型名验证（避免失效旧模型名硬传报错）、
+`--help` 动态参数能力探测与升级后兼容性自检，以及指令构建模块。
 """
 
 import os
@@ -9,7 +10,7 @@ import re
 import shutil
 import subprocess
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 import requests
@@ -20,6 +21,8 @@ _AGY_MODELS_CACHE: Dict[str, Any] = {
     "items": [],
     "lookup": {},
 }
+
+_CLI_CAPS_CACHE: Dict[Tuple[str, float, str], Dict[str, Any]] = {}
 
 _OPENAI_UPSTREAM_CACHE: Dict[Tuple[str, str, bool], Dict[str, Any]] = {}
 
@@ -361,28 +364,258 @@ def select_cli_agent(cfg: dict) -> Tuple[str, str, Optional[str], Dict[str, str]
     return "codex", codex_path, openai_model, extra
 
 
+def _cmd_prefix(bin_path: str) -> List[str]:
+    """统一封装 Windows .ps1 与普通可执行程序的启动前缀"""
+    if os.name == "nt" and bin_path.lower().endswith(".ps1"):
+        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", bin_path]
+    return [bin_path]
+
+
+def clear_cli_caps_cache(bin_path: Optional[str] = None) -> None:
+    """清空 CLI --help 能力探测缓存（可按二进制路径精准清理）"""
+    if not bin_path:
+        _CLI_CAPS_CACHE.clear()
+        return
+    norm = os.path.normcase(bin_path)
+    for k in [key for key in _CLI_CAPS_CACHE if os.path.normcase(key[0]) == norm]:
+        _CLI_CAPS_CACHE.pop(k, None)
+
+
+def _parse_help_capabilities(raw_help: str, parse_subcommands: bool = True) -> Tuple[Set[str], Set[str]]:
+    """从 `--help` 输出解析支持的参数 flag 集合及顶层子命令集合"""
+    flags: Set[str] = set()
+    subcommands: Set[str] = set()
+    in_commands_block = False
+
+    for line in (raw_help or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            if in_commands_block and not line.startswith(" "):
+                in_commands_block = False
+            continue
+
+        if parse_subcommands:
+            low = stripped.lower()
+            if low in ("commands:", "available subcommands:", "subcommands:"):
+                in_commands_block = True
+                continue
+            if in_commands_block:
+                if line[0] not in (" ", "\t") or low.startswith(("arguments:", "options:", "flags:", "usage:")):
+                    in_commands_block = False
+                else:
+                    m_sub = re.match(r"^\s+([a-z][a-z0-9-]*)\s{2,}", line)
+                    if m_sub:
+                        subcommands.add(m_sub.group(1))
+
+        # 提取行首定义区中的短参数与长参数（例如 "  -m, --model <MODEL>" 或 "  --add-dir ..."）
+        if re.match(r"^\s+-[a-zA-Z0-9-]", line):
+            head_part = re.split(r"\s{2,}", stripped, maxsplit=1)[0]
+            for tok in re.findall(r"(?<![A-Za-z0-9-])(--[a-zA-Z0-9][a-zA-Z0-9-]*|-[a-zA-Z])(?=[,\s=<\[]|$)", head_part):
+                flags.add(tok)
+
+    return flags, subcommands
+
+
+def probe_cli_capabilities(bin_path: str, subcommand: str = "", force_refresh: bool = False) -> Dict[str, Any]:
+    """探测 CLI 当前版本支持的 --help 参数与子命令，并按 (路径, mtime, 子命令) 缓存"""
+    try:
+        mtime = os.path.getmtime(bin_path) if os.path.isfile(bin_path) else 0.0
+    except Exception:
+        mtime = 0.0
+
+    cache_key = (bin_path, mtime, subcommand)
+    if not force_refresh and cache_key in _CLI_CAPS_CACHE:
+        return _CLI_CAPS_CACHE[cache_key]
+
+    cmd = [*_cmd_prefix(bin_path), *([subcommand] if subcommand else []), "--help"]
+    raw_help = ""
+    try:
+        proc = subprocess.run(
+            cmd,
+            shell=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+        )
+        raw_help = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+    except Exception:
+        raw_help = ""
+
+    flags, subcommands = _parse_help_capabilities(raw_help, parse_subcommands=(not subcommand))
+    caps = {
+        "ok": bool(flags),
+        "flags": flags,
+        "subcommands": subcommands,
+        "raw_help": raw_help,
+    }
+    if flags:
+        _CLI_CAPS_CACHE[cache_key] = caps
+    return caps
+
+
+def _pick_supported_flag(
+    caps: Dict[str, Any],
+    candidates: List[str],
+    fallback_first: bool = True,
+) -> Optional[str]:
+    """按候选顺序挑选当前 CLI 支持的参数名；若未探测成功则按 fallback_first 回退"""
+    if caps.get("ok"):
+        flags = caps.get("flags") or set()
+        for cand in candidates:
+            if cand in flags:
+                return cand
+        return None
+    return candidates[0] if (fallback_first and candidates) else None
+
+
 def build_cli_prompt_cmd(
     agent_cmd: str,
     bin_path: str,
     model_arg: Optional[str],
     prompt_text: str,
     root_dir: str,
+    output_format: Optional[str] = None,
 ) -> List[str]:
+    prefix = _cmd_prefix(bin_path)
+
     if agent_cmd == "agy":
-        cmd = [
-            bin_path,
-            "--verbose",
-            "--dangerously-skip-permissions",
-            "--add-dir",
-            root_dir,
-        ]
+        caps = probe_cli_capabilities(bin_path)
+        cmd = list(prefix)
+        perm_flag = _pick_supported_flag(caps, ["--dangerously-skip-permissions"])
+        if perm_flag:
+            cmd.append(perm_flag)
+        if root_dir:
+            dir_flag = _pick_supported_flag(caps, ["--add-dir"])
+            if dir_flag:
+                cmd.extend([dir_flag, root_dir])
+        if output_format:
+            fmt_flag = _pick_supported_flag(caps, ["--output-format"])
+            if fmt_flag:
+                cmd.extend([fmt_flag, output_format])
         if model_arg:
-            cmd.extend(["--model", model_arg])
-        cmd.extend(["-p", prompt_text])
+            model_flag = _pick_supported_flag(caps, ["--model", "-m"])
+            if model_flag:
+                cmd.extend([model_flag, model_arg])
+
+        prompt_flag = _pick_supported_flag(caps, ["-p", "--print", "--prompt"])
+        if caps.get("ok") and not prompt_flag:
+            raise RuntimeError("agy CLI 参数不兼容：--help 中未找到 -p/--print/--prompt，请检查 agy 版本")
+        cmd.extend([prompt_flag or "-p", prompt_text])
         return cmd
 
-    cmd = [bin_path, "--dangerously-bypass-approvals-and-sandbox"]
+    # OpenAI codex CLI：新版优先使用 `codex exec ... [PROMPT]` 非交互子命令
+    top_caps = probe_cli_capabilities(bin_path)
+    if "exec" in (top_caps.get("subcommands") or set()):
+        exec_caps = probe_cli_capabilities(bin_path, subcommand="exec")
+        cmd = [*prefix, "exec"]
+        perm_flag = _pick_supported_flag(exec_caps, ["--dangerously-bypass-approvals-and-sandbox"])
+        if perm_flag:
+            cmd.append(perm_flag)
+        if root_dir:
+            dir_flag = _pick_supported_flag(exec_caps, ["--add-dir"])
+            if dir_flag:
+                cmd.extend([dir_flag, root_dir])
+        git_flag = _pick_supported_flag(exec_caps, ["--skip-git-repo-check"])
+        if git_flag:
+            cmd.append(git_flag)
+        if model_arg:
+            model_flag = _pick_supported_flag(exec_caps, ["--model", "-m"])
+            if model_flag:
+                cmd.extend([model_flag, model_arg])
+        cmd.append(prompt_text)
+        return cmd
+
+    cmd = list(prefix)
+    perm_flag = _pick_supported_flag(top_caps, ["--dangerously-bypass-approvals-and-sandbox"])
+    if perm_flag:
+        cmd.append(perm_flag)
     if model_arg:
-        cmd.extend(["--model", model_arg])
+        model_flag = _pick_supported_flag(top_caps, ["--model", "-m"])
+        if model_flag:
+            cmd.extend([model_flag, model_arg])
     cmd.extend(["-p", prompt_text])
     return cmd
+
+
+def verify_cli_compatibility(provider: str, cfg: Optional[dict] = None) -> Dict[str, Any]:
+    """升级或诊断后校验指定 CLI 的 --help 参数与模型拉取兼容性"""
+    provider_norm = (provider or "").strip().lower()
+    is_google = provider_norm in ("google", "agy")
+    agent_cmd = "agy" if is_google else "codex"
+    bin_path = resolve_agy_bin() if is_google else resolve_codex_bin()
+
+    if not bin_path:
+        return {
+            "ok": False,
+            "provider": provider_norm,
+            "agent_cmd": agent_cmd,
+            "bin_path": "",
+            "flags": [],
+            "models_count": 0,
+            "summary": f"未检测到 {agent_cmd} 可执行文件",
+        }
+
+    clear_cli_caps_cache(bin_path)
+    subcmd = ""
+    top_caps = probe_cli_capabilities(bin_path, force_refresh=True)
+    if agent_cmd == "codex" and "exec" in (top_caps.get("subcommands") or set()):
+        subcmd = "exec"
+    target_caps = probe_cli_capabilities(bin_path, subcommand=subcmd, force_refresh=True) if subcmd else top_caps
+
+    try:
+        sample_cmd = build_cli_prompt_cmd(
+            agent_cmd,
+            bin_path,
+            "sample-model",
+            "ping",
+            os.getcwd(),
+            output_format="text" if agent_cmd == "agy" else None,
+        )
+    except Exception as exc:
+        return {
+            "ok": False,
+            "provider": provider_norm,
+            "agent_cmd": agent_cmd,
+            "bin_path": bin_path,
+            "flags": [],
+            "models_count": 0,
+            "summary": f"{agent_cmd} 兼容性自检失败: {exc}",
+        }
+
+    probed_flags = target_caps.get("flags") or set()
+    emitted_flags = [
+        tok for tok in sample_cmd[1:]
+        if tok.startswith("-") and tok not in ("sample-model", "ping", "text", os.getcwd())
+    ]
+    missing = [fl for fl in emitted_flags if probed_flags and fl not in probed_flags]
+
+    models_count = 0
+    model_warn = ""
+    if is_google:
+        try:
+            models, _, err = fetch_agy_models(cfg or {}, force_refresh=True)
+            models_count = len(models or [])
+            if err:
+                model_warn = f"（模型拉取提示: {err}）"
+        except Exception as exc:
+            model_warn = f"（模型拉取异常: {exc}）"
+
+    ok = bool(target_caps.get("ok")) and not missing
+    sub_hint = f" {subcmd}" if subcmd else ""
+    if ok:
+        extra_m = f"，可用模型 {models_count} 个" if is_google else ""
+        summary = f"{agent_cmd}{sub_hint} 兼容校验通过（参数: {' '.join(emitted_flags)}{extra_m}）{model_warn}"
+    else:
+        summary = f"{agent_cmd}{sub_hint} 存在不兼容参数: {missing or '无法解析 --help'}{model_warn}"
+
+    return {
+        "ok": ok,
+        "provider": provider_norm,
+        "agent_cmd": agent_cmd,
+        "bin_path": bin_path,
+        "flags": emitted_flags,
+        "models_count": models_count,
+        "summary": summary,
+    }
