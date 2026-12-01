@@ -18,7 +18,7 @@
         rel="stylesheet">
 
     <!-- Custom Style Sheet -->
-    <link rel="stylesheet" href="style.css?v=20261201_1">
+    <link rel="stylesheet" href="style.css?v=20261201_2">
 
     <!-- GSAP for Smooth Stagger Animations -->
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.2/dist/gsap.min.js"></script>
@@ -65,6 +65,7 @@
                 <div class="nav-group-label">运维与配置</div>
                 <button class="nav-tab" data-tab="logs">任务日志</button>
                 <button class="nav-tab" data-tab="oauth">智能体授权</button>
+                <button class="nav-tab" data-tab="prompts">提示词管理</button>
                 <button class="nav-tab" data-tab="novnc">🖥️ 远程桌面</button>
                 <button class="nav-tab" data-tab="api-docs">API 文档</button>
                 <button class="nav-tab" data-tab="settings">系统设置</button>
@@ -2467,6 +2468,34 @@
                     </div>
                 </section>
 
+                <!-- PAGE: PROMPT MANAGEMENT -->
+                <section id="page-prompts" class="page-section">
+                    <div class="pm-header">
+                        <div>
+                            <span class="section-label">PROMPT STUDIO</span>
+                            <h2 class="page-header-title">提示词管理中心</h2>
+                            <p class="lead-text" style="margin-bottom:0;">按业务模块与执行步骤分类管理全站 AI 提示词。页面内修改保存后无需重启后端即可立即生效，随时可对照原文或恢复默认。</p>
+                        </div>
+                        <div class="pm-header-actions">
+                            <span id="pm-summary-badge" class="pm-summary-badge">加载中...</span>
+                            <button type="button" id="pm-btn-reset-all" class="btn-text pm-btn-outline">恢复全部默认</button>
+                        </div>
+                    </div>
+
+                    <div class="pm-toolbar">
+                        <input type="text" id="pm-search-input" class="input-search" placeholder="搜索步骤名称、提示词关键词或代码调用位置...">
+                        <div id="pm-cat-filters" class="filter-tags"></div>
+                        <label class="pm-only-custom-label">
+                            <input type="checkbox" id="pm-only-custom">
+                            <span>仅看已修改</span>
+                        </label>
+                    </div>
+
+                    <div class="pm-workspace">
+                        <aside id="pm-step-list" class="pm-step-list"></aside>
+                        <section id="pm-editor-pane" class="pm-editor-pane"></section>
+                    </div>
+                </section>
 
             </main>
 
@@ -2835,7 +2864,8 @@
     <script src="modules/task_logs.js?v=20261126_2"></script>
     <script src="modules/note_works.js?v=20261126_2"></script>
     <script src="modules/story_studio.js?v=20261201_1"></script>
-    <script src="app.js?v=20261130_4"></script>
+    <script src="modules/prompts_ui.js?v=20261201_1"></script>
+    <script src="app.js?v=20261201_1"></script>
 </body>
 
 </html>

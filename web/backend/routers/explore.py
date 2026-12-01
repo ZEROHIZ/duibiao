@@ -18,8 +18,10 @@ from pydantic import BaseModel
 
 try:
     from web.backend.services.task_logger import create_task_run, finish_task_run
+    from web.backend.services.prompt_store import get_prompt
 except ImportError:
     from services.task_logger import create_task_run, finish_task_run
+    from services.prompt_store import get_prompt
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
@@ -131,9 +133,12 @@ def refresh_niches_exploration():
             pass
     exclude_hint = f"\n5. 请尽量避开上一批已经推荐过的赛道：{', '.join(prev_names)}。" if prev_names else ""
 
-    system_prompt = (
-        "你是一个顶尖的自媒体商业洞察与流量对标专家。你非常擅长通过对比不同垂直领域的流量和变现模式，为创作者提供破茧和发散灵感。"
-        "请以严格的 JSON 格式输出，并且保证返回的 JSON 结构合法，不需要任何 ```json 包裹，直接输出 JSON 纯文本。"
+    system_prompt = get_prompt(
+        "explore_niche_system",
+        (
+            "你是一个顶尖的自媒体商业洞察与流量对标专家。你非常擅长通过对比不同垂直领域的流量和变现模式，为创作者提供破茧和发散灵感。"
+            "请以严格的 JSON 格式输出，并且保证返回的 JSON 结构合法，不需要任何 ```json 包裹，直接输出 JSON 纯文本。"
+        ),
     )
 
     user_prompt = f"""

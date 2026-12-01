@@ -1318,6 +1318,11 @@ function loadTabData(tabId) {
         case "api-docs":
             loadApiDocsPageData();
             break;
+        case "prompts":
+            if (window.PromptsUI && typeof window.PromptsUI.initOrRefresh === "function") {
+                window.PromptsUI.initOrRefresh();
+            }
+            break;
         case "novnc":
             loadTabNoVncData();
             break;

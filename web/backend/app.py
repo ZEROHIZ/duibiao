@@ -40,6 +40,7 @@ from routers.trending import router as trending_router, start_trending_sync_moni
 from routers.my_accounts import router as my_accounts_router, start_my_accounts_monitor
 from routers.task_runs import router as task_runs_router
 from routers.story_studio import router as story_studio_router, ensure_story_studio_seeded
+from routers.prompts import router as prompts_router
 from services.cli_runtime import (
     build_cli_env,
     build_cli_prompt_cmd,
@@ -79,6 +80,7 @@ app.include_router(trending_router)
 app.include_router(my_accounts_router)
 app.include_router(task_runs_router)
 app.include_router(story_studio_router)
+app.include_router(prompts_router)
 start_spider_update_monitor()
 start_my_accounts_monitor()
 start_trending_sync_monitor()
