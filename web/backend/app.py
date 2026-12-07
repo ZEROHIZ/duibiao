@@ -5,7 +5,8 @@ FastAPI 后端应用入口 (app.py)
 更新说明：
 - 接入全链路任务日志中心 (`task_runs` / `routers/task_runs.py`)，统一记录采集、转录、得到自动化、蒸馏与 AI/CLI 运行记录；
 - 统一 CLI 运行时与默认模型选择 (`services/cli_runtime.py`)，去除重复 `/api/auth/cli/models` 路由与部分保存清空模型字段的覆盖缺陷；
-- Get 笔记默认切换为纯协议引擎 (`scripts/biji_protocol.py`)，支持多账号凭证管理、连通性验证、浏览器沙箱提参与协议/浏览器双模切换。
+- Get 笔记默认切换为纯协议引擎 (`scripts/biji_protocol.py`)，支持多账号凭证管理、连通性验证、浏览器沙箱提参与协议/浏览器双模切换；
+- 接入 X (Twitter) List 海外情报监控模块 (`routers/x_lists.py` + `scripts/x_list_crawler.py`)，支持 Playwright 持久化会话、定时采集、爆款筛选与一键转入故事素材库。
 """
 
 import os
@@ -41,6 +42,7 @@ from routers.my_accounts import router as my_accounts_router, start_my_accounts_
 from routers.task_runs import router as task_runs_router
 from routers.story_studio import router as story_studio_router, ensure_story_studio_seeded
 from routers.prompts import router as prompts_router
+from routers.x_lists import router as x_lists_router, start_x_list_sync_monitor
 from services.cli_runtime import (
     build_cli_env,
     build_cli_prompt_cmd,
@@ -81,9 +83,11 @@ app.include_router(my_accounts_router)
 app.include_router(task_runs_router)
 app.include_router(story_studio_router)
 app.include_router(prompts_router)
+app.include_router(x_lists_router)
 start_spider_update_monitor()
 start_my_accounts_monitor()
 start_trending_sync_monitor()
+start_x_list_sync_monitor()
 
 # 支持跨域访问 (CORS)
 app.add_middleware(
@@ -2805,7 +2809,12 @@ DEFAULT_SETTINGS = {
     "douyin_cookie": "",
     "douyin_max_comments": 20,
     "douyin_skip_existing": True,
-    "biji_sync_mode": "protocol"
+    "biji_sync_mode": "protocol",
+    "x_list_sync_enabled": True,
+    "x_list_schedule_mode": "daily_times",
+    "x_list_daily_times": ["08:30", "14:00", "21:00"],
+    "x_list_interval_hours": 4,
+    "x_list_stop_after_existing": 15
 }
 
 

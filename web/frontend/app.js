@@ -1306,6 +1306,11 @@ function loadTabData(tabId) {
         case "trending":
             loadTrendingTopicsData();
             break;
+        case "x-lists":
+            if (window.XListsUI && typeof window.XListsUI.initOrRefresh === "function") {
+                window.XListsUI.initOrRefresh();
+            }
+            break;
         case "settings":
             loadSettingsPageData();
             break;

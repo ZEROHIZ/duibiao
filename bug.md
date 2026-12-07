@@ -1095,3 +1095,29 @@
 * **解决方案**：
   * 从 [cli_runtime.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/cli_runtime.py#L364-L382) 的 `build_cli_prompt_cmd()` 中移除 `"--verbose"`，保留 `agy --help` 当前支持的参数（`--dangerously-skip-permissions`、`--add-dir`、`--model`、`-p`）。
   * 新增防复发加固（按 `(bin_path, mtime, subcommand)` 缓存 `--help` 能力探测 `probe_cli_capabilities()`，仅传入当前版本实际支持的可选参数；支持新版 `codex exec` 位置参数；将 [my_accounts.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/my_accounts.py) 与 [pipeline.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/pachopngjiaoben/pipeline.py) 全部收口至 `build_cli_prompt_cmd()`，并在 [cli_diag.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/cli_diag.py) 升级完成后自动执行 `verify_cli_compatibility()` 自检）。
+
+
+---
+
+## Bug: X 海外情报模块 `.btn-secondary` 按钮样式缺失 & 0 拦截包误报「正常」
+
+* **发生时间**：2026-12-07
+* **问题现象**：
+  1. 「在远程桌面登录 X」等次按钮渲染为浏览器默认灰白样式，与杂志纸面主题色严重割裂；
+  2. 未真正完成 X 登录时，Chromium 持久化目录一旦生成空 `Cookies` 文件就会被误判为「X 会话已就绪」，且抓取拦截到 `0` 个 `ListLatestTweetsTimeline` 响应包仍将 List 状态误标为「正常 / 推文 0」。
+* **主要根源**：
+  1. `web/frontend/style.css` 仅定义了 `.btn-primary` 和 `.btn-text`，未定义 `.btn-secondary`；
+  2. `scripts/x_list_crawler.py` 仅靠检查 `Cookies` 文件是否存在判断登录态，且 `responses_captured == 0` 分支在文件存在时未返回错误而是落入 `ok: True`。
+* **解决方案**：
+  1. 在 `web/frontend/style.css` 补充杂志风 `.btn-secondary`（透明纸底、炭黑细框、悬停铁锈红高亮，兼容暗夜模式）；
+  2. 在 `scripts/x_list_crawler.py` 改为通过 Playwright 真实检测 `x.com` 的 `auth_token` Cookie，并在 `responses_captured == 0` 时明确返回 `auth_required` 或 `error`；同时按运行环境区分本机桌面弹窗与 Docker noVNC 远程桌面提示文案。
+
+
+---
+
+## Bug: Playwright Sync API 中使用 `time.sleep` 冻结 `response` 回调，导致已拦截 98 条推文却误报「未拦截到响应」
+
+* **发生时间**：2026-12-07
+* **问题现象**：采集日志先输出 `📦 拦截第 1 个响应包，解析 98 条，累计去重 98 条`，紧接着下一秒却报 `❌ 同步失败: 未拦截到 ListLatestTweetsTimeline 响应`。
+* **主要根源**：在 `playwright.sync_api` 中，首屏等待与滚动间隔使用了 `time.sleep()`，这会阻塞当前绿程并暂停 Playwright 事件循环，导致 `page.on("response", _on_response)` 回调一直挂起未执行；直到超时进入 `if responses_captured == 0:` 分支并调用 `_has_x_auth_cookie(context)` 时才触发事件循环把 98 条推文的回调派发出来，但代码已经走入报错分支。
+* **解决方案**：在 `scripts/x_list_crawler.py` 的首屏等待和滚动分页中，全部将 `time.sleep(...)` 替换为 `page.wait_for_timeout(...)`，确保等待期间 Playwright 持续泵动网络事件回调，并在检查 Cookie 后二次判断 `responses_captured == 0`。

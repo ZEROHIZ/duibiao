@@ -382,6 +382,73 @@ def init_db():
     if "material_roles_json" not in fusion_cols:
         cursor.execute("ALTER TABLE story_fusions ADD COLUMN material_roles_json TEXT DEFAULT '{}';")
 
+    # 15. X (Twitter) List 监控源表
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS x_lists (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        list_id TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        category TEXT DEFAULT '',
+        lang_filter TEXT DEFAULT 'all',
+        max_scrolls INTEGER DEFAULT 6,
+        enabled INTEGER DEFAULT 1,
+        last_synced_at TEXT DEFAULT '',
+        last_status TEXT DEFAULT 'idle',
+        last_error TEXT DEFAULT '',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+
+    # 16. X 推文主表（去重并支持互动指标 Upsert 刷新）
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS x_tweets (
+        tweet_id TEXT PRIMARY KEY,
+        url TEXT NOT NULL,
+        author TEXT DEFAULT '',
+        author_name TEXT DEFAULT '',
+        followers INTEGER DEFAULT 0,
+        is_blue_verified INTEGER DEFAULT 0,
+        lang TEXT DEFAULT '',
+        is_retweet INTEGER DEFAULT 0,
+        created_at_raw TEXT DEFAULT '',
+        published_at TEXT DEFAULT '',
+        text TEXT DEFAULT '',
+        views INTEGER DEFAULT 0,
+        likes INTEGER DEFAULT 0,
+        bookmarks INTEGER DEFAULT 0,
+        retweets INTEGER DEFAULT 0,
+        replies INTEGER DEFAULT 0,
+        quotes INTEGER DEFAULT 0,
+        bookmark_ratio REAL DEFAULT 0.0,
+        viral_ratio REAL DEFAULT 0.0,
+        media_json TEXT DEFAULT '[]',
+        signal_tag TEXT DEFAULT 'normal',
+        status TEXT DEFAULT 'unread',
+        material_id INTEGER DEFAULT 0,
+        text_zh TEXT DEFAULT '',
+        first_seen_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        last_synced_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    existing_xt_cols = {col[1] for col in cursor.execute("PRAGMA table_info(x_tweets);").fetchall()}
+    if "text_zh" not in existing_xt_cols:
+        cursor.execute("ALTER TABLE x_tweets ADD COLUMN text_zh TEXT DEFAULT '';")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_x_tweets_published ON x_tweets(published_at DESC);")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_x_tweets_signal ON x_tweets(signal_tag, published_at DESC);")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_x_tweets_status ON x_tweets(status, published_at DESC);")
+
+    # 17. X List 与推文多对多映射表
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS x_list_tweets (
+        list_id TEXT NOT NULL,
+        tweet_id TEXT NOT NULL,
+        synced_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (list_id, tweet_id)
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_x_list_tweets_list ON x_list_tweets(list_id, synced_at DESC);")
+
     conn.commit()
     conn.close()
     print(f"[DB] SQLite Database initialized successfully: {DB_PATH}")

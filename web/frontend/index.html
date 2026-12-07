@@ -18,7 +18,7 @@
         rel="stylesheet">
 
     <!-- Custom Style Sheet -->
-    <link rel="stylesheet" href="style.css?v=20261201_2">
+    <link rel="stylesheet" href="style.css?v=20261207_4">
 
     <!-- GSAP for Smooth Stagger Animations -->
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.2/dist/gsap.min.js"></script>
@@ -57,6 +57,7 @@
                 <button class="nav-tab" data-tab="my-accounts">选题与成稿库</button>
                 <button class="nav-tab" data-tab="bloggers">对标灵感</button>
                 <button class="nav-tab" data-tab="trending">全网热点</button>
+                <button class="nav-tab" data-tab="x-lists">X 海外情报</button>
 
                 <div class="nav-group-label">视野与方法</div>
                 <button class="nav-tab" data-tab="explore">AI 探索发散</button>
@@ -1123,6 +1124,146 @@
                                 </div>
                             </div>
                         </div>
+                    </div>
+                </section>
+
+                <!-- PAGE: X (TWITTER) OVERSEAS INTELLIGENCE MONITOR -->
+                <section id="page-x-lists" class="page-section">
+                    <div id="x-lists-toast" class="x-lists-toast" role="status" aria-live="polite"></div>
+                    <div id="x-lists-layout" class="editorial-grid x-lists-layout">
+                        <div class="editorial-main">
+                            <div class="x-lists-head">
+                                <div>
+                                    <span class="section-label">OVERSEAS SIGNAL</span>
+                                    <h2 class="page-header-title">X 海外情报</h2>
+                                    <p class="lead-text">通过持久化浏览器会话监控精选 X List，自动计算干货收藏比与小号黑马倍数，一键沉淀至故事素材库。</p>
+                                </div>
+                                <div class="x-head-actions">
+                                    <button type="button" id="btn-x-translate-page" class="x-head-btn">译 · 翻译本页外文</button>
+                                    <button type="button" id="btn-x-header-sync" class="x-head-btn">↻ 同步全部</button>
+                                    <button type="button" id="btn-x-toggle-aside" class="x-head-btn" aria-expanded="true">⚙ 源与定时配置 ▸</button>
+                                </div>
+                            </div>
+
+                            <div id="x-lists-stats-strip" class="x-stats-strip"></div>
+
+                            <!-- 信号视角切换栏 -->
+                            <div class="x-signal-tabs" role="tablist">
+                                <button type="button" class="x-signal-tab active" data-x-signal="all">全部推文</button>
+                                <button type="button" class="x-signal-tab" data-x-signal="dry_goods">高收藏干货 (≥0.4 &amp; ≥100)</button>
+                                <button type="button" class="x-signal-tab" data-x-signal="dark_horse">小号黑马 (&lt;3w粉 &amp; ≥5x)</button>
+                                <button type="button" class="x-signal-tab" data-x-signal="signal_any">全部高信号</button>
+                            </div>
+
+                            <!-- 多维筛选栏 -->
+                            <div class="x-filter-bar">
+                                <select id="x-filter-list" class="x-select" aria-label="按 List 筛选">
+                                    <option value="all">全部监控 List</option>
+                                </select>
+                                <select id="x-filter-lang" class="x-select" aria-label="按语种筛选">
+                                    <option value="all">全部语种</option>
+                                    <option value="en">英文 (EN)</option>
+                                    <option value="zh">中文 (ZH)</option>
+                                    <option value="ja">日文 (JA)</option>
+                                </select>
+                                <select id="x-filter-days" class="x-select" aria-label="时间窗">
+                                    <option value="1">近 24 小时</option>
+                                    <option value="3">近 3 天</option>
+                                    <option value="7" selected>近 7 天</option>
+                                    <option value="30">近 30 天</option>
+                                    <option value="0">全部时间</option>
+                                </select>
+                                <select id="x-filter-sort" class="x-select" aria-label="排序方式">
+                                    <option value="published_at">最新发布</option>
+                                    <option value="bookmark_ratio">收藏比最高</option>
+                                    <option value="viral_ratio">黑马倍数最高</option>
+                                    <option value="bookmarks">收藏数最多</option>
+                                    <option value="views">曝光量最高</option>
+                                </select>
+                                <select id="x-filter-status" class="x-select" aria-label="状态筛选">
+                                    <option value="active">未忽略</option>
+                                    <option value="starred">仅看已标星</option>
+                                    <option value="used">已转素材</option>
+                                    <option value="all">全部状态</option>
+                                </select>
+                                <label class="x-checkbox-label">
+                                    <input type="checkbox" id="x-filter-hide-rt" checked>
+                                    <span>过滤纯转推</span>
+                                </label>
+                                <input type="search" id="x-filter-q" class="x-search-input" placeholder="搜索推文正文或 @作者...">
+                            </div>
+
+                            <div class="x-feed-meta-bar">
+                                <span id="x-feed-total-count" class="x-aside-meta">加载中...</span>
+                            </div>
+
+                            <!-- 推文编辑流 -->
+                            <div id="x-tweets-feed" class="x-tweets-feed"></div>
+
+                            <div class="x-load-more-wrap">
+                                <button type="button" id="btn-x-load-more" class="btn-secondary" style="display:none;">加载更多推文</button>
+                            </div>
+                        </div>
+
+                        <aside class="editorial-aside x-lists-aside">
+                            <!-- 1. 登录态与代理控制 -->
+                            <div class="aside-box">
+                                <h4 class="aside-title">X 登录态与代理</h4>
+                                <div id="x-auth-status-box"></div>
+                            </div>
+
+                            <!-- 2. 监控的 List 管理 -->
+                            <div class="aside-box">
+                                <h4 class="aside-title">监控的 List 列表</h4>
+                                <div id="x-lists-sidebar-items" class="x-lists-sidebar-items"></div>
+                                <form id="x-add-list-form" class="editorial-form x-add-form">
+                                    <div class="form-group">
+                                        <label for="x-new-list-url">List 链接或数字 ID</label>
+                                        <input type="text" id="x-new-list-url" placeholder="https://x.com/i/lists/1831323011984834737" required>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="x-new-list-name">自定义名称</label>
+                                        <input type="text" id="x-new-list-name" placeholder="例如：海外 AI 工作流" required>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="x-new-list-scrolls">单次最大滚动页数（约 20 条/页）</label>
+                                        <input type="number" id="x-new-list-scrolls" min="1" max="30" value="6">
+                                    </div>
+                                    <button type="submit" class="btn-primary" style="width:100%;">+ 添加监控 List</button>
+                                </form>
+                            </div>
+
+                            <!-- 3. 定时采集策略 -->
+                            <div class="aside-box">
+                                <h4 class="aside-title">定时采集策略</h4>
+                                <form id="x-schedule-form" class="editorial-form">
+                                    <label class="x-checkbox-label" style="margin-bottom:0.6rem;">
+                                        <input type="checkbox" id="x-sched-enabled" checked>
+                                        <span>开启后台自动定时采集</span>
+                                    </label>
+                                    <div class="form-group">
+                                        <label for="x-sched-mode">调度模式</label>
+                                        <select id="x-sched-mode" class="x-select" style="width:100%;">
+                                            <option value="daily_times">每天固定时间点（推荐·低风控）</option>
+                                            <option value="interval_hours">按固定小时间隔</option>
+                                        </select>
+                                    </div>
+                                    <div class="form-group" id="x-sched-daily-group">
+                                        <label for="x-sched-daily-times">每日触发时间（逗号分隔，24h 制）</label>
+                                        <input type="text" id="x-sched-daily-times" value="08:30, 14:00, 21:00" placeholder="08:30, 14:00, 21:00">
+                                    </div>
+                                    <div class="form-group" id="x-sched-interval-group" style="display:none;">
+                                        <label for="x-sched-interval-hours">间隔小时数（1–24）</label>
+                                        <input type="number" id="x-sched-interval-hours" min="1" max="24" value="4">
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="x-sched-stop-existing">增量早停阈值（连续命中旧推文数）</label>
+                                        <input type="number" id="x-sched-stop-existing" min="0" max="100" value="15">
+                                    </div>
+                                    <button type="submit" class="btn-secondary" style="width:100%;">保存定时策略</button>
+                                </form>
+                            </div>
+                        </aside>
                     </div>
                 </section>
 
@@ -2865,7 +3006,8 @@
     <script src="modules/note_works.js?v=20261126_2"></script>
     <script src="modules/story_studio.js?v=20261201_1"></script>
     <script src="modules/prompts_ui.js?v=20261201_1"></script>
-    <script src="app.js?v=20261201_1"></script>
+    <script src="modules/x_lists.js?v=20261207_4"></script>
+    <script src="app.js?v=20261207_1"></script>
 </body>
 
 </html>
