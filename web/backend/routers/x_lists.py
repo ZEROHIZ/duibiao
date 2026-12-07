@@ -468,7 +468,6 @@ def _sync_single_list_sync(list_id: str, trigger: str = "manual") -> Dict[str, A
                 log_func=_append_log,
             )
             now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            duration_ms = int((time.time() - start_ts) * 1000)
 
             if result.get("ok"):
                 counts = _upsert_tweets_for_list(list_id, result.get("tweets") or [])
@@ -490,9 +489,9 @@ def _sync_single_list_sync(list_id: str, trigger: str = "manual") -> Dict[str, A
                 finish_task_run(
                     run_id,
                     status="success",
-                    duration_ms=duration_ms,
                     summary=summary,
                     output_data={**counts, "responses": result.get("responses_captured", 0)},
+                    started_ts=start_ts,
                 )
                 return {"ok": True, "run_id": run_id, "summary": summary, **counts}
 
@@ -511,11 +510,22 @@ def _sync_single_list_sync(list_id: str, trigger: str = "manual") -> Dict[str, A
             finish_task_run(
                 run_id,
                 status="failed",
-                duration_ms=duration_ms,
                 summary=f"同步失败 ({err_status})",
                 error_msg=err_msg,
+                started_ts=start_ts,
             )
             return {"ok": False, "run_id": run_id, "status": err_status, "error": err_msg}
+        except Exception as exc:
+            err_msg = f"同步线程异常: {exc}"
+            _append_log(f"❌ {err_msg}")
+            finish_task_run(
+                run_id,
+                status="failed",
+                summary="同步异常中断",
+                error_msg=err_msg,
+                started_ts=start_ts,
+            )
+            return {"ok": False, "run_id": run_id, "status": "error", "error": err_msg}
         finally:
             _is_syncing = False
             _current_sync_list_id = ""

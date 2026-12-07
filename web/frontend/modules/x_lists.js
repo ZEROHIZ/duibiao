@@ -104,7 +104,7 @@
         }, 4000);
     }
 
-    async function loadOverview() {
+    async function loadOverview(isPolling = false) {
         try {
             const res = await fetch(`${_apiBase()}/api/x-lists`);
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -117,7 +117,12 @@
 
             renderAuthBox(data.proxy_configured, data.proxy_preview);
             renderListsPanel();
-            renderScheduleForm();
+            // 后台轮询时不覆盖正在编辑的定时/接口配置表单，防止用户输入被冲掉
+            const schedFormEl = document.getElementById("x-schedule-form");
+            const isEditingForm = !!(schedFormEl && schedFormEl.contains(document.activeElement));
+            if (!isPolling && !isEditingForm) {
+                renderScheduleForm();
+            }
             renderStatsStrip();
 
             // 首次进入时：若已有本地偏好按偏好执行，否则已有 List 时默认收起右侧配置栏以留出全宽阅读区
@@ -144,7 +149,7 @@
     function startSyncPolling() {
         if (state.pollTimer) return;
         state.pollTimer = setInterval(async () => {
-            await loadOverview();
+            await loadOverview(true);
             if (!state.syncState.is_syncing) {
                 await loadTweets(true);
                 _notify("X List 同步已完成，推文列表已刷新。");

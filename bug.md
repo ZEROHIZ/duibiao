@@ -1121,3 +1121,22 @@
 * **问题现象**：采集日志先输出 `📦 拦截第 1 个响应包，解析 98 条，累计去重 98 条`，紧接着下一秒却报 `❌ 同步失败: 未拦截到 ListLatestTweetsTimeline 响应`。
 * **主要根源**：在 `playwright.sync_api` 中，首屏等待与滚动间隔使用了 `time.sleep()`，这会阻塞当前绿程并暂停 Playwright 事件循环，导致 `page.on("response", _on_response)` 回调一直挂起未执行；直到超时进入 `if responses_captured == 0:` 分支并调用 `_has_x_auth_cookie(context)` 时才触发事件循环把 98 条推文的回调派发出来，但代码已经走入报错分支。
 * **解决方案**：在 `scripts/x_list_crawler.py` 的首屏等待和滚动分页中，全部将 `time.sleep(...)` 替换为 `page.wait_for_timeout(...)`，确保等待期间 Playwright 持续泵动网络事件回调，并在检查 Cookie 后二次判断 `responses_captured == 0`。
+
+
+---
+
+## Bug: X List 采集任务卡「进行中」、Docker 首屏 SSR 直出导致不滚动/抓不到、配置框被轮询冲掉
+
+* **发生时间**：2026-12-08
+* **问题现象**：
+  1. 采集报错后，`task_runs` 任务日志依然卡在「进行中」；
+  2. Docker 环境下页面已正常渲染推文，但采集既不往下滚动，也报「未拦截到目标接口」，且实际 GraphQL 列表为空；
+  3. 编辑右侧「拦截接口关键词」框时，删掉的内容会自动恢复。
+* **主要根源**：
+  1. `web/backend/routers/x_lists.py` 调用 `finish_task_run()` 时误传了不存在的关键字参数 `duration_ms=...`（正确参数为 `started_ts=start_ts`），导致后台线程抛出 `TypeError`，任务状态永远无法落盘为 `failed/success`；
+  2. X 新版 Web 在 Docker 中首屏推文以 SSR 方式直接内嵌在 HTML 文档中（不发 `ListLatestTweetsTimeline` XHR），旧代码因首屏 `responses_captured == 0` 提前报错返回，根本没走到滚动循环；同时 X 新域名使用 `api.x.com/graphql/`（旧代码只匹配 `/i/api/graphql/`），且未过滤 `OPTIONS` 预检请求；
+  3. 前端 `startSyncPolling()` 每 4 秒调用 `loadOverview()` -> `renderScheduleForm()` 覆盖了正在编辑的表单输入框。
+* **解决方案**：
+  1. 修复 `x_lists.py` 中 `finish_task_run` 传参为 `started_ts=start_ts` 并补充外层 `except` 兜底；
+  2. 在 `scripts/x_list_crawler.py` 新增 `parse_ssr_html_tweets()` 解析首屏 SSR 内嵌推文、过滤 `OPTIONS`、将 GraphQL 诊断匹配放宽为 `/graphql/`，并在确认登录后**必定执行滚动翻页**（`mouse.move(640,450)` + `mouse.wheel` + `window.scrollBy`），滚动结束后才做 0 推文报错判断；
+  3. 前端 `x_lists.js` 在后台轮询或表单聚焦编辑期间不再重写 `#x-schedule-form`。

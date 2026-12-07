@@ -130,6 +130,45 @@ def _collect_instruction_lists(obj: Any, out: List[list]):
                 _collect_instruction_lists(item, out)
 
 
+def parse_ssr_html_tweets(html_text: str) -> List[Dict[str, Any]]:
+    """
+    从 X List 首屏 SSR HTML 文档中提取内嵌的推文 JSON（适配 X 新版 Web 首屏 SSR 直出，不发 ListLatestTweetsTimeline XHR 的场景）。
+    """
+    if not html_text or "full_text" not in html_text:
+        return []
+    results: List[Dict[str, Any]] = []
+    seen_ids: Set[str] = set()
+    decoder = json.JSONDecoder()
+
+    # 同时兼容未转义 JSON 与 Next.js/React script 中 \"instructions\" 转义串
+    candidates = [html_text]
+    if '\\"instructions\\"' in html_text or '\\"full_text\\"' in html_text:
+        unescaped = html_text.replace('\\"', '"').replace('\\\\n', '\\n')
+        candidates.append(unescaped)
+
+    for text in candidates:
+        last_end = 0
+        for m in re.finditer(r'"instructions"\s*:\s*\[', text):
+            pos = m.start()
+            if pos < last_end:
+                continue
+            # 往前找最近的 '{' 作为包裹对象起点
+            brace_start = text.rfind("{", max(0, pos - 600), pos)
+            if brace_start != -1:
+                try:
+                    obj, end_idx = decoder.raw_decode(text, brace_start)
+                    for tw in parse_list_response(obj):
+                        if tw["tweet_id"] not in seen_ids:
+                            seen_ids.add(tw["tweet_id"])
+                            results.append(tw)
+                    last_end = end_idx
+                except Exception:
+                    pass
+        if results:
+            break
+    return results
+
+
 def parse_list_response(resp_json: dict) -> List[Dict[str, Any]]:
     """从单次 X GraphQL 响应中提取标准化推文列表（兼容 ListLatestTweetsTimeline / TweetDetail 等多种结构）。"""
     results: List[Dict[str, Any]] = []
@@ -624,22 +663,32 @@ def crawl_x_list(
 
                     def _on_response(response):
                         nonlocal responses_captured, consecutive_existing
+                        if response.request.method == "OPTIONS":
+                            return
                         url = response.url or ""
-                        if "/i/api/graphql/" in url:
-                            op_match = re.search(r"/i/api/graphql/[^/]+/([^/?]+)", url)
+                        is_graphql = "/graphql/" in url
+                        if is_graphql:
+                            op_match = re.search(r"/graphql/[^/]+/([^/?]+)", url)
                             if op_match:
                                 op_name = op_match.group(1)
                                 if op_name not in seen_graphql_ops:
                                     seen_graphql_ops.append(op_name)
-                        if not any(kw in url for kw in target_keywords):
+                        # 通用自动嗅探：命中的自定义关键词 OR 任意 200 JSON GraphQL 响应都尝试解析（无关接口会返回 [] 自动跳过）
+                        matched_kw = any(kw in url for kw in target_keywords)
+                        if not matched_kw and not is_graphql:
                             return
                         if response.status != 200:
+                            return
+                        ctype = (response.headers.get("content-type") or "").lower()
+                        if ctype and "json" not in ctype and "javascript" not in ctype:
                             return
                         try:
                             data = response.json()
                         except Exception:
                             return
                         parsed = parse_list_response(data)
+                        if not parsed:
+                            return
                         responses_captured += 1
                         for tw in parsed:
                             tid = tw["tweet_id"]
@@ -648,14 +697,14 @@ def crawl_x_list(
                             elif tid not in known_ids:
                                 consecutive_existing = 0
                             deduped[tid] = tw
-                        _log(f"📦 拦截第 {responses_captured} 个响应包，解析 {len(parsed)} 条，累计去重 {len(deduped)} 条")
+                        op_tag = url.split("/graphql/")[-1].split("?")[0].split("/")[-1] if is_graphql else "matched"
+                        _log(f"📦 拦截第 {responses_captured} 个有效包 [{op_tag}]，解析 {len(parsed)} 条，累计去重 {len(deduped)} 条")
 
                     page.on("response", _on_response)
                     page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
 
-                    # 等待首屏 ListLatestTweetsTimeline 响应或登录跳转
-                    # 注意：Playwright Sync API 中必须用 page.wait_for_timeout 泵动事件循环，不能用 time.sleep（会冻结 response 回调）
-                    wait_deadline = time.time() + 20.0
+                    # 等待首屏渲染完成（最多 10s，一旦拦到接口响应即提前结束等待；首屏若走 SSR 直出则不提前报错，继续提取 SSR 并滚动翻页）
+                    wait_deadline = time.time() + 10.0
                     while time.time() < wait_deadline and responses_captured == 0:
                         cur_url = (page.url or "").lower()
                         if "/i/flow/login" in cur_url or cur_url.endswith("/login"):
@@ -671,50 +720,62 @@ def crawl_x_list(
                             }
                         page.wait_for_timeout(500)
 
-                    if responses_captured == 0:
-                        cur_url = (page.url or "").strip()
-                        has_auth = _has_x_auth_cookie(context)
-                        if responses_captured == 0:
-                            if not has_auth or "/login" in cur_url.lower() or "/i/flow/login" in cur_url.lower():
-                                err_text = "未检测到有效 X 登录态（auth_token 缺失或已跳转登录页），请先打开浏览器登录 X 后再同步。"
-                                _save_auth_meta({"auth_state": "auth_required", "last_error": err_text})
-                                return {
-                                    "ok": False,
-                                    "status": "auth_required",
-                                    "list_id": list_id,
-                                    "tweets": [],
-                                    "scrolls_done": 0,
-                                    "responses_captured": 0,
-                                    "error": err_text,
-                                }
-                            seen_hint = f"；页面实际出现过的 GraphQL 接口：{', '.join(seen_graphql_ops[:12])}" if seen_graphql_ops else ""
-                            err_text = (
-                                f"未拦截到目标接口 ({', '.join(target_keywords)})（当前页面：{cur_url or '未知'}）{seen_hint}。"
-                                f"可在右侧配置栏修改「拦截接口关键词」后重试。"
-                            )
-                            return {
-                                "ok": False,
-                                "status": "error",
-                                "list_id": list_id,
-                                "tweets": [],
-                                "scrolls_done": 0,
-                                "responses_captured": 0,
-                                "error": err_text,
-                            }
+                    # 尝试从首屏 SSR HTML 中提取内嵌推文（适配 X 新版首屏 SSR 直出不发 ListLatestTweetsTimeline 的场景）
+                    try:
+                        ssr_tweets = parse_ssr_html_tweets(page.content())
+                        if ssr_tweets:
+                            for tw in ssr_tweets:
+                                tid = tw["tweet_id"]
+                                if tid in known_ids and tid not in deduped:
+                                    consecutive_existing += 1
+                                elif tid not in known_ids:
+                                    consecutive_existing = 0
+                                deduped[tid] = tw
+                            _log(f"📄 从首屏 SSR HTML 解析出 {len(ssr_tweets)} 条推文，累计去重 {len(deduped)} 条")
+                    except Exception:
+                        pass
 
-                    # 模拟人工滚动触发游标分页 + 增量早停
+                    # 登录态预检：未登录时直接中断，避免无意义滚动
+                    cur_url_pre = (page.url or "").strip()
+                    if not _has_x_auth_cookie(context) or "/login" in cur_url_pre.lower() or "/i/flow/login" in cur_url_pre.lower():
+                        err_text = "未检测到有效 X 登录态（auth_token 缺失或已跳转登录页），请先打开浏览器登录 X 后再同步。"
+                        _save_auth_meta({"auth_state": "auth_required", "last_error": err_text})
+                        return {
+                            "ok": False,
+                            "status": "auth_required",
+                            "list_id": list_id,
+                            "tweets": [],
+                            "scrolls_done": 0,
+                            "responses_captured": 0,
+                            "error": err_text,
+                        }
+
+                    # 模拟人工滚动触发游标分页 + 增量早停（先将鼠标移至视口中央并结合 window.scrollBy，确保 Docker Xvfb 必定滚屏）
                     empty_scroll_streak = 0
-                    safe_max_scrolls = max(0, min(int(max_scrolls or 0), 30))
+                    safe_max_scrolls = max(1, min(int(max_scrolls or 6), 30))
+                    try:
+                        page.mouse.move(640, 450)
+                    except Exception:
+                        pass
+
                     for step in range(safe_max_scrolls):
                         if stop_after_existing > 0 and consecutive_existing >= stop_after_existing:
                             _log(f"🛑 连续命中 {consecutive_existing} 条已入库推文，触发增量早停。")
                             break
 
                         prev_count = len(deduped)
-                        scroll_px = random.randint(1400, 2400)
-                        page.mouse.wheel(0, scroll_px)
+                        scroll_px = random.randint(1500, 2400)
+                        try:
+                            page.mouse.wheel(0, scroll_px)
+                        except Exception:
+                            pass
+                        try:
+                            page.evaluate(f"window.scrollBy(0, {scroll_px})")
+                        except Exception:
+                            pass
                         scrolls_done += 1
-                        page.wait_for_timeout(random.randint(2000, 3500))
+                        _log(f"⬇️ 第 {scrolls_done}/{safe_max_scrolls} 次向下滚动 ({scroll_px}px)...")
+                        page.wait_for_timeout(random.randint(2200, 3500))
 
                         if len(deduped) == prev_count:
                             empty_scroll_streak += 1
@@ -724,7 +785,24 @@ def crawl_x_list(
                         else:
                             empty_scroll_streak = 0
 
-                    if responses_captured > 0:
+                    if responses_captured == 0 and len(deduped) == 0:
+                        cur_url = (page.url or "").strip()
+                        seen_hint = f"；页面实际出现过的 GraphQL 接口：{', '.join(seen_graphql_ops[:15])}" if seen_graphql_ops else ""
+                        err_text = (
+                            f"滚动 {scrolls_done} 次后仍未拦截到目标接口 ({', '.join(target_keywords)}) 且首屏未解析到推文"
+                            f"（当前页面：{cur_url or '未知'}）{seen_hint}。可在右侧配置栏修改「拦截接口关键词」后重试。"
+                        )
+                        return {
+                            "ok": False,
+                            "status": "error",
+                            "list_id": list_id,
+                            "tweets": [],
+                            "scrolls_done": scrolls_done,
+                            "responses_captured": 0,
+                            "error": err_text,
+                        }
+
+                    if responses_captured > 0 or len(deduped) > 0:
                         _save_auth_meta({
                             "auth_state": "logged_in",
                             "last_verified_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
