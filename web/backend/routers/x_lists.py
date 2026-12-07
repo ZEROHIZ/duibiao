@@ -51,6 +51,7 @@ from x_list_crawler import (
 CONFIG_PATH = os.path.join(ROOT_DIR, "data", "config.json")
 META_FILE = os.path.join(ROOT_DIR, "data", "x_list_sync_meta.json")
 LOG_DIR = os.path.join(ROOT_DIR, "data", "logs")
+MAX_TWEETS_PER_LIST = 1000
 
 DEFAULT_X_SCHEDULE = {
     "x_list_sync_enabled": True,
@@ -334,10 +335,54 @@ def _upsert_tweets_for_list(list_id: str, tweets: List[Dict[str, Any]]) -> Dict[
                 """,
                 (list_id, tid, now_iso),
             )
+
+        # 每个 List 最多保留最新 MAX_TWEETS_PER_LIST (1000) 条，防止长期堆积；优先保留已标星/已转素材的推文
+        pruned_count = _prune_list_tweets_in_tx(cur, list_id, MAX_TWEETS_PER_LIST)
         conn.commit()
     finally:
         conn.close()
-    return {"new_count": new_count, "updated_count": updated_count}
+    return {"new_count": new_count, "updated_count": updated_count, "pruned_count": pruned_count}
+
+
+def _prune_list_tweets_in_tx(cur: sqlite3.Cursor, list_id: str, max_keep: int = MAX_TWEETS_PER_LIST) -> int:
+    """在当前事务中裁剪单个 List 超出上限的历史推文映射，并清理不再被任何 List 引用的孤儿推文（保护 starred/used）。"""
+    total = cur.execute("SELECT COUNT(*) FROM x_list_tweets WHERE list_id = ?", (list_id,)).fetchone()[0]
+    if total <= max_keep:
+        return 0
+
+    overflow = total - max_keep
+    # 优先淘汰普通/已忽略且发布时间最早的推文；已标星 (starred) 与已转素材 (used) 放在最后才会被淘汰
+    victim_rows = cur.execute(
+        """
+        SELECT m.tweet_id
+        FROM x_list_tweets m
+        LEFT JOIN x_tweets t ON m.tweet_id = t.tweet_id
+        WHERE m.list_id = ?
+        ORDER BY
+            CASE WHEN t.status IN ('starred', 'used') THEN 1 ELSE 0 END ASC,
+            COALESCE(NULLIF(t.published_at, ''), t.first_seen_at, m.synced_at) ASC
+        LIMIT ?
+        """,
+        (list_id, overflow),
+    ).fetchall()
+    victim_ids = [r[0] for r in victim_rows]
+    if not victim_ids:
+        return 0
+
+    placeholders = ",".join("?" for _ in victim_ids)
+    cur.execute(
+        f"DELETE FROM x_list_tweets WHERE list_id = ? AND tweet_id IN ({placeholders})",
+        [list_id, *victim_ids],
+    )
+    # 清理已不再属于任何 List 且未被标星/使用的孤儿推文，真正释放 SQLite 体积
+    cur.execute(
+        """
+        DELETE FROM x_tweets
+        WHERE status NOT IN ('starred', 'used')
+          AND tweet_id NOT IN (SELECT DISTINCT tweet_id FROM x_list_tweets)
+        """
+    )
+    return len(victim_ids)
 
 
 def _sync_single_list_sync(list_id: str, trigger: str = "manual") -> Dict[str, Any]:
@@ -409,9 +454,10 @@ def _sync_single_list_sync(list_id: str, trigger: str = "manual") -> Dict[str, A
 
             if result.get("ok"):
                 counts = _upsert_tweets_for_list(list_id, result.get("tweets") or [])
+                prune_note = f"，清理超限旧推文 {counts['pruned_count']} 条" if counts.get("pruned_count") else ""
                 summary = (
                     f"采集完成：拦截 {result.get('responses_captured', 0)} 包，"
-                    f"新增 {counts['new_count']} 条，刷新 {counts['updated_count']} 条"
+                    f"新增 {counts['new_count']} 条，刷新 {counts['updated_count']} 条{prune_note}"
                 )
                 _append_log(f"✅ {summary}")
                 conn = _db_conn()
