@@ -115,20 +115,31 @@ def _unwrap_tweet_node(node: Any) -> Optional[dict]:
     return node
 
 
+def _collect_instruction_lists(obj: Any, out: List[list]):
+    """递归提取任意 X GraphQL 响应体中的所有 instructions 列表（兼容 ListLatestTweetsTimeline / TweetDetail / 其他 Timeline 接口）。"""
+    if isinstance(obj, dict):
+        inst = obj.get("instructions")
+        if isinstance(inst, list):
+            out.append(inst)
+        for k, v in obj.items():
+            if k != "instructions" and isinstance(v, (dict, list)):
+                _collect_instruction_lists(v, out)
+    elif isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, (dict, list)):
+                _collect_instruction_lists(item, out)
+
+
 def parse_list_response(resp_json: dict) -> List[Dict[str, Any]]:
-    """从单次 ListLatestTweetsTimeline 响应中提取标准化推文列表。"""
+    """从单次 X GraphQL 响应中提取标准化推文列表（兼容 ListLatestTweetsTimeline / TweetDetail 等多种结构）。"""
     results: List[Dict[str, Any]] = []
     if not isinstance(resp_json, dict):
         return results
 
-    instructions = (
-        resp_json.get("data", {})
-        .get("list", {})
-        .get("tweets_timeline", {})
-        .get("timeline", {})
-        .get("instructions", [])
-    )
-    if not isinstance(instructions, list):
+    instruction_lists: List[list] = []
+    _collect_instruction_lists(resp_json.get("data") or resp_json, instruction_lists)
+    instructions = [inst for group in instruction_lists for inst in group if isinstance(inst, dict)]
+    if not instructions:
         return results
 
     def _extract_tweet(raw_node: Any) -> Optional[Dict[str, Any]]:
@@ -505,6 +516,9 @@ class XLoginBrowserManager:
 x_login_manager = XLoginBrowserManager()
 
 
+DEFAULT_API_KEYWORDS = ["ListLatestTweetsTimeline", "TweetDetail"]
+
+
 def crawl_x_list(
     list_url_or_id: str,
     proxy_url: str = "",
@@ -512,6 +526,7 @@ def crawl_x_list(
     existing_ids: Optional[Iterable[str]] = None,
     stop_after_existing: int = 15,
     headless: bool = True,
+    api_keywords: Optional[Iterable[str]] = None,
     log_func: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """
@@ -572,6 +587,10 @@ def crawl_x_list(
         }
 
     known_ids: Set[str] = set(str(x) for x in (existing_ids or []))
+    target_keywords = [str(k).strip() for k in (api_keywords or DEFAULT_API_KEYWORDS) if str(k).strip()]
+    if not target_keywords:
+        target_keywords = list(DEFAULT_API_KEYWORDS)
+    seen_graphql_ops: List[str] = []
     deduped: Dict[str, Dict[str, Any]] = {}
     responses_captured = 0
     consecutive_existing = 0
@@ -595,7 +614,10 @@ def crawl_x_list(
                 if proxy_cfg:
                     launch_kwargs["proxy"] = proxy_cfg
 
-                _log(f"🚀 启动 X 持久化浏览器采集 List {list_id} (proxy={'已配置' if proxy_cfg else '直连'})")
+                _log(
+                    f"🚀 启动 X 持久化浏览器采集 List {list_id} "
+                    f"(proxy={'已配置' if proxy_cfg else '直连'}, 监听接口={','.join(target_keywords)})"
+                )
                 context = p.chromium.launch_persistent_context(**launch_kwargs)
                 try:
                     page = context.pages[0] if context.pages else context.new_page()
@@ -603,7 +625,13 @@ def crawl_x_list(
                     def _on_response(response):
                         nonlocal responses_captured, consecutive_existing
                         url = response.url or ""
-                        if "ListLatestTweetsTimeline" not in url:
+                        if "/i/api/graphql/" in url:
+                            op_match = re.search(r"/i/api/graphql/[^/]+/([^/?]+)", url)
+                            if op_match:
+                                op_name = op_match.group(1)
+                                if op_name not in seen_graphql_ops:
+                                    seen_graphql_ops.append(op_name)
+                        if not any(kw in url for kw in target_keywords):
                             return
                         if response.status != 200:
                             return
@@ -611,8 +639,8 @@ def crawl_x_list(
                             data = response.json()
                         except Exception:
                             return
-                        responses_captured += 1
                         parsed = parse_list_response(data)
+                        responses_captured += 1
                         for tw in parsed:
                             tid = tw["tweet_id"]
                             if tid in known_ids and tid not in deduped:
@@ -659,7 +687,11 @@ def crawl_x_list(
                                     "responses_captured": 0,
                                     "error": err_text,
                                 }
-                            err_text = f"未拦截到 ListLatestTweetsTimeline 响应（当前页面：{cur_url or '未知'}），请检查代理连通性或该 List 是否可见。"
+                            seen_hint = f"；页面实际出现过的 GraphQL 接口：{', '.join(seen_graphql_ops[:12])}" if seen_graphql_ops else ""
+                            err_text = (
+                                f"未拦截到目标接口 ({', '.join(target_keywords)})（当前页面：{cur_url or '未知'}）{seen_hint}。"
+                                f"可在右侧配置栏修改「拦截接口关键词」后重试。"
+                            )
                             return {
                                 "ok": False,
                                 "status": "error",

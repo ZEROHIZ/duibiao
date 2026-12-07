@@ -1233,10 +1233,14 @@
                                 </form>
                             </div>
 
-                            <!-- 3. 定时采集策略 -->
+                            <!-- 3. 定时采集与接口配置 -->
                             <div class="aside-box">
-                                <h4 class="aside-title">定时采集策略</h4>
+                                <h4 class="aside-title">定时采集与接口配置</h4>
                                 <form id="x-schedule-form" class="editorial-form">
+                                    <div class="form-group">
+                                        <label for="x-sched-api-keywords">拦截接口关键词（逗号分隔，X 改名可直接改）</label>
+                                        <input type="text" id="x-sched-api-keywords" value="ListLatestTweetsTimeline, TweetDetail" placeholder="ListLatestTweetsTimeline, TweetDetail">
+                                    </div>
                                     <label class="x-checkbox-label" style="margin-bottom:0.6rem;">
                                         <input type="checkbox" id="x-sched-enabled" checked>
                                         <span>开启后台自动定时采集</span>
@@ -3006,7 +3010,7 @@
     <script src="modules/note_works.js?v=20261126_2"></script>
     <script src="modules/story_studio.js?v=20261201_1"></script>
     <script src="modules/prompts_ui.js?v=20261201_1"></script>
-    <script src="modules/x_lists.js?v=20261207_4"></script>
+    <script src="modules/x_lists.js?v=20261208_1"></script>
     <script src="app.js?v=20261207_1"></script>
 </body>
 

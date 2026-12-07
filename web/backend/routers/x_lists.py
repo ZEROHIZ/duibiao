@@ -59,6 +59,7 @@ DEFAULT_X_SCHEDULE = {
     "x_list_daily_times": ["08:30", "14:00", "21:00"],
     "x_list_interval_hours": 4,
     "x_list_stop_after_existing": 15,
+    "x_list_api_keywords": ["ListLatestTweetsTimeline", "TweetDetail"],
 }
 
 router = APIRouter(prefix="/api/x-lists", tags=["X Overseas Intelligence"])
@@ -92,6 +93,7 @@ class XScheduleUpdate(BaseModel):
     x_list_daily_times: List[str] = Field(default_factory=lambda: ["08:30", "14:00", "21:00"])
     x_list_interval_hours: int = 4
     x_list_stop_after_existing: int = 15
+    x_list_api_keywords: List[str] = Field(default_factory=lambda: ["ListLatestTweetsTimeline", "TweetDetail"])
 
 
 class XTweetStatusUpdate(BaseModel):
@@ -195,6 +197,20 @@ def _normalize_daily_times(raw_times: Any) -> List[str]:
     return sorted(valid) or ["08:30", "14:00", "21:00"]
 
 
+def _normalize_api_keywords(raw_keywords: Any) -> List[str]:
+    if isinstance(raw_keywords, str):
+        parts = [p.strip() for p in re.split(r"[,，\s]+", raw_keywords) if p.strip()]
+    elif isinstance(raw_keywords, list):
+        parts = [str(p).strip() for p in raw_keywords if str(p).strip()]
+    else:
+        parts = []
+    dedup = []
+    for item in parts:
+        if item not in dedup:
+            dedup.append(item)
+    return dedup or list(DEFAULT_X_SCHEDULE["x_list_api_keywords"])
+
+
 def _get_schedule_settings() -> Dict[str, Any]:
     cfg = _load_config()
     mode = str(cfg.get("x_list_schedule_mode") or DEFAULT_X_SCHEDULE["x_list_schedule_mode"]).strip()
@@ -214,6 +230,7 @@ def _get_schedule_settings() -> Dict[str, Any]:
         "x_list_daily_times": _normalize_daily_times(cfg.get("x_list_daily_times", DEFAULT_X_SCHEDULE["x_list_daily_times"])),
         "x_list_interval_hours": interval_hours,
         "x_list_stop_after_existing": stop_after,
+        "x_list_api_keywords": _normalize_api_keywords(cfg.get("x_list_api_keywords", DEFAULT_X_SCHEDULE["x_list_api_keywords"])),
     }
 
 
@@ -447,6 +464,7 @@ def _sync_single_list_sync(list_id: str, trigger: str = "manual") -> Dict[str, A
                 existing_ids=existing_ids,
                 stop_after_existing=sched["x_list_stop_after_existing"],
                 headless=headless_mode,
+                api_keywords=sched["x_list_api_keywords"],
                 log_func=_append_log,
             )
             now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -704,6 +722,7 @@ def update_schedule(body: XScheduleUpdate):
         "x_list_daily_times": _normalize_daily_times(body.x_list_daily_times),
         "x_list_interval_hours": max(1, min(24, int(body.x_list_interval_hours or 4))),
         "x_list_stop_after_existing": max(0, min(100, int(body.x_list_stop_after_existing or 15))),
+        "x_list_api_keywords": _normalize_api_keywords(body.x_list_api_keywords),
     }
     _save_config_updates(updates)
     return {"ok": True, "schedule": _get_schedule_settings()}

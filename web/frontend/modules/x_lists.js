@@ -345,12 +345,14 @@
         const dailyInp = document.getElementById("x-sched-daily-times");
         const intInp = document.getElementById("x-sched-interval-hours");
         const stopInp = document.getElementById("x-sched-stop-existing");
+        const kwInp = document.getElementById("x-sched-api-keywords");
 
         if (chk) chk.checked = s.x_list_sync_enabled !== false;
         if (modeSel) modeSel.value = s.x_list_schedule_mode || "daily_times";
         if (dailyInp) dailyInp.value = (s.x_list_daily_times || ["08:30", "14:00", "21:00"]).join(", ");
         if (intInp) intInp.value = s.x_list_interval_hours || 4;
         if (stopInp) stopInp.value = s.x_list_stop_after_existing ?? 15;
+        if (kwInp) kwInp.value = (s.x_list_api_keywords || ["ListLatestTweetsTimeline", "TweetDetail"]).join(", ");
         updateScheduleModeVisibility();
     }
 
@@ -641,6 +643,8 @@
         const dailyTimes = dailyRaw.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
         const intervalHours = Number(document.getElementById("x-sched-interval-hours")?.value || 4);
         const stopAfter = Number(document.getElementById("x-sched-stop-existing")?.value || 15);
+        const kwRaw = document.getElementById("x-sched-api-keywords")?.value || "";
+        const apiKeywords = kwRaw.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
         try {
             const res = await fetch(`${_apiBase()}/api/x-lists/schedule`, {
                 method: "PUT",
@@ -651,6 +655,7 @@
                     x_list_daily_times: dailyTimes,
                     x_list_interval_hours: intervalHours,
                     x_list_stop_after_existing: stopAfter,
+                    x_list_api_keywords: apiKeywords,
                 }),
             });
             const data = await res.json();

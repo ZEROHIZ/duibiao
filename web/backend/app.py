@@ -2814,7 +2814,8 @@ DEFAULT_SETTINGS = {
     "x_list_schedule_mode": "daily_times",
     "x_list_daily_times": ["08:30", "14:00", "21:00"],
     "x_list_interval_hours": 4,
-    "x_list_stop_after_existing": 15
+    "x_list_stop_after_existing": 15,
+    "x_list_api_keywords": ["ListLatestTweetsTimeline", "TweetDetail"]
 }
 
 
