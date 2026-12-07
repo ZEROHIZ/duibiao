@@ -18,7 +18,7 @@
         rel="stylesheet">
 
     <!-- Custom Style Sheet -->
-    <link rel="stylesheet" href="style.css?v=20261207_4">
+    <link rel="stylesheet" href="style.css?v=20261208_1">
 
     <!-- GSAP for Smooth Stagger Animations -->
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.2/dist/gsap.min.js"></script>
@@ -1259,6 +1259,22 @@
                                     <div class="form-group" id="x-sched-interval-group" style="display:none;">
                                         <label for="x-sched-interval-hours">间隔小时数（1–24）</label>
                                         <input type="number" id="x-sched-interval-hours" min="1" max="24" value="4">
+                                    </div>
+                                    <div class="form-group">
+                                        <label>下拉次数范围（次，每次同步随机取值）</label>
+                                        <div class="x-range-row">
+                                            <input type="number" id="x-sched-scroll-min" min="1" max="50" value="4" aria-label="最小下拉次数">
+                                            <span class="x-range-sep">—</span>
+                                            <input type="number" id="x-sched-scroll-max" min="1" max="50" value="8" aria-label="最大下拉次数">
+                                        </div>
+                                    </div>
+                                    <div class="form-group">
+                                        <label>每次下拉幅度范围（px，随机滚动距离）</label>
+                                        <div class="x-range-row">
+                                            <input type="number" id="x-sched-px-min" min="200" max="8000" step="100" value="1500" aria-label="最小下拉幅度">
+                                            <span class="x-range-sep">—</span>
+                                            <input type="number" id="x-sched-px-max" min="200" max="8000" step="100" value="2400" aria-label="最大下拉幅度">
+                                        </div>
                                     </div>
                                     <div class="form-group">
                                         <label for="x-sched-stop-existing">增量早停阈值（连续命中旧推文数）</label>
@@ -3010,7 +3026,7 @@
     <script src="modules/note_works.js?v=20261126_2"></script>
     <script src="modules/story_studio.js?v=20261201_1"></script>
     <script src="modules/prompts_ui.js?v=20261201_1"></script>
-    <script src="modules/x_lists.js?v=20261208_2"></script>
+    <script src="modules/x_lists.js?v=20261208_3"></script>
     <script src="app.js?v=20261207_1"></script>
 </body>
 

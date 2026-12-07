@@ -562,6 +562,10 @@ def crawl_x_list(
     list_url_or_id: str,
     proxy_url: str = "",
     max_scrolls: int = 6,
+    scroll_count_min: Optional[int] = None,
+    scroll_count_max: Optional[int] = None,
+    scroll_px_min: int = 1500,
+    scroll_px_max: int = 2400,
     existing_ids: Optional[Iterable[str]] = None,
     stop_after_existing: int = 15,
     headless: bool = True,
@@ -653,9 +657,17 @@ def crawl_x_list(
                 if proxy_cfg:
                     launch_kwargs["proxy"] = proxy_cfg
 
+                # 计算本次计划下拉次数与幅度范围
+                c_min = max(1, min(50, int(scroll_count_min if scroll_count_min is not None else (max_scrolls or 6))))
+                c_max = max(c_min, min(50, int(scroll_count_max if scroll_count_max is not None else c_min)))
+                px_min = max(200, min(8000, int(scroll_px_min or 1500)))
+                px_max = max(px_min, min(8000, int(scroll_px_max or 2400)))
+                target_scrolls = random.randint(c_min, c_max)
+
                 _log(
                     f"🚀 启动 X 持久化浏览器采集 List {list_id} "
-                    f"(proxy={'已配置' if proxy_cfg else '直连'}, 监听接口={','.join(target_keywords)})"
+                    f"(proxy={'已配置' if proxy_cfg else '直连'}, 计划下拉={target_scrolls}次[{c_min}-{c_max}], "
+                    f"幅度={px_min}-{px_max}px, 监听接口={','.join(target_keywords)})"
                 )
                 context = p.chromium.launch_persistent_context(**launch_kwargs)
                 try:
@@ -752,7 +764,7 @@ def crawl_x_list(
 
                     # 模拟人工滚动触发游标分页 + 增量早停（先将鼠标移至视口中央并结合 window.scrollBy，确保 Docker Xvfb 必定滚屏）
                     empty_scroll_streak = 0
-                    safe_max_scrolls = max(1, min(int(max_scrolls or 6), 30))
+                    safe_max_scrolls = target_scrolls
                     try:
                         page.mouse.move(640, 450)
                     except Exception:
@@ -764,7 +776,7 @@ def crawl_x_list(
                             break
 
                         prev_count = len(deduped)
-                        scroll_px = random.randint(1500, 2400)
+                        scroll_px = random.randint(px_min, px_max)
                         try:
                             page.mouse.wheel(0, scroll_px)
                         except Exception:

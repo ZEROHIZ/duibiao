@@ -2815,7 +2815,11 @@ DEFAULT_SETTINGS = {
     "x_list_daily_times": ["08:30", "14:00", "21:00"],
     "x_list_interval_hours": 4,
     "x_list_stop_after_existing": 15,
-    "x_list_api_keywords": ["ListLatestTweetsTimeline", "TweetDetail"]
+    "x_list_api_keywords": ["ListLatestTweetsTimeline", "TweetDetail"],
+    "x_list_scroll_count_min": 4,
+    "x_list_scroll_count_max": 8,
+    "x_list_scroll_px_min": 1500,
+    "x_list_scroll_px_max": 2400
 }
 
 

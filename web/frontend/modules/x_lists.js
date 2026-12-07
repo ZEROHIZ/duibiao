@@ -351,6 +351,10 @@
         const intInp = document.getElementById("x-sched-interval-hours");
         const stopInp = document.getElementById("x-sched-stop-existing");
         const kwInp = document.getElementById("x-sched-api-keywords");
+        const scMinInp = document.getElementById("x-sched-scroll-min");
+        const scMaxInp = document.getElementById("x-sched-scroll-max");
+        const pxMinInp = document.getElementById("x-sched-px-min");
+        const pxMaxInp = document.getElementById("x-sched-px-max");
 
         if (chk) chk.checked = s.x_list_sync_enabled !== false;
         if (modeSel) modeSel.value = s.x_list_schedule_mode || "daily_times";
@@ -358,6 +362,10 @@
         if (intInp) intInp.value = s.x_list_interval_hours || 4;
         if (stopInp) stopInp.value = s.x_list_stop_after_existing ?? 15;
         if (kwInp) kwInp.value = (s.x_list_api_keywords || ["ListLatestTweetsTimeline", "TweetDetail"]).join(", ");
+        if (scMinInp) scMinInp.value = s.x_list_scroll_count_min ?? 4;
+        if (scMaxInp) scMaxInp.value = s.x_list_scroll_count_max ?? 8;
+        if (pxMinInp) pxMinInp.value = s.x_list_scroll_px_min ?? 1500;
+        if (pxMaxInp) pxMaxInp.value = s.x_list_scroll_px_max ?? 2400;
         updateScheduleModeVisibility();
     }
 
@@ -650,6 +658,10 @@
         const stopAfter = Number(document.getElementById("x-sched-stop-existing")?.value || 15);
         const kwRaw = document.getElementById("x-sched-api-keywords")?.value || "";
         const apiKeywords = kwRaw.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+        const scrollMin = Number(document.getElementById("x-sched-scroll-min")?.value || 4);
+        const scrollMax = Number(document.getElementById("x-sched-scroll-max")?.value || 8);
+        const pxMin = Number(document.getElementById("x-sched-px-min")?.value || 1500);
+        const pxMax = Number(document.getElementById("x-sched-px-max")?.value || 2400);
         try {
             const res = await fetch(`${_apiBase()}/api/x-lists/schedule`, {
                 method: "PUT",
@@ -661,6 +673,10 @@
                     x_list_interval_hours: intervalHours,
                     x_list_stop_after_existing: stopAfter,
                     x_list_api_keywords: apiKeywords,
+                    x_list_scroll_count_min: scrollMin,
+                    x_list_scroll_count_max: scrollMax,
+                    x_list_scroll_px_min: pxMin,
+                    x_list_scroll_px_max: pxMax,
                 }),
             });
             const data = await res.json();

@@ -60,6 +60,10 @@ DEFAULT_X_SCHEDULE = {
     "x_list_interval_hours": 4,
     "x_list_stop_after_existing": 15,
     "x_list_api_keywords": ["ListLatestTweetsTimeline", "TweetDetail"],
+    "x_list_scroll_count_min": 4,
+    "x_list_scroll_count_max": 8,
+    "x_list_scroll_px_min": 1500,
+    "x_list_scroll_px_max": 2400,
 }
 
 router = APIRouter(prefix="/api/x-lists", tags=["X Overseas Intelligence"])
@@ -94,6 +98,10 @@ class XScheduleUpdate(BaseModel):
     x_list_interval_hours: int = 4
     x_list_stop_after_existing: int = 15
     x_list_api_keywords: List[str] = Field(default_factory=lambda: ["ListLatestTweetsTimeline", "TweetDetail"])
+    x_list_scroll_count_min: int = 4
+    x_list_scroll_count_max: int = 8
+    x_list_scroll_px_min: int = 1500
+    x_list_scroll_px_max: int = 2400
 
 
 class XTweetStatusUpdate(BaseModel):
@@ -224,6 +232,22 @@ def _get_schedule_settings() -> Dict[str, Any]:
         stop_after = max(0, min(100, int(cfg.get("x_list_stop_after_existing", 15))))
     except Exception:
         stop_after = 15
+    try:
+        sc_min = max(1, min(50, int(cfg.get("x_list_scroll_count_min", 4))))
+    except Exception:
+        sc_min = 4
+    try:
+        sc_max = max(sc_min, min(50, int(cfg.get("x_list_scroll_count_max", 8))))
+    except Exception:
+        sc_max = max(sc_min, 8)
+    try:
+        px_min = max(200, min(8000, int(cfg.get("x_list_scroll_px_min", 1500))))
+    except Exception:
+        px_min = 1500
+    try:
+        px_max = max(px_min, min(8000, int(cfg.get("x_list_scroll_px_max", 2400))))
+    except Exception:
+        px_max = max(px_min, 2400)
     return {
         "x_list_sync_enabled": bool(cfg.get("x_list_sync_enabled", True)),
         "x_list_schedule_mode": mode,
@@ -231,6 +255,10 @@ def _get_schedule_settings() -> Dict[str, Any]:
         "x_list_interval_hours": interval_hours,
         "x_list_stop_after_existing": stop_after,
         "x_list_api_keywords": _normalize_api_keywords(cfg.get("x_list_api_keywords", DEFAULT_X_SCHEDULE["x_list_api_keywords"])),
+        "x_list_scroll_count_min": sc_min,
+        "x_list_scroll_count_max": sc_max,
+        "x_list_scroll_px_min": px_min,
+        "x_list_scroll_px_max": px_max,
     }
 
 
@@ -461,6 +489,10 @@ def _sync_single_list_sync(list_id: str, trigger: str = "manual") -> Dict[str, A
                 list_url_or_id=list_row["url"],
                 proxy_url=proxy_url,
                 max_scrolls=int(list_row.get("max_scrolls") or 6),
+                scroll_count_min=sched["x_list_scroll_count_min"],
+                scroll_count_max=sched["x_list_scroll_count_max"],
+                scroll_px_min=sched["x_list_scroll_px_min"],
+                scroll_px_max=sched["x_list_scroll_px_max"],
                 existing_ids=existing_ids,
                 stop_after_existing=sched["x_list_stop_after_existing"],
                 headless=headless_mode,
@@ -726,6 +758,10 @@ def get_schedule():
 @router.put("/schedule")
 def update_schedule(body: XScheduleUpdate):
     mode = body.x_list_schedule_mode if body.x_list_schedule_mode in ("daily_times", "interval_hours") else "daily_times"
+    sc_min = max(1, min(50, int(body.x_list_scroll_count_min or 4)))
+    sc_max = max(sc_min, min(50, int(body.x_list_scroll_count_max or sc_min)))
+    px_min = max(200, min(8000, int(body.x_list_scroll_px_min or 1500)))
+    px_max = max(px_min, min(8000, int(body.x_list_scroll_px_max or px_min)))
     updates = {
         "x_list_sync_enabled": bool(body.x_list_sync_enabled),
         "x_list_schedule_mode": mode,
@@ -733,6 +769,10 @@ def update_schedule(body: XScheduleUpdate):
         "x_list_interval_hours": max(1, min(24, int(body.x_list_interval_hours or 4))),
         "x_list_stop_after_existing": max(0, min(100, int(body.x_list_stop_after_existing or 15))),
         "x_list_api_keywords": _normalize_api_keywords(body.x_list_api_keywords),
+        "x_list_scroll_count_min": sc_min,
+        "x_list_scroll_count_max": sc_max,
+        "x_list_scroll_px_min": px_min,
+        "x_list_scroll_px_max": px_max,
     }
     _save_config_updates(updates)
     return {"ok": True, "schedule": _get_schedule_settings()}

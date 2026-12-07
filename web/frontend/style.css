@@ -6754,3 +6754,18 @@ body {
     border: 1px solid var(--border-primary);
     background: #000;
 }
+
+.x-range-row {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+.x-range-row input {
+    flex: 1 1 0;
+    min-width: 0;
+}
+.x-range-sep {
+    font-family: var(--font-mono);
+    color: var(--ink-secondary);
+    font-size: 0.85rem;
+}
