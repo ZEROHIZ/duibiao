@@ -351,6 +351,46 @@ curl "http://192.168.110.30:8899/api/my-accounts/topics/feed?days=1&status=pendi
 * **清理已结束历史任务**：`POST /api/task-runs/clear`
 * **读取/切换 CLI 默认模型列表**：`GET /api/auth/cli/models?provider=google|openai`（真实调用 `agy models` 或 OpenAI `/models`），通过 `POST /api/settings` 保存 `cli_provider` (`auto` / `agy` / `codex`)、`google_model`、`openai_model`（部分字段更新不会清空未提交字段）。
 
+### 17. X (Twitter) List 海外情报监控（纯 HTTP 协议引擎）
+本模块默认采用 **纯 HTTP 协议** 直调 X GraphQL (`ListLatestTweetsTimeline`)，复用系统全局 `proxy_url`，仅需 `auth_token` + `ct0` 两个 Cookie 即可自动游标翻页采集（免开浏览器、兼容 Windows 与 Docker），单 List 上限自动保留最新 1000 条（保护已标星/已转素材推文）。
+
+* **获取监控 List 列表与总览状态**：`GET /api/x-lists`
+  - 返回：`lists[]`（含推文数、高信号数、上次同步状态）、`stats`（总推文数 / 高收藏干货 / 小号黑马 / 已标星）、`auth`（脱敏凭证状态）、`proxy_configured`、`schedule`、`sync_state`。
+* **新增 / 修改 / 删除监控 List**：
+  - `POST /api/x-lists` — Body：`{ "url": "https://x.com/i/lists/1831323011984834737", "name": "海外 AI 工作流" }`（支持直接传数字 ID）
+  - `PUT /api/x-lists/{list_id}` — Body：`{ "name": "...", "enabled": true }`
+  - `DELETE /api/x-lists/{list_id}`
+* **凭证管理（双模式：手动粘贴 或 浏览器登录自动提取）**：
+  - `GET /api/x-lists/auth/status` — 检查 `auth_token` / `ct0` 是否就绪及代理配置
+  - `POST /api/x-lists/auth/credentials` — Body：`{ "auth_token": "...", "ct0": "..." }`（手动保存协议凭证，免开浏览器）
+  - `POST /api/x-lists/auth/open-browser` / `POST /api/x-lists/auth/close-browser` — 可选打开本地或 Docker noVNC 浏览器登录 X 并自动提取 `auth_token` + `ct0`
+* **协议与定时调度配置**：
+  - `GET /api/x-lists/schedule`
+  - `PUT /api/x-lists/schedule`
+    ```json
+    {
+      "x_list_sync_enabled": true,
+      "x_list_schedule_mode": "daily_times",
+      "x_list_daily_times": ["08:30", "14:00", "21:00"],
+      "x_list_interval_hours": 4,
+      "x_list_stop_after_existing": 15,
+      "x_list_query_id": "UMc_lPEeKz_WiKSY8ZT7yw",
+      "x_list_page_count_min": 2,
+      "x_list_page_count_max": 4
+    }
+    ```
+* **触发同步采集（异步写入 `task_runs`）**：
+  - `POST /api/x-lists/{list_id}/sync` — 同步单个 List
+  - `POST /api/x-lists/sync-all` — 依次同步所有已启用 List
+* **多维查询推文池**：`GET /api/x-lists/tweets`
+  - Query 参数：`list_id`、`signal` (`all` / `dry_goods` / `dark_horse` / `signal_any`)、`lang` (`all` / `en` / `zh` / `ja`)、`hide_retweets` (`true` / `false`)、`status` (`active` / `starred` / `used` / `ignored` / `all`)、`days` (`1`/`3`/`7`/`30`/`0`)、`sort` (`published_at` / `bookmark_ratio` / `viral_ratio` / `bookmarks` / `views`)、`q`、`page`、`page_size`
+* **推文状态标记、翻译、媒体代理与素材库联动**：
+  - `PATCH /api/x-lists/tweets/{tweet_id}/status` — Body：`{ "status": "starred" }`（`unread` / `starred` / `used` / `ignored`）
+  - `POST /api/x-lists/tweets/{tweet_id}/translate` — 单条免费直译并永久缓存至 `x_tweets.text_zh`
+  - `POST /api/x-lists/tweets/translate-batch` — Body：`{ "tweet_ids": ["..."] }`（单批最多 25 条）
+  - `POST /api/x-lists/tweets/{tweet_id}/to-material` — 一键转入「故事框架与素材」库（`story_materials`，自动附带中文译文与媒体链接，幂等防重）
+  - `GET /api/x-lists/media-proxy?url=...` — 同源代理加载 `*.twimg.com` 图片与视频（复用 `proxy_url`，支持视频 `Range` 分段拖动）
+
 ---
 
 > [!TIP]
