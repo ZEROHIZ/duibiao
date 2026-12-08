@@ -49,6 +49,7 @@ try:
     from web.backend.services.blogger_artifacts import get_blogger_skill_md, resolve_blogger_row
     from web.backend.services.cli_runtime import build_cli_env, build_cli_prompt_cmd, select_cli_agent
     from web.backend.services.content_producer import extend_viral_topic, produce_topic_script
+    from web.backend.services.prompt_store import get_prompt, resolve_prompt_file
     from web.backend.services.task_logger import (
         create_task_run,
         finish_task_run,
@@ -66,6 +67,7 @@ except ImportError:
     from services.blogger_artifacts import get_blogger_skill_md, resolve_blogger_row
     from services.cli_runtime import build_cli_env, build_cli_prompt_cmd, select_cli_agent
     from services.content_producer import extend_viral_topic, produce_topic_script
+    from services.prompt_store import get_prompt, resolve_prompt_file
     from services.task_logger import (
         create_task_run,
         finish_task_run,
@@ -2291,7 +2293,7 @@ def _generate_topics_internal(account_id: int, req: GenerateTopicsRequest) -> di
 1. **2 倍候选淘汰**：在内部先拟 {count * 2} 个候选方向，逐条过 **5 道硬闸门**，不达标直接枪毙，只保留最能打的 {count} 条：
    - **闸门 1（给谁看 & 有啥用）**：前 3 秒就知道在喊哪类具体人；必须实实在在帮他「避亏 / 省钱 / 省时 / 拿来照做 / 情绪嘴替」之一，拒绝泛大道理；并将人群、痛点与解法明确填进 `editorial_brief.target_audience` / `pain_point` / `solution_value`；
    - **闸门 2（凭什么收藏/转发）**：必须在 `editorial_brief.why_this_topic` 与 `editorial_brief.interaction_trigger`（同步概括进 `why_it_works`）中用具体话说明为什么现在做、观众凭什么点收藏/转发/评论，禁止“干货满满”等套话；
-   - **闸门 3（单主源 & 题文绝对统一）**：**默认 1 条选题只引用 1 篇核心 `ref_notes`**（仅两篇明确同一主题才允许 2 篇），**严禁把两篇不相关作品拼成标题讲A、大纲讲B的缝合怪**；
+   - **闸门 3（主旨唯一 + 鼓励同主题多对标融合）**：**鼓励将讨论同一核心议题的 2~3 篇互补对标素材融合成 1 条更立体的选题**（全部写入 `ref_notes` 数组并在 `role` 写清各自作用，如「痛点切口 / 算账论据 / 反差案例」；单篇足够扎实也可只引 1 篇），仅严禁把风马牛不相及的跨主题作品硬缝成标题讲A、大纲讲B的拼盘；
    - **闸门 4（人话过滤 · 禁生造词）**：严禁出现「7秒记忆的新人」「交互摩擦成本」等生造词或咨询黑话，全部讲受众听得懂的大白话；
    - **闸门 5（大纲去原例隔离）**：`hook` 和 `outline` 只写论证骨架与**属于本账号受众的新生活场景方向**，**绝对禁止把原摘要里的具体例子/比喻（如快餐店不要酱、特定车型等）直接写进大纲**，并在 `editorial_brief.fresh_angle` 写清区别于原片的新切口/新场景！
 2. 每条选题 `strategy_type` 只能是这四个枚举值之一：`抽结构换内容`、`借故事改场景`、`热点借壳`、`评论区痛点深挖`。
@@ -2322,7 +2324,8 @@ def _generate_topics_internal(account_id: int, req: GenerateTopicsRequest) -> di
       ],
       "why_it_works": "一句话总括：服务哪类人、凭什么让观众收藏/转发、以及如何紧扣标题不跑偏",
       "ref_notes": [
-        {{"note_id": "真实note_id", "role": "结构/主题来源说明"}}
+        {{"note_id": "真实note_id_1", "role": "主切口/痛点来源"}},
+        {{"note_id": "可选同主题互补note_id_2", "role": "论据补强/正反对比/热评佐证"}}
       ],
       "ref_hotspot_id": "",
       "ref_hotspot_title": "",
@@ -2360,19 +2363,24 @@ def _generate_topics_internal(account_id: int, req: GenerateTopicsRequest) -> di
         exec_meta = {"engine_used": "api", "cli_bin": None, "cli_model": None, "log_file": None, "log_path": ""}
         try:
             if engine == "cli":
-                ref_files = [TOPIC_RUBRIC_PATH, SKILL_RUBRIC_PATH]
+                active_skill_md = resolve_prompt_file("account_architect_skill", SKILL_MD_PATH)
+                active_rubric_md = resolve_prompt_file("account_topic_rubric", TOPIC_RUBRIC_PATH)
+                ref_files = [active_rubric_md, SKILL_RUBRIC_PATH]
                 if archetype.get("file_path"):
                     ref_files.append(archetype["file_path"])
                 parsed, exec_meta = _call_cli_skill_json(
                     user_prompt,
                     task_tag="account_topics",
                     timeout_sec=240,
+                    skill_md_path=active_skill_md,
                     reference_paths=ref_files,
                     task_id=topics_task_id,
                 )
             else:
+                rubric_text = get_prompt("account_topic_rubric", "")
                 system_prompt = (
-                    "你是极挑剔的实战派短视频总编。必须执行「2倍候选 → 5道硬闸门（明确服务人群与帮扶利益 / 说清收藏转发触发器 / 默认单主源且题文100%统一 / 人话过滤禁生造词 / 大纲禁用原片比喻场景）→ 淘汰一半」。"
+                    "你是极挑剔的实战派短视频总编。必须执行「2倍候选 → 5道硬闸门（明确服务人群与帮扶利益 / 说清收藏转发触发器 / 主旨唯一且鼓励同主题 2~3 篇对标互补融合 / 人话过滤禁生造词 / 大纲禁用原片比喻场景）→ 淘汰一半」。\n"
+                    f"核心审校标准如下：\n{rubric_text}\n"
                     "请务必以严格合法 JSON 返回，不要输出任何额外说明或 markdown 解释文字。"
                 )
                 parsed = _call_llm_json(system_prompt, user_prompt)
@@ -2758,7 +2766,8 @@ def _assemble_topic_prompt_pack(
         "1. 提取上述对标爆款的结构骨架或故事张力，**绝不照抄原博主经历**，必须用我方真实弹药库/业务场景替换重写。\n"
         "2. 严格遵守我的定位红线，并在脚本正文中使用 `[画面/景别/记忆点提示]` 标出分镜与记忆点设计。\n"
         "3. 若遇上面列出的「素材缺口」，在正文相应位置用 `【待我补充真实细节：...】` 留出占位，不要虚构假数据。\n"
-        "4. 直接输出：2 个高点击率备选标题 + 完整口播/图文分镜脚本。"
+        "4. 直接输出：2 个高点击率备选标题 + 完整口播/图文分镜脚本。\n"
+        "5. 保留第二节的前3秒开场动作与核心比喻，但中段论证严禁照搬大纲原句：必须按第四节 `SKILL.md`（若已挂载）的口语节奏与叙事风格重说；第三节『高赞热评』仅作可选参考，若恰好贴合正文调性可自然揉入 1~2 条（如高频情绪原声或反方质疑），不贴合或违和则直接不用，严禁硬凑。"
     )
 
     markdown = "\n\n".join(md_parts)

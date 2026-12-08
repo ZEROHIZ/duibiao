@@ -23,6 +23,11 @@ _CACHE_OVERRIDES: Dict[str, Dict[str, Any]] = {}
 
 PROMPT_CATEGORIES: List[Dict[str, str]] = [
     {
+        "id": "my_accounts",
+        "label": "选题与成稿库",
+        "description": "对应「选题与成稿库」的对标选题策展、5 道硬闸门筛选、多轮精写与红队质检全流程",
+    },
+    {
         "id": "story_extract",
         "label": "视频拉片与框架拆解",
         "description": "对应「01 · 作品信息 → 先拉片再拆解」及「手工/链接拆框架」全流程",
@@ -150,7 +155,56 @@ DEFAULT_EXPLORE_NICHE_PROMPT = (
 )
 
 
+def _read_repo_markdown(rel_path: str) -> str:
+    full_path = os.path.join(ROOT_DIR, rel_path)
+    if os.path.isfile(full_path):
+        try:
+            with open(full_path, "r", encoding="utf-8", errors="replace") as f:
+                return f.read().strip()
+        except Exception:
+            pass
+    return ""
+
+
+ACTIVE_PROMPTS_DIR = os.path.join(ROOT_DIR, "data", "tmp", "prompts_active")
+
 PROMPT_REGISTRY: List[Dict[str, str]] = [
+    {
+        "id": "account_architect_skill",
+        "category": "my_accounts",
+        "step_badge": "步骤 1A · 选题策展主指令",
+        "title": "对标选题策展与模式调度主 Skill (account-architect)",
+        "description": "在「选题与成稿库」点击「结合对标生成选题」或「延伸爆款选题」时，驱动智能体执行的顶层总编角色与工作流规范。",
+        "code_ref": "skills/account-architect/SKILL.md → my_accounts.py",
+        "default_content": _read_repo_markdown(os.path.join("skills", "account-architect", "SKILL.md")),
+    },
+    {
+        "id": "account_topic_rubric",
+        "category": "my_accounts",
+        "step_badge": "步骤 1B · 5 道硬闸门与多对标融合标准",
+        "title": "选题 2 倍候选淘汰赛与 5 道硬闸门规则 (topic_selection_rubric)",
+        "description": "控制选题是否允许融合 2~3 篇同主题对标素材、人话过滤、大纲去原例隔离以及 6 维立项卡输出规范。",
+        "code_ref": "skills/account-architect/references/topic_selection_rubric.md → my_accounts.py",
+        "default_content": _read_repo_markdown(os.path.join("skills", "account-architect", "references", "topic_selection_rubric.md")),
+    },
+    {
+        "id": "content_producer_skill",
+        "category": "my_accounts",
+        "step_badge": "步骤 2A · 多轮精写成稿主指令",
+        "title": "拿来即拍多轮成稿工厂主 Skill (content-producer)",
+        "description": "在「选题与成稿库」点击「写一版拿来即拍终稿」时，控制拆源防洗稿、绑定对标口吻、防克隆身份覆盖与完整逐字稿输出。",
+        "code_ref": "skills/content-producer/SKILL.md → content_producer.py",
+        "default_content": _read_repo_markdown(os.path.join("skills", "content-producer", "SKILL.md")),
+    },
+    {
+        "id": "content_producer_redteam",
+        "category": "my_accounts",
+        "step_badge": "步骤 2B · 成稿去 AI 味与红队质检清单",
+        "title": "成稿红队自检清单 (red_team_checklist)",
+        "description": "成稿输出前执行去 AI 味、原例抄袭排查、合规红线与口语节奏终审的质检规则。",
+        "code_ref": "skills/content-producer/references/red_team_checklist.md → content_producer.py",
+        "default_content": _read_repo_markdown(os.path.join("skills", "content-producer", "references", "red_team_checklist.md")),
+    },
     {
         "id": "story_image_batch_scan",
         "category": "story_extract",
@@ -343,6 +397,27 @@ def get_prompt(prompt_id: str, fallback: str = "") -> str:
     if spec:
         return spec["default_content"]
     return fallback
+
+
+def resolve_prompt_file(prompt_id: str, default_path: str) -> str:
+    """
+    为 CLI Skill / 参考文档解析实时生效的文件路径：
+    - 若用户在「提示词管理中心」未修改，直接返回仓库原始文件 default_path；
+    - 若用户已自定义覆盖，原子落盘至 data/tmp/prompts_active/{prompt_id}.md 并返回该路径，实现热生效。
+    """
+    overrides = _load_overrides()
+    ov = overrides.get(prompt_id)
+    if isinstance(ov, dict):
+        custom = str(ov.get("content") or "").strip()
+        if custom:
+            os.makedirs(ACTIVE_PROMPTS_DIR, exist_ok=True)
+            out_path = os.path.join(ACTIVE_PROMPTS_DIR, f"{prompt_id}.md")
+            tmp_path = f"{out_path}.tmp.{os.getpid()}"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                f.write(custom + "\n")
+            os.replace(tmp_path, out_path)
+            return out_path
+    return default_path
 
 
 def list_prompts() -> Dict[str, Any]:

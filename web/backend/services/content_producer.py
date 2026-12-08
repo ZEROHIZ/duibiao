@@ -26,6 +26,7 @@ try:
         get_archetype,
     )
     from web.backend.services.blogger_artifacts import get_blogger_skill_md
+    from web.backend.services.prompt_store import get_prompt, resolve_prompt_file
     from web.backend.services.task_logger import create_task_run, finish_task_run
 except ImportError:
     from services.account_archetypes import (
@@ -33,6 +34,7 @@ except ImportError:
         get_archetype,
     )
     from services.blogger_artifacts import get_blogger_skill_md
+    from services.prompt_store import get_prompt, resolve_prompt_file
     from services.task_logger import create_task_run, finish_task_run
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -513,7 +515,9 @@ def produce_topic_script(
         exec_meta = {"engine_used": "api", "cli_bin": None, "cli_model": None, "log_file": None, "log_path": ""}
         try:
             if clean_engine == "cli":
-                ref_files = [RED_TEAM_CHECKLIST_MD]
+                active_producer_md = resolve_prompt_file("content_producer_skill", PRODUCER_SKILL_MD)
+                active_redteam_md = resolve_prompt_file("content_producer_redteam", RED_TEAM_CHECKLIST_MD)
+                ref_files = [active_redteam_md]
                 if archetype.get("file_path"):
                     ref_files.append(archetype["file_path"])
                 v_skill_path = str(voice_anchor.get("skill_file_path") or "").strip()
@@ -523,16 +527,19 @@ def produce_topic_script(
                     brief_md,
                     task_tag=f"produce_t{topic_id}",
                     timeout_sec=360,
-                    skill_md_path=PRODUCER_SKILL_MD,
+                    skill_md_path=active_producer_md,
                     reference_paths=ref_files,
                     work_dir=work_dir,
                     task_id=task_id,
                 )
             else:
+                producer_rules = get_prompt("content_producer_skill", "")
+                redteam_rules = get_prompt("content_producer_redteam", "")
                 system_prompt = (
-                    "你是顶级自媒体内容总编与导演。请严格按《Content Producer》多轮精写思维（拆源防洗稿 → 完整成稿 → 去AI味与防幻觉质检 → 交付包）"
-                    "以及激活的 Archetype 模式规范，输出严格合法的 JSON，必须包含 alt_titles(3个)、cover_copy、script_markdown、"
-                    "production_notes(含 pre_shoot_checklist / delivery_and_editing / fill_in_slots / compliance_redlines)、revision_log。"
+                    "你是顶级自媒体内容总编与导演。请严格按以下《Content Producer》多轮精写规范与红队质检清单输出严格合法 JSON，"
+                    "必须包含 alt_titles(3个)、cover_copy、script_markdown、"
+                    "production_notes(含 pre_shoot_checklist / delivery_and_editing / fill_in_slots / compliance_redlines)、revision_log。\n"
+                    f"【成稿规范】\n{producer_rules}\n\n【红队质检清单】\n{redteam_rules}\n"
                     "严禁写大纲提要敷衍，script_markdown 必须是拿到即可开拍/照念的逐字稿或分拍剧本。"
                 )
                 parsed = call_llm_fn(system_prompt, brief_md)
@@ -853,6 +860,7 @@ def extend_viral_topic(
     exec_meta = {"engine_used": "api", "cli_bin": None, "cli_model": None, "log_file": None, "log_path": ""}
     try:
         if clean_engine == "cli":
+            active_arch_md = resolve_prompt_file("account_architect_skill", ARCHITECT_SKILL_MD)
             ref_files = [ANTI_CLICHE_RUBRIC_MD]
             if archetype.get("file_path"):
                 ref_files.append(archetype["file_path"])
@@ -860,6 +868,7 @@ def extend_viral_topic(
                 user_prompt,
                 task_tag=f"extend_t{topic_id}",
                 timeout_sec=240,
+                skill_md_path=active_arch_md,
                 reference_paths=ref_files,
                 task_id=ext_task_id,
             )
