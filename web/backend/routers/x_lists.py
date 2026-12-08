@@ -672,6 +672,34 @@ def create_x_list(body: XListCreate):
         conn.close()
 
 
+@router.get("/schedule")
+def get_schedule():
+    return {"ok": True, "schedule": _get_schedule_settings(), "meta": _load_sync_meta()}
+
+
+@router.put("/schedule")
+def update_schedule(body: XScheduleUpdate):
+    mode = body.x_list_schedule_mode if body.x_list_schedule_mode in ("daily_times", "interval_hours") else "daily_times"
+    sc_min = max(1, min(50, int(body.x_list_scroll_count_min or 4)))
+    sc_max = max(sc_min, min(50, int(body.x_list_scroll_count_max or sc_min)))
+    px_min = max(200, min(8000, int(body.x_list_scroll_px_min or 1500)))
+    px_max = max(px_min, min(8000, int(body.x_list_scroll_px_max or px_min)))
+    updates = {
+        "x_list_sync_enabled": bool(body.x_list_sync_enabled),
+        "x_list_schedule_mode": mode,
+        "x_list_daily_times": _normalize_daily_times(body.x_list_daily_times),
+        "x_list_interval_hours": max(1, min(24, int(body.x_list_interval_hours or 4))),
+        "x_list_stop_after_existing": max(0, min(100, int(body.x_list_stop_after_existing or 15))),
+        "x_list_api_keywords": _normalize_api_keywords(body.x_list_api_keywords),
+        "x_list_scroll_count_min": sc_min,
+        "x_list_scroll_count_max": sc_max,
+        "x_list_scroll_px_min": px_min,
+        "x_list_scroll_px_max": px_max,
+    }
+    _save_config_updates(updates)
+    return {"ok": True, "schedule": _get_schedule_settings()}
+
+
 @router.put("/{list_id}")
 def update_x_list(list_id: str, body: XListUpdate):
     conn = _db_conn()
@@ -748,34 +776,6 @@ def trigger_sync_one(list_id: str):
     t = threading.Thread(target=_sync_single_list_sync, args=(list_id, "manual"), daemon=True, name=f"x-list-sync-{list_id}")
     t.start()
     return {"ok": True, "status": "started", "list_id": list_id, "message": "已开始后台同步，请稍候刷新查看结果。"}
-
-
-@router.get("/schedule")
-def get_schedule():
-    return {"ok": True, "schedule": _get_schedule_settings(), "meta": _load_sync_meta()}
-
-
-@router.put("/schedule")
-def update_schedule(body: XScheduleUpdate):
-    mode = body.x_list_schedule_mode if body.x_list_schedule_mode in ("daily_times", "interval_hours") else "daily_times"
-    sc_min = max(1, min(50, int(body.x_list_scroll_count_min or 4)))
-    sc_max = max(sc_min, min(50, int(body.x_list_scroll_count_max or sc_min)))
-    px_min = max(200, min(8000, int(body.x_list_scroll_px_min or 1500)))
-    px_max = max(px_min, min(8000, int(body.x_list_scroll_px_max or px_min)))
-    updates = {
-        "x_list_sync_enabled": bool(body.x_list_sync_enabled),
-        "x_list_schedule_mode": mode,
-        "x_list_daily_times": _normalize_daily_times(body.x_list_daily_times),
-        "x_list_interval_hours": max(1, min(24, int(body.x_list_interval_hours or 4))),
-        "x_list_stop_after_existing": max(0, min(100, int(body.x_list_stop_after_existing or 15))),
-        "x_list_api_keywords": _normalize_api_keywords(body.x_list_api_keywords),
-        "x_list_scroll_count_min": sc_min,
-        "x_list_scroll_count_max": sc_max,
-        "x_list_scroll_px_min": px_min,
-        "x_list_scroll_px_max": px_max,
-    }
-    _save_config_updates(updates)
-    return {"ok": True, "schedule": _get_schedule_settings()}
 
 
 @router.get("/auth/status")

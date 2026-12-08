@@ -1140,3 +1140,13 @@
   1. 修复 `x_lists.py` 中 `finish_task_run` 传参为 `started_ts=start_ts` 并补充外层 `except` 兜底；
   2. 在 `scripts/x_list_crawler.py` 新增 `parse_ssr_html_tweets()` 解析首屏 SSR 内嵌推文、过滤 `OPTIONS`、将 GraphQL 诊断匹配放宽为 `/graphql/`，并在确认登录后**必定执行滚动翻页**（`mouse.move(640,450)` + `mouse.wheel` + `window.scrollBy`），滚动结束后才做 0 推文报错判断；
   3. 前端 `x_lists.js` 在后台轮询或表单聚焦编辑期间不再重写 `#x-schedule-form`。
+
+
+---
+
+## Bug: `PUT /api/x-lists/schedule` 报 404（被动态路由 `PUT /{list_id}` 提前拦截）
+
+* **发生时间**：2026-12-08
+* **问题现象**：点击「保存定时策略」按钮时请求 `PUT /api/x-lists/schedule` 返回 `404 (Not Found)`。
+* **主要根源**：`web/backend/routers/x_lists.py` 中动态路径 `@router.put("/{list_id}")` 定义在静态路径 `@router.put("/schedule")` 之前，FastAPI 按注册顺序把 `"schedule"` 当作 `list_id` 查库，查无此 List 遂抛 404。
+* **解决方案**：将 `@router.get("/schedule")` 与 `@router.put("/schedule")` 移至 `@router.put("/{list_id}")` 之前，确保静态路径优先匹配。
