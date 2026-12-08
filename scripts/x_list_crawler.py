@@ -130,9 +130,139 @@ def _collect_instruction_lists(obj: Any, out: List[list]):
                 _collect_instruction_lists(item, out)
 
 
+def _extract_tweet_node(raw_node: Any) -> Optional[Dict[str, Any]]:
+    """从单个 X Tweet JSON 节点提取标准化推文字典（同时兼容经典 GraphQL 与新版 Relay 结构）。"""
+    node = _unwrap_tweet_node(raw_node)
+    if not node:
+        if isinstance(raw_node, dict) and isinstance(raw_node.get("legacy"), dict) and "full_text" in raw_node["legacy"]:
+            node = raw_node
+        else:
+            return None
+
+    legacy = node.get("legacy") or {}
+    is_retweet = False
+
+    rt_result = (legacy.get("retweeted_status_result") or {}).get("result")
+    if rt_result:
+        rt_node = _unwrap_tweet_node(rt_result)
+        if rt_node:
+            is_retweet = True
+            node = rt_node
+            legacy = node.get("legacy") or {}
+
+    user = (node.get("core") or {}).get("user_results", {}).get("result") or {}
+    user_core = user.get("core") or {}
+    user_legacy = user.get("legacy") or {}
+    screen_name = user_core.get("screen_name") or user_legacy.get("screen_name") or ""
+    author_name = user_core.get("name") or user_legacy.get("name") or ""
+    tweet_id = str(node.get("rest_id") or legacy.get("id_str") or "").strip()
+    if not tweet_id:
+        return None
+
+    note_text = (
+        (node.get("note_tweet") or {})
+        .get("note_tweet_results", {})
+        .get("result", {})
+        .get("text")
+    )
+    text = str(note_text or legacy.get("full_text") or "").strip()
+    if not text:
+        return None
+
+    def _safe_int(val: Any) -> int:
+        try:
+            return int(val or 0)
+        except (ValueError, TypeError):
+            return 0
+
+    likes = _safe_int(legacy.get("favorite_count"))
+    bookmarks = _safe_int(legacy.get("bookmark_count"))
+    retweets = _safe_int(legacy.get("retweet_count"))
+    replies = _safe_int(legacy.get("reply_count"))
+    quotes = _safe_int(legacy.get("quote_count"))
+    views = _safe_int((node.get("views") or {}).get("count"))
+
+    followers_raw = (user.get("relationship_counts") or {}).get("followers")
+    if followers_raw is None:
+        followers_raw = user_legacy.get("followers_count")
+    followers = _safe_int(followers_raw)
+
+    media_list: List[Dict[str, Any]] = []
+    for m in (legacy.get("extended_entities") or {}).get("media", []) or []:
+        if not isinstance(m, dict):
+            continue
+        m_type = m.get("type") or "photo"
+        if m_type in ("video", "animated_gif"):
+            mp4s = [
+                v
+                for v in (m.get("video_info") or {}).get("variants", []) or []
+                if isinstance(v, dict) and v.get("content_type") == "video/mp4"
+            ]
+            best = max(mp4s, key=lambda x: _safe_int(x.get("bitrate")), default={})
+            media_url = best.get("url") or m.get("media_url_https") or ""
+            if media_url:
+                media_list.append({"type": "video", "url": media_url})
+        else:
+            media_url = m.get("media_url_https") or ""
+            if media_url:
+                media_list.append({"type": m_type, "url": media_url})
+
+    bookmark_ratio = round(bookmarks / likes, 3) if likes > 0 else 0.0
+    viral_ratio = round(views / followers, 2) if followers > 0 else 0.0
+    signal_tag = compute_signal_tag(bookmarks, bookmark_ratio, followers, viral_ratio)
+    created_at_raw = str(legacy.get("created_at") or "").strip()
+    published_at = parse_twitter_created_at(created_at_raw)
+
+    return {
+        "tweet_id": tweet_id,
+        "url": f"https://x.com/{screen_name}/status/{tweet_id}" if screen_name else f"https://x.com/i/status/{tweet_id}",
+        "author": screen_name,
+        "author_name": author_name,
+        "followers": followers,
+        "is_blue_verified": bool(user.get("is_blue_verified")),
+        "lang": str(legacy.get("lang") or "").strip(),
+        "is_retweet": is_retweet,
+        "created_at": created_at_raw,
+        "published_at": published_at,
+        "text": text,
+        "views": views,
+        "likes": likes,
+        "bookmarks": bookmarks,
+        "retweets": retweets,
+        "replies": replies,
+        "quotes": quotes,
+        "bookmark_ratio": bookmark_ratio,
+        "viral_ratio": viral_ratio,
+        "signal_tag": signal_tag,
+        "media": media_list,
+    }
+
+
+def _collect_tweet_nodes_recursive(obj: Any, out: List[Dict[str, Any]], seen_ids: Set[str]):
+    """递归遍历任意 JSON 树提取推文节点（不依赖 instructions 路径，兼容新版 Relay/Next.js 任意响应结构）。"""
+    if isinstance(obj, dict):
+        if (
+            obj.get("__typename") in ("Tweet", "TweetWithVisibilityResults")
+            or (isinstance(obj.get("legacy"), dict) and "full_text" in obj["legacy"] and (obj.get("rest_id") or obj["legacy"].get("id_str")))
+        ):
+            tw = _extract_tweet_node(obj)
+            if tw and tw["tweet_id"] not in seen_ids:
+                seen_ids.add(tw["tweet_id"])
+                out.append(tw)
+                return
+        for v in obj.values():
+            if isinstance(v, (dict, list)):
+                _collect_tweet_nodes_recursive(v, out, seen_ids)
+    elif isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, (dict, list)):
+                _collect_tweet_nodes_recursive(item, out, seen_ids)
+
+
 def parse_ssr_html_tweets(html_text: str) -> List[Dict[str, Any]]:
     """
-    从 X List 首屏 SSR HTML 文档中提取内嵌的推文 JSON（适配 X 新版 Web 首屏 SSR 直出，不发 ListLatestTweetsTimeline XHR 的场景）。
+    从 X List 首屏 SSR HTML / Next.js RSC 流中提取内嵌推文 JSON。
+    同时兼容带 instructions 的结构与新版 Relay 直接平铺 tweet 对象（含 \"__typename\":\"Tweet\"）的结构。
     """
     if not html_text or "full_text" not in html_text:
         return []
@@ -140,9 +270,8 @@ def parse_ssr_html_tweets(html_text: str) -> List[Dict[str, Any]]:
     seen_ids: Set[str] = set()
     decoder = json.JSONDecoder()
 
-    # 同时兼容未转义 JSON 与 Next.js/React script 中 \"instructions\" 转义串
     candidates = [html_text]
-    if '\\"instructions\\"' in html_text or '\\"full_text\\"' in html_text:
+    if '\\"full_text\\"' in html_text:
         unescaped = html_text.replace('\\"', '"').replace('\\\\n', '\\n')
         candidates.append(unescaped)
 
@@ -152,7 +281,6 @@ def parse_ssr_html_tweets(html_text: str) -> List[Dict[str, Any]]:
             pos = m.start()
             if pos < last_end:
                 continue
-            # 往前找最近的 '{' 作为包裹对象起点
             brace_start = text.rfind("{", max(0, pos - 600), pos)
             if brace_start != -1:
                 try:
@@ -164,125 +292,39 @@ def parse_ssr_html_tweets(html_text: str) -> List[Dict[str, Any]]:
                     last_end = end_idx
                 except Exception:
                     pass
+
+        if not results:
+            last_end = 0
+            for m in re.finditer(r'"__typename"\s*:\s*"Tweet(?:WithVisibilityResults)?"', text):
+                pos = m.start()
+                if pos < last_end:
+                    continue
+                brace_start = text.rfind("{", max(0, pos - 80), pos)
+                if brace_start != -1:
+                    try:
+                        obj, end_idx = decoder.raw_decode(text, brace_start)
+                        tw = _extract_tweet_node(obj)
+                        if tw and tw["tweet_id"] not in seen_ids:
+                            seen_ids.add(tw["tweet_id"])
+                            results.append(tw)
+                            last_end = end_idx
+                    except Exception:
+                        pass
         if results:
             break
     return results
 
 
 def parse_list_response(resp_json: dict) -> List[Dict[str, Any]]:
-    """从单次 X GraphQL 响应中提取标准化推文列表（兼容 ListLatestTweetsTimeline / TweetDetail 等多种结构）。"""
+    """从单次 X GraphQL 响应中提取标准化推文列表（兼容 ListLatestTweetsTimeline / TweetDetail / 新版 Relay 任意结构）。"""
     results: List[Dict[str, Any]] = []
     if not isinstance(resp_json, dict):
         return results
 
+    seen_ids: Set[str] = set()
     instruction_lists: List[list] = []
     _collect_instruction_lists(resp_json.get("data") or resp_json, instruction_lists)
     instructions = [inst for group in instruction_lists for inst in group if isinstance(inst, dict)]
-    if not instructions:
-        return results
-
-    def _extract_tweet(raw_node: Any) -> Optional[Dict[str, Any]]:
-        node = _unwrap_tweet_node(raw_node)
-        if not node:
-            return None
-
-        legacy = node.get("legacy") or {}
-        is_retweet = False
-
-        # 识别转推：解包至原推节点以获取完整正文与真实互动指标，同时标记 is_retweet=True
-        rt_result = (legacy.get("retweeted_status_result") or {}).get("result")
-        if rt_result:
-            rt_node = _unwrap_tweet_node(rt_result)
-            if rt_node:
-                is_retweet = True
-                node = rt_node
-                legacy = node.get("legacy") or {}
-
-        user = (node.get("core") or {}).get("user_results", {}).get("result") or {}
-        user_core = user.get("core") or {}
-        user_legacy = user.get("legacy") or {}
-        screen_name = user_core.get("screen_name") or user_legacy.get("screen_name") or ""
-        author_name = user_core.get("name") or user_legacy.get("name") or ""
-        tweet_id = str(node.get("rest_id") or legacy.get("id_str") or "").strip()
-        if not tweet_id:
-            return None
-
-        # 长文优先取 note_tweet，否则取 legacy.full_text
-        note_text = (
-            (node.get("note_tweet") or {})
-            .get("note_tweet_results", {})
-            .get("result", {})
-            .get("text")
-        )
-        text = str(note_text or legacy.get("full_text") or "").strip()
-
-        def _safe_int(val: Any) -> int:
-            try:
-                return int(val or 0)
-            except (ValueError, TypeError):
-                return 0
-
-        likes = _safe_int(legacy.get("favorite_count"))
-        bookmarks = _safe_int(legacy.get("bookmark_count"))
-        retweets = _safe_int(legacy.get("retweet_count"))
-        replies = _safe_int(legacy.get("reply_count"))
-        quotes = _safe_int(legacy.get("quote_count"))
-        views = _safe_int((node.get("views") or {}).get("count"))
-
-        followers_raw = (user.get("relationship_counts") or {}).get("followers")
-        if followers_raw is None:
-            followers_raw = user_legacy.get("followers_count")
-        followers = _safe_int(followers_raw)
-
-        media_list: List[Dict[str, Any]] = []
-        for m in (legacy.get("extended_entities") or {}).get("media", []) or []:
-            if not isinstance(m, dict):
-                continue
-            m_type = m.get("type") or "photo"
-            if m_type in ("video", "animated_gif"):
-                mp4s = [
-                    v
-                    for v in (m.get("video_info") or {}).get("variants", []) or []
-                    if isinstance(v, dict) and v.get("content_type") == "video/mp4"
-                ]
-                best = max(mp4s, key=lambda x: _safe_int(x.get("bitrate")), default={})
-                media_url = best.get("url") or m.get("media_url_https") or ""
-                if media_url:
-                    media_list.append({"type": "video", "url": media_url})
-            else:
-                media_url = m.get("media_url_https") or ""
-                if media_url:
-                    media_list.append({"type": m_type, "url": media_url})
-
-        bookmark_ratio = round(bookmarks / likes, 3) if likes > 0 else 0.0
-        viral_ratio = round(views / followers, 2) if followers > 0 else 0.0
-        signal_tag = compute_signal_tag(bookmarks, bookmark_ratio, followers, viral_ratio)
-        created_at_raw = str(legacy.get("created_at") or "").strip()
-        published_at = parse_twitter_created_at(created_at_raw)
-
-        return {
-            "tweet_id": tweet_id,
-            "url": f"https://x.com/{screen_name}/status/{tweet_id}" if screen_name else f"https://x.com/i/status/{tweet_id}",
-            "author": screen_name,
-            "author_name": author_name,
-            "followers": followers,
-            "is_blue_verified": bool(user.get("is_blue_verified")),
-            "lang": str(legacy.get("lang") or "").strip(),
-            "is_retweet": is_retweet,
-            "created_at": created_at_raw,
-            "published_at": published_at,
-            "text": text,
-            "views": views,
-            "likes": likes,
-            "bookmarks": bookmarks,
-            "retweets": retweets,
-            "replies": replies,
-            "quotes": quotes,
-            "bookmark_ratio": bookmark_ratio,
-            "viral_ratio": viral_ratio,
-            "signal_tag": signal_tag,
-            "media": media_list,
-        }
 
     for inst in instructions:
         if not isinstance(inst, dict):
@@ -293,24 +335,141 @@ def parse_list_response(resp_json: dict) -> List[Dict[str, Any]]:
             content = entry.get("content") or {}
             etype = content.get("entryType")
             if etype == "TimelineTimelineItem":
-                tw = _extract_tweet(
+                tw = _extract_tweet_node(
                     (content.get("itemContent") or {}).get("tweet_results", {}).get("result")
                 )
-                if tw:
+                if tw and tw["tweet_id"] not in seen_ids:
+                    seen_ids.add(tw["tweet_id"])
                     results.append(tw)
             elif etype == "TimelineTimelineModule":
                 for sub in content.get("items", []) or []:
                     if not isinstance(sub, dict):
                         continue
-                    tw = _extract_tweet(
+                    tw = _extract_tweet_node(
                         ((sub.get("item") or {}).get("itemContent") or {})
                         .get("tweet_results", {})
                         .get("result")
                     )
-                    if tw:
+                    if tw and tw["tweet_id"] not in seen_ids:
+                        seen_ids.add(tw["tweet_id"])
                         results.append(tw)
 
+    if not results:
+        _collect_tweet_nodes_recursive(resp_json.get("data") or resp_json, results, seen_ids)
+
     return results
+
+
+def extract_tweets_from_dom(page) -> List[Dict[str, Any]]:
+    """最终兜底：从已渲染的页面 DOM (<article data-testid="tweet">) 提取推文，确保只要浏览器看得到推文就绝不返回 0 条。"""
+    js = r"""
+    () => {
+      const articles = Array.from(document.querySelectorAll('article[data-testid="tweet"]'));
+      const parseCount = (str) => {
+        if (!str) return 0;
+        const m = String(str).replace(/,/g, '').match(/([\d.]+)\s*([KMB万亿]?)/i);
+        if (!m) return 0;
+        let v = parseFloat(m[1]);
+        const u = (m[2] || '').toUpperCase();
+        if (u === 'K') v *= 1000;
+        else if (u === 'M') v *= 1000000;
+        else if (u === 'B') v *= 1000000000;
+        else if (u === '万') v *= 10000;
+        else if (u === '亿') v *= 100000000;
+        return Math.round(v);
+      };
+      const out = [];
+      for (const art of articles) {
+        const timeEl = art.querySelector('time');
+        const linkEl = timeEl ? timeEl.closest('a') : art.querySelector('a[href*="/status/"]');
+        const href = linkEl ? (linkEl.getAttribute('href') || '') : '';
+        const idMatch = href.match(/\/([^/]+)\/status\/(\d+)/);
+        if (!idMatch) continue;
+        const author = idMatch[1];
+        const tweet_id = idMatch[2];
+        const textEl = art.querySelector('[data-testid="tweetText"]');
+        const text = textEl ? textEl.innerText.trim() : '';
+        if (!text) continue;
+        const nameEl = art.querySelector('[data-testid="User-Name"] span');
+        const author_name = nameEl ? nameEl.innerText.trim() : author;
+        const published_at = timeEl ? (timeEl.getAttribute('datetime') || '') : '';
+        const socialCtx = art.querySelector('[data-testid="socialContext"]');
+        const is_retweet = !!(socialCtx && /repost|转帖|转推|retweet/i.test(socialCtx.innerText || ''));
+        const getMetric = (testid) => {
+          const el = art.querySelector(`[data-testid="${testid}"]`);
+          return el ? parseCount(el.getAttribute('aria-label') || el.innerText) : 0;
+        };
+        const replies = getMetric('reply');
+        const retweets = getMetric('retweet');
+        const likes = getMetric('like');
+        const bookmarks = getMetric('bookmark');
+        const analyticsLink = art.querySelector('a[href*="/analytics"]');
+        const views = analyticsLink ? parseCount(analyticsLink.getAttribute('aria-label') || analyticsLink.innerText) : 0;
+        const imgs = Array.from(art.querySelectorAll('[data-testid="tweetPhoto"] img')).map(img => ({
+          type: 'photo',
+          url: img.getAttribute('src') || ''
+        })).filter(m => m.url);
+        out.push({
+          tweet_id,
+          url: `https://x.com/${author}/status/${tweet_id}`,
+          author,
+          author_name,
+          published_at,
+          is_retweet,
+          text,
+          views,
+          likes,
+          bookmarks,
+          retweets,
+          replies,
+          media: imgs
+        });
+      }
+      return out;
+    }
+    """
+    try:
+        raw_items = page.evaluate(js) or []
+    except Exception:
+        return []
+    out: List[Dict[str, Any]] = []
+    for it in raw_items:
+        likes = int(it.get("likes") or 0)
+        bookmarks = int(it.get("bookmarks") or 0)
+        views = int(it.get("views") or 0)
+        bookmark_ratio = round(bookmarks / likes, 3) if likes > 0 else 0.0
+        signal_tag = compute_signal_tag(bookmarks, bookmark_ratio, 0, 0.0)
+        text = it.get("text") or ""
+        if re.search(r"[\u3040-\u30ff]", text):
+            lang = "ja"
+        elif re.search(r"[\u4e00-\u9fff]", text):
+            lang = "zh"
+        else:
+            lang = "en"
+        out.append({
+            "tweet_id": str(it["tweet_id"]),
+            "url": it.get("url") or "",
+            "author": it.get("author") or "",
+            "author_name": it.get("author_name") or "",
+            "followers": 0,
+            "is_blue_verified": False,
+            "lang": lang,
+            "is_retweet": bool(it.get("is_retweet")),
+            "created_at": it.get("published_at") or "",
+            "published_at": it.get("published_at") or "",
+            "text": text,
+            "views": views,
+            "likes": likes,
+            "bookmarks": bookmarks,
+            "retweets": int(it.get("retweets") or 0),
+            "replies": int(it.get("replies") or 0),
+            "quotes": 0,
+            "bookmark_ratio": bookmark_ratio,
+            "viral_ratio": 0.0,
+            "signal_tag": signal_tag,
+            "media": it.get("media") or [],
+        })
+    return out
 
 
 class XProfileLock:
@@ -747,6 +906,20 @@ def crawl_x_list(
                     except Exception:
                         pass
 
+                    # 首屏 DOM 预抓取（防止虚拟滚动向下翻页后销毁首屏节点）
+                    try:
+                        init_dom = extract_tweets_from_dom(page)
+                        init_dom_added = 0
+                        for tw in init_dom:
+                            tid = tw["tweet_id"]
+                            if tid not in deduped:
+                                deduped[tid] = tw
+                                init_dom_added += 1
+                        if init_dom_added > 0:
+                            _log(f"🧩 首屏 DOM 兜底补充 {init_dom_added} 条可见推文，累计去重 {len(deduped)} 条")
+                    except Exception:
+                        pass
+
                     # 登录态预检：未登录时直接中断，避免无意义滚动
                     cur_url_pre = (page.url or "").strip()
                     if not _has_x_auth_cookie(context) or "/login" in cur_url_pre.lower() or "/i/flow/login" in cur_url_pre.lower():
@@ -782,12 +955,38 @@ def crawl_x_list(
                         except Exception:
                             pass
                         try:
-                            page.evaluate(f"window.scrollBy(0, {scroll_px})")
+                            page.evaluate(
+                                f"""() => {{
+                                    window.scrollBy(0, {scroll_px});
+                                    if (document.scrollingElement) document.scrollingElement.scrollTop += {scroll_px};
+                                    for (const el of document.querySelectorAll('main, [role="main"], div')) {{
+                                        const st = getComputedStyle(el);
+                                        if ((st.overflowY === 'auto' || st.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 200) {{
+                                            el.scrollTop += {scroll_px};
+                                        }}
+                                    }}
+                                }}"""
+                            )
                         except Exception:
                             pass
                         scrolls_done += 1
                         _log(f"⬇️ 第 {scrolls_done}/{safe_max_scrolls} 次向下滚动 ({scroll_px}px)...")
                         page.wait_for_timeout(random.randint(2200, 3500))
+
+                        # 每滚一屏顺带用 DOM 提取补全尚未被 JSON 拦截到的可见推文（确保新版 Next.js/Relay 也能完整抓取翻页内容）
+                        dom_tweets = extract_tweets_from_dom(page)
+                        dom_added = 0
+                        for tw in dom_tweets:
+                            tid = tw["tweet_id"]
+                            if tid not in deduped:
+                                deduped[tid] = tw
+                                dom_added += 1
+                                if tid in known_ids:
+                                    consecutive_existing += 1
+                                else:
+                                    consecutive_existing = 0
+                        if dom_added > 0:
+                            _log(f"🧩 DOM 兜底补充 {dom_added} 条可见推文，累计去重 {len(deduped)} 条")
 
                         if len(deduped) == prev_count:
                             empty_scroll_streak += 1
