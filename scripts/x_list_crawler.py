@@ -131,28 +131,36 @@ def _collect_instruction_lists(obj: Any, out: List[list]):
 
 
 def _extract_tweet_node(raw_node: Any) -> Optional[Dict[str, Any]]:
-    """从单个 X Tweet JSON 节点提取标准化推文字典（同时兼容经典 GraphQL 与新版 Relay 结构）。"""
+    """从单个 X Tweet JSON 节点提取标准化推文字典（同时兼容经典 GraphQL legacy 与新版 Relay counts/details/media_entities2 结构）。"""
     node = _unwrap_tweet_node(raw_node)
     if not node:
-        if isinstance(raw_node, dict) and isinstance(raw_node.get("legacy"), dict) and "full_text" in raw_node["legacy"]:
+        if isinstance(raw_node, dict) and (
+            (isinstance(raw_node.get("legacy"), dict) and "full_text" in raw_node["legacy"])
+            or (isinstance(raw_node.get("details"), dict) and "full_text" in raw_node["details"])
+        ):
             node = raw_node
         else:
             return None
 
     legacy = node.get("legacy") or {}
+    details = node.get("details") or {}
+    counts = node.get("counts") or {}
     is_retweet = False
 
-    rt_result = (legacy.get("retweeted_status_result") or {}).get("result")
+    rt_result = (legacy.get("retweeted_status_result") or {}).get("result") or (node.get("retweeted_status_result") or {}).get("result")
     if rt_result:
         rt_node = _unwrap_tweet_node(rt_result)
         if rt_node:
             is_retweet = True
             node = rt_node
             legacy = node.get("legacy") or {}
+            details = node.get("details") or {}
+            counts = node.get("counts") or {}
 
     user = (node.get("core") or {}).get("user_results", {}).get("result") or {}
     user_core = user.get("core") or {}
     user_legacy = user.get("legacy") or {}
+    user_verif = user.get("verification") or {}
     screen_name = user_core.get("screen_name") or user_legacy.get("screen_name") or ""
     author_name = user_core.get("name") or user_legacy.get("name") or ""
     tweet_id = str(node.get("rest_id") or legacy.get("id_str") or "").strip()
@@ -165,9 +173,11 @@ def _extract_tweet_node(raw_node: Any) -> Optional[Dict[str, Any]]:
         .get("result", {})
         .get("text")
     )
-    text = str(note_text or legacy.get("full_text") or "").strip()
+    text = str(note_text or details.get("full_text") or legacy.get("full_text") or "").strip()
     if not text:
         return None
+    if not is_retweet and text.startswith("RT @"):
+        is_retweet = True
 
     def _safe_int(val: Any) -> int:
         try:
@@ -175,11 +185,11 @@ def _extract_tweet_node(raw_node: Any) -> Optional[Dict[str, Any]]:
         except (ValueError, TypeError):
             return 0
 
-    likes = _safe_int(legacy.get("favorite_count"))
-    bookmarks = _safe_int(legacy.get("bookmark_count"))
-    retweets = _safe_int(legacy.get("retweet_count"))
-    replies = _safe_int(legacy.get("reply_count"))
-    quotes = _safe_int(legacy.get("quote_count"))
+    likes = _safe_int(counts.get("favorite_count") if "favorite_count" in counts else legacy.get("favorite_count"))
+    bookmarks = _safe_int(counts.get("bookmark_count") if "bookmark_count" in counts else legacy.get("bookmark_count"))
+    retweets = _safe_int(counts.get("retweet_count") if "retweet_count" in counts else legacy.get("retweet_count"))
+    replies = _safe_int(counts.get("reply_count") if "reply_count" in counts else legacy.get("reply_count"))
+    quotes = _safe_int(counts.get("quote_count") if "quote_count" in counts else legacy.get("quote_count"))
     views = _safe_int((node.get("views") or {}).get("count"))
 
     followers_raw = (user.get("relationship_counts") or {}).get("followers")
@@ -187,8 +197,9 @@ def _extract_tweet_node(raw_node: Any) -> Optional[Dict[str, Any]]:
         followers_raw = user_legacy.get("followers_count")
     followers = _safe_int(followers_raw)
 
+    raw_media = node.get("media_entities2") or (legacy.get("extended_entities") or {}).get("media") or []
     media_list: List[Dict[str, Any]] = []
-    for m in (legacy.get("extended_entities") or {}).get("media", []) or []:
+    for m in raw_media:
         if not isinstance(m, dict):
             continue
         m_type = m.get("type") or "photo"
@@ -210,8 +221,19 @@ def _extract_tweet_node(raw_node: Any) -> Optional[Dict[str, Any]]:
     bookmark_ratio = round(bookmarks / likes, 3) if likes > 0 else 0.0
     viral_ratio = round(views / followers, 2) if followers > 0 else 0.0
     signal_tag = compute_signal_tag(bookmarks, bookmark_ratio, followers, viral_ratio)
+
     created_at_raw = str(legacy.get("created_at") or "").strip()
     published_at = parse_twitter_created_at(created_at_raw)
+    if not published_at and details.get("created_at_ms"):
+        try:
+            ts_sec = float(details["created_at_ms"]) / 1000.0
+            published_at = datetime.fromtimestamp(ts_sec, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if not created_at_raw:
+                created_at_raw = published_at
+        except Exception:
+            pass
+
+    is_blue = bool(user.get("is_blue_verified") or user_verif.get("is_blue_verified"))
 
     return {
         "tweet_id": tweet_id,
@@ -219,8 +241,8 @@ def _extract_tweet_node(raw_node: Any) -> Optional[Dict[str, Any]]:
         "author": screen_name,
         "author_name": author_name,
         "followers": followers,
-        "is_blue_verified": bool(user.get("is_blue_verified")),
-        "lang": str(legacy.get("lang") or "").strip(),
+        "is_blue_verified": is_blue,
+        "lang": str(legacy.get("lang") or details.get("lang") or "").strip(),
         "is_retweet": is_retweet,
         "created_at": created_at_raw,
         "published_at": published_at,
@@ -244,6 +266,7 @@ def _collect_tweet_nodes_recursive(obj: Any, out: List[Dict[str, Any]], seen_ids
         if (
             obj.get("__typename") in ("Tweet", "TweetWithVisibilityResults")
             or (isinstance(obj.get("legacy"), dict) and "full_text" in obj["legacy"] and (obj.get("rest_id") or obj["legacy"].get("id_str")))
+            or (isinstance(obj.get("details"), dict) and "full_text" in obj["details"] and obj.get("rest_id"))
         ):
             tw = _extract_tweet_node(obj)
             if tw and tw["tweet_id"] not in seen_ids:
@@ -272,7 +295,7 @@ def parse_ssr_html_tweets(html_text: str) -> List[Dict[str, Any]]:
 
     candidates = [html_text]
     if '\\"full_text\\"' in html_text:
-        unescaped = html_text.replace('\\"', '"').replace('\\\\n', '\\n')
+        unescaped = html_text.replace('\\"', '"').replace('\\\\n', '\\n').replace('\\\\/', '/')
         candidates.append(unescaped)
 
     for text in candidates:
