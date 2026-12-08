@@ -18,6 +18,7 @@
         syncState: {},
         selectedListId: "all",
         signal: "all",
+        aiCategory: "all",
         lang: "all",
         hideRetweets: true,
         statusFilter: "active",
@@ -353,6 +354,9 @@
         const qidInp = document.getElementById("x-sched-query-id");
         const pMinInp = document.getElementById("x-sched-page-min");
         const pMaxInp = document.getElementById("x-sched-page-max");
+        const aiChk = document.getElementById("x-sched-ai-enabled");
+        const aiTimesInp = document.getElementById("x-sched-ai-times");
+        const aiBatchInp = document.getElementById("x-sched-ai-batch");
 
         if (chk) chk.checked = s.x_list_sync_enabled !== false;
         if (modeSel) modeSel.value = s.x_list_schedule_mode || "daily_times";
@@ -362,6 +366,9 @@
         if (qidInp) qidInp.value = s.x_list_query_id || "UMc_lPEeKz_WiKSY8ZT7yw";
         if (pMinInp) pMinInp.value = s.x_list_page_count_min ?? 2;
         if (pMaxInp) pMaxInp.value = s.x_list_page_count_max ?? 4;
+        if (aiChk) aiChk.checked = !!s.x_list_ai_classify_enabled;
+        if (aiTimesInp) aiTimesInp.value = (s.x_list_ai_classify_times || ["09:00", "21:30"]).join(", ");
+        if (aiBatchInp) aiBatchInp.value = s.x_list_ai_classify_batch_size ?? 20;
         updateScheduleModeVisibility();
     }
 
@@ -381,6 +388,7 @@
         const params = new URLSearchParams({
             list_id: state.selectedListId,
             signal: state.signal,
+            ai_category: state.aiCategory,
             lang: state.lang,
             hide_retweets: state.hideRetweets ? "true" : "false",
             status: state.statusFilter,
@@ -427,6 +435,17 @@
 
         feedEl.innerHTML = state.tweets.map((tw) => {
             const badges = [];
+            const aiCatMap = {
+                skill: "可做 Skill",
+                tutorial: "实操教程",
+                business: "商业案例",
+                trend: "观点趋势",
+                skip: "纯资讯跳过",
+            };
+            if (tw.ai_category && aiCatMap[tw.ai_category]) {
+                const isSkip = tw.ai_category === "skip";
+                badges.push(`<span class="x-signal-badge ${isSkip ? "is-muted" : "is-ai"}">AI · ${aiCatMap[tw.ai_category]}</span>`);
+            }
             if (tw.signal_tag === "dry_goods" || tw.signal_tag === "both") {
                 badges.push(`<span class="x-signal-badge is-dry">高收藏干货 · 收藏比 ${Number(tw.bookmark_ratio || 0).toFixed(2)}</span>`);
             }
@@ -483,9 +502,11 @@
 
                     ${badges.length ? `<div class="x-tweet-badges">${badges.join("")}</div>` : ""}
 
+                    ${tw.ai_summary ? `<div class="x-ai-summary-bar"><span class="x-zh-label">AI 爆点速览</span> ${_esc(tw.ai_summary)}</div>` : ""}
+
                     <div class="x-tweet-body">${_esc(tw.text).replace(/\n/g, "<br>")}</div>
 
-                    ${hasZh ? `<div class="x-tweet-zh"><span class="x-zh-label">中文译文</span><div class="x-zh-text">${_esc(tw.text_zh).replace(/\n/g, "<br>")}</div></div>` : ""}
+                    ${hasZh ? `<details class="x-tweet-zh" open><summary class="x-zh-label">中文译文（点击收起 / 展开）</summary><div class="x-zh-text">${_esc(tw.text_zh).replace(/\n/g, "<br>")}</div></details>` : ""}
 
                     ${mediaHtml ? `<div class="x-tweet-media-wrap">${mediaHtml}</div>` : ""}
 
@@ -680,6 +701,10 @@
         const queryId = (document.getElementById("x-sched-query-id")?.value || "").trim() || "UMc_lPEeKz_WiKSY8ZT7yw";
         const pageMin = Number(document.getElementById("x-sched-page-min")?.value || 2);
         const pageMax = Number(document.getElementById("x-sched-page-max")?.value || 4);
+        const aiEnabled = !!document.getElementById("x-sched-ai-enabled")?.checked;
+        const aiTimesRaw = document.getElementById("x-sched-ai-times")?.value || "";
+        const aiTimes = aiTimesRaw.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+        const aiBatch = Number(document.getElementById("x-sched-ai-batch")?.value || 20);
         try {
             const res = await fetch(`${_apiBase()}/api/x-lists/schedule`, {
                 method: "PUT",
@@ -693,6 +718,9 @@
                     x_list_query_id: queryId,
                     x_list_page_count_min: pageMin,
                     x_list_page_count_max: pageMax,
+                    x_list_ai_classify_enabled: aiEnabled,
+                    x_list_ai_classify_times: aiTimes,
+                    x_list_ai_classify_batch_size: aiBatch,
                 }),
             });
             const data = await res.json();
@@ -719,6 +747,33 @@
         } catch (err) {
             _notify(`翻译失败: ${err.message}`, true);
             if (btn) { btn.disabled = false; btn.textContent = "译成中文"; }
+        }
+    }
+
+    async function runAiClassify() {
+        const btn = document.getElementById("btn-x-ai-classify");
+        const batchSize = Number(state.schedule?.x_list_ai_classify_batch_size || document.getElementById("x-sched-ai-batch")?.value || 20);
+        try {
+            if (btn) { btn.disabled = true; btn.textContent = `🤖 AI 打标中 (${batchSize}条)...`; }
+            const res = await fetch(`${_apiBase()}/api/x-lists/tweets/ai-classify`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    list_id: state.selectedListId,
+                    days: state.days || 7,
+                    signal: state.signal === "all" ? "signal_any" : state.signal,
+                    limit: batchSize,
+                    force: false,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            _notify(data.message || `AI 分类打标完成（${data.classified_count || 0} 条）`);
+            await loadTweets(true);
+        } catch (err) {
+            _notify(`AI 分类打标失败: ${err.message}`, true);
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = "🤖 AI 分类打标"; }
         }
     }
 
@@ -799,6 +854,9 @@
         const listSel = document.getElementById("x-filter-list");
         if (listSel) listSel.onchange = () => { state.selectedListId = listSel.value; renderListsPanel(); loadTweets(true); };
 
+        const aiCatSel = document.getElementById("x-filter-ai-cat");
+        if (aiCatSel) aiCatSel.onchange = () => { state.aiCategory = aiCatSel.value; loadTweets(true); };
+
         const langSel = document.getElementById("x-filter-lang");
         if (langSel) langSel.onchange = () => { state.lang = langSel.value; loadTweets(true); };
 
@@ -856,6 +914,9 @@
 
         const translatePageBtn = document.getElementById("btn-x-translate-page");
         if (translatePageBtn) translatePageBtn.onclick = translateCurrentPage;
+
+        const aiClassifyBtn = document.getElementById("btn-x-ai-classify");
+        if (aiClassifyBtn) aiClassifyBtn.onclick = runAiClassify;
     }
 
     async function initOrRefresh() {

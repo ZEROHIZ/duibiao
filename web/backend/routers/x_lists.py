@@ -64,6 +64,9 @@ DEFAULT_X_SCHEDULE = {
     "x_list_query_id": DEFAULT_LIST_QUERY_ID,
     "x_list_page_count_min": 2,
     "x_list_page_count_max": 4,
+    "x_list_ai_classify_enabled": False,
+    "x_list_ai_classify_times": ["09:00", "21:30"],
+    "x_list_ai_classify_batch_size": 20,
 }
 
 router = APIRouter(prefix="/api/x-lists", tags=["X Overseas Intelligence"])
@@ -100,6 +103,9 @@ class XScheduleUpdate(BaseModel):
     x_list_query_id: str = DEFAULT_LIST_QUERY_ID
     x_list_page_count_min: int = 2
     x_list_page_count_max: int = 4
+    x_list_ai_classify_enabled: bool = False
+    x_list_ai_classify_times: List[str] = Field(default_factory=lambda: ["09:00", "21:30"])
+    x_list_ai_classify_batch_size: int = 20
 
 
 class XCredentialsUpdate(BaseModel):
@@ -113,6 +119,23 @@ class XTweetStatusUpdate(BaseModel):
 
 class XBatchTranslateRequest(BaseModel):
     tweet_ids: List[str] = Field(default_factory=list)
+
+
+class XAIClassifyRequest(BaseModel):
+    list_id: str = "all"
+    days: int = 7
+    signal: str = "signal_any"
+    limit: int = 20
+    force: bool = False
+
+
+AI_CATEGORY_LABELS = {
+    "skill": "可做 Skill",
+    "tutorial": "实操教程",
+    "business": "商业案例",
+    "trend": "观点趋势",
+    "skip": "纯资讯跳过",
+}
 
 
 ALLOWED_MEDIA_HOSTS = {"pbs.twimg.com", "video.twimg.com", "ton.twimg.com", "abs.twimg.com"}
@@ -230,6 +253,10 @@ def _get_schedule_settings() -> Dict[str, Any]:
     except Exception:
         p_max = max(p_min, 4)
     query_id = str(cfg.get("x_list_query_id") or DEFAULT_LIST_QUERY_ID).strip() or DEFAULT_LIST_QUERY_ID
+    try:
+        ai_batch = max(5, min(50, int(cfg.get("x_list_ai_classify_batch_size", 20))))
+    except Exception:
+        ai_batch = 20
     return {
         "x_list_sync_enabled": bool(cfg.get("x_list_sync_enabled", True)),
         "x_list_schedule_mode": mode,
@@ -239,6 +266,9 @@ def _get_schedule_settings() -> Dict[str, Any]:
         "x_list_query_id": query_id,
         "x_list_page_count_min": p_min,
         "x_list_page_count_max": p_max,
+        "x_list_ai_classify_enabled": bool(cfg.get("x_list_ai_classify_enabled", False)),
+        "x_list_ai_classify_times": _normalize_daily_times(cfg.get("x_list_ai_classify_times", DEFAULT_X_SCHEDULE["x_list_ai_classify_times"])),
+        "x_list_ai_classify_batch_size": ai_batch,
     }
 
 
@@ -658,6 +688,7 @@ def update_schedule(body: XScheduleUpdate):
     p_min = max(1, min(30, int(body.x_list_page_count_min or 2)))
     p_max = max(p_min, min(30, int(body.x_list_page_count_max or p_min)))
     query_id = (body.x_list_query_id or DEFAULT_LIST_QUERY_ID).strip() or DEFAULT_LIST_QUERY_ID
+    ai_batch = max(5, min(50, int(body.x_list_ai_classify_batch_size or 20)))
     updates = {
         "x_list_sync_enabled": bool(body.x_list_sync_enabled),
         "x_list_schedule_mode": mode,
@@ -667,6 +698,9 @@ def update_schedule(body: XScheduleUpdate):
         "x_list_query_id": query_id,
         "x_list_page_count_min": p_min,
         "x_list_page_count_max": p_max,
+        "x_list_ai_classify_enabled": bool(body.x_list_ai_classify_enabled),
+        "x_list_ai_classify_times": _normalize_daily_times(body.x_list_ai_classify_times),
+        "x_list_ai_classify_batch_size": ai_batch,
     }
     _save_config_updates(updates)
     return {"ok": True, "schedule": _get_schedule_settings()}
@@ -790,6 +824,7 @@ def close_auth_browser():
 def list_x_tweets(
     list_id: str = Query("", description="按 List 过滤"),
     signal: str = Query("all", description="all | dry_goods | dark_horse | signal_any"),
+    ai_category: str = Query("all", description="all | recommended | skill | tutorial | business | trend | unclassified"),
     lang: str = Query("all", description="all | en | zh | ja"),
     hide_retweets: bool = Query(True, description="是否过滤纯转推"),
     status: str = Query("active", description="active(隐藏ignored) | all | unread | starred | used | ignored"),
@@ -814,6 +849,14 @@ def list_x_tweets(
         where_clauses.append("t.signal_tag IN ('dark_horse', 'both')")
     elif signal == "signal_any":
         where_clauses.append("t.signal_tag IN ('dry_goods', 'dark_horse', 'both')")
+
+    if ai_category == "recommended":
+        where_clauses.append("t.ai_category IN ('skill', 'tutorial', 'business', 'trend')")
+    elif ai_category == "unclassified":
+        where_clauses.append("(t.ai_category IS NULL OR t.ai_category = '')")
+    elif ai_category in ("skill", "tutorial", "business", "trend", "skip"):
+        where_clauses.append("t.ai_category = ?")
+        params.append(ai_category)
 
     if lang and lang != "all":
         where_clauses.append("t.lang = ?")
@@ -1114,51 +1157,223 @@ def translate_batch_tweets(body: XBatchTranslateRequest):
     return {"ok": True, "translated": results, "count": len(to_save)}
 
 
+@router.post("/tweets/ai-classify")
+def ai_classify_tweets(body: XAIClassifyRequest):
+    """调用系统配置的 OpenAI 兼容模型，批量对高信号推文进行中文分类打标（skill/tutorial/business/trend/skip）与一句话爆点摘要。"""
+    cfg = _load_config()
+    api_key = str(cfg.get("openai_api_key") or "").strip()
+    base_url = str(cfg.get("openai_base_url") or "https://api.openai.com/v1").strip().rstrip("/")
+    model_name = str(cfg.get("openai_model_name") or "gpt-4o-mini").strip()
+    if not api_key:
+        raise HTTPException(status_code=400, detail="请先在「系统设置」配置 OpenAI API Key 后再使用 AI 分类打标。")
+
+    safe_limit = max(1, min(50, int(body.limit or 20)))
+    where_clauses = ["t.is_retweet = 0", "t.status != 'ignored'"]
+    params: List[Any] = []
+    join_sql = ""
+    if body.list_id and body.list_id != "all":
+        join_sql = "INNER JOIN x_list_tweets m ON t.tweet_id = m.tweet_id"
+        where_clauses.append("m.list_id = ?")
+        params.append(body.list_id)
+    if not body.force:
+        where_clauses.append("(t.ai_category IS NULL OR t.ai_category = '')")
+    if body.days and body.days > 0:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=body.days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        where_clauses.append("(t.published_at >= ? OR (t.published_at = '' AND t.first_seen_at >= ?))")
+        params.extend([cutoff, cutoff])
+    if body.signal == "dry_goods":
+        where_clauses.append("t.signal_tag IN ('dry_goods', 'both')")
+    elif body.signal == "dark_horse":
+        where_clauses.append("t.signal_tag IN ('dark_horse', 'both')")
+    elif body.signal == "signal_any":
+        where_clauses.append("t.signal_tag IN ('dry_goods', 'dark_horse', 'both')")
+
+    where_sql = "WHERE " + " AND ".join(where_clauses)
+    conn = _db_conn()
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT DISTINCT t.tweet_id, t.author, t.followers, t.views, t.likes, t.bookmarks,
+                            t.bookmark_ratio, t.viral_ratio, t.signal_tag, t.text, t.text_zh
+            FROM x_tweets t
+            {join_sql}
+            {where_sql}
+            ORDER BY
+                CASE WHEN t.signal_tag IN ('both', 'dry_goods', 'dark_horse') THEN 0 ELSE 1 END ASC,
+                t.bookmarks DESC, t.views DESC
+            LIMIT ?
+            """,
+            [*params, safe_limit],
+        ).fetchall()
+        # 若按高信号过滤无待打标推文，自动放宽到近期高收藏推文
+        if not rows and body.signal == "signal_any":
+            fallback_where = [w for w in where_clauses if "signal_tag" not in w]
+            rows = conn.execute(
+                f"""
+                SELECT DISTINCT t.tweet_id, t.author, t.followers, t.views, t.likes, t.bookmarks,
+                                t.bookmark_ratio, t.viral_ratio, t.signal_tag, t.text, t.text_zh
+                FROM x_tweets t
+                {join_sql}
+                WHERE {' AND '.join(fallback_where)}
+                ORDER BY t.bookmarks DESC, t.views DESC
+                LIMIT ?
+                """,
+                [*params, safe_limit],
+            ).fetchall()
+        targets = [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+    if not targets:
+        return {"ok": True, "classified_count": 0, "message": "当前筛选范围内没有需要 AI 打标的新推文。"}
+
+    start_ts = time.time()
+    run_id = create_task_run(
+        category="ai_gen",
+        task_type="x_ai_classify",
+        task_label="X 推文 AI 分类打标",
+        target_name=f"List {body.list_id} ({len(targets)}条)",
+        engine="openai_api",
+        model_name=model_name,
+        input_data={"list_id": body.list_id, "count": len(targets), "signal": body.signal},
+    )
+
+    items_for_prompt = [
+        {
+            "tweet_id": t["tweet_id"],
+            "author": t["author"],
+            "metrics": f"粉丝{t['followers']} 曝光{t['views']} 收藏{t['bookmarks']} 收藏比{t['bookmark_ratio']} 爆文倍{t['viral_ratio']}x",
+            "text": (t.get("text_zh") or t.get("text") or "")[:500],
+        }
+        for t in targets
+    ]
+    system_prompt = (
+        "你是顶级海外 AI 与商业情报策展总编（类似 xiaohu.ai 灵感库风格）。"
+        "请对输入的每条 X 推文做精准分类和中文一句话爆点摘要，严格输出纯 JSON（不要 markdown 包裹）：\n"
+        '{"items": [{"tweet_id": "...", "ai_category": "skill|tutorial|business|trend|skip", "ai_summary": "20~42字大白话中文爆点摘要"}]}\n'
+        "分类标准：\n"
+        "- skill：包含可封装成 Agent Skill / Prompt / 工作流 / 开源脚本的实操方案\n"
+        "- tutorial：具体工具用法、避坑攻略、分步教程或效率技巧\n"
+        "- business：独立开发出海、变现数据、增长案例或商业模式拆解\n"
+        "- trend：反常识行业观点、大模型/产品重磅动态或高价值趋势洞察\n"
+        "- skip：纯日常碎碎念、无干货抽奖、纯情绪水帖或广告"
+    )
+
+    try:
+        resp = requests.post(
+            f"{base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json={
+                "model": model_name,
+                "temperature": 0.2,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": json.dumps(items_for_prompt, ensure_ascii=False)},
+                ],
+            },
+            proxies=_requests_proxies(),
+            timeout=90,
+        )
+        resp.raise_for_status()
+        raw_content = resp.json()["choices"][0]["message"]["content"].strip()
+        # 兼容模型偶尔带 ```json 包裹
+        raw_content = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_content, flags=re.S).strip()
+        parsed = json.loads(raw_content)
+        result_items = parsed.get("items") if isinstance(parsed, dict) else parsed
+        if not isinstance(result_items, list):
+            raise ValueError("AI 返回结构缺少 items 数组")
+
+        valid_cats = set(AI_CATEGORY_LABELS.keys())
+        updates = []
+        for it in result_items:
+            if not isinstance(it, dict):
+                continue
+            tid = str(it.get("tweet_id") or "").strip()
+            cat = str(it.get("ai_category") or "").strip().lower()
+            summ = str(it.get("ai_summary") or "").strip()[:120]
+            if tid and cat in valid_cats:
+                updates.append((cat, summ, tid))
+
+        if updates:
+            conn = _db_conn()
+            try:
+                conn.executemany("UPDATE x_tweets SET ai_category = ?, ai_summary = ? WHERE tweet_id = ?", updates)
+                conn.commit()
+            finally:
+                conn.close()
+
+        summary_msg = f"AI 分类打标完成：共处理 {len(updates)}/{len(targets)} 条推文"
+        finish_task_run(run_id, status="success", summary=summary_msg, output_data={"classified": len(updates)}, started_ts=start_ts)
+        return {"ok": True, "classified_count": len(updates), "message": summary_msg}
+    except Exception as exc:
+        err_msg = f"AI 分类打标失败: {exc}"
+        finish_task_run(run_id, status="failed", summary="AI 分类打标失败", error_msg=err_msg, started_ts=start_ts)
+        raise HTTPException(status_code=502, detail=err_msg)
+
+
 # ---------------- 后台定时调度守护线程 ----------------
 
 
 def _x_list_scheduler_loop():
     last_daily_slot_fired = ""
+    last_ai_slot_fired = ""
     while True:
         try:
             time.sleep(45)
             sched = _get_schedule_settings()
-            if not sched.get("x_list_sync_enabled"):
-                continue
-            if _is_syncing or x_login_manager.is_running():
-                continue
-
-            # 若没有任何启用的 List，则跳过
-            conn = _db_conn()
-            try:
-                cnt = conn.execute("SELECT COUNT(*) FROM x_lists WHERE enabled = 1").fetchone()[0]
-            finally:
-                conn.close()
-            if cnt == 0:
-                continue
-
-            mode = sched.get("x_list_schedule_mode")
             now_dt = datetime.now()
-            should_run = False
-            trigger_tag = "scheduled"
+            slot_key = now_dt.strftime("%Y-%m-%d %H:%M")
+            hhmm = now_dt.strftime("%H:%M")
 
-            if mode == "daily_times":
-                slot_key = now_dt.strftime("%Y-%m-%d %H:%M")
-                hhmm = now_dt.strftime("%H:%M")
-                if hhmm in sched.get("x_list_daily_times", []) and slot_key != last_daily_slot_fired:
-                    last_daily_slot_fired = slot_key
-                    should_run = True
-                    trigger_tag = f"scheduled_{hhmm}"
-            else:
-                meta = _load_sync_meta()
-                last_ts = float(meta.get("last_batch_sync_ts") or 0)
-                interval_sec = int(sched.get("x_list_interval_hours", 4)) * 3600
-                if time.time() - last_ts >= interval_sec:
-                    should_run = True
-                    trigger_tag = f"scheduled_{sched.get('x_list_interval_hours', 4)}h"
+            # 1) 定时采集所有已启用的 X List
+            if sched.get("x_list_sync_enabled") and not _is_syncing and not x_login_manager.is_running():
+                conn = _db_conn()
+                try:
+                    cnt = conn.execute("SELECT COUNT(*) FROM x_lists WHERE enabled = 1").fetchone()[0]
+                finally:
+                    conn.close()
+                if cnt > 0:
+                    mode = sched.get("x_list_schedule_mode")
+                    should_run = False
+                    trigger_tag = "scheduled"
 
-            if should_run:
-                _sync_all_enabled_lists(trigger=trigger_tag)
+                    if mode == "daily_times":
+                        if hhmm in sched.get("x_list_daily_times", []) and slot_key != last_daily_slot_fired:
+                            last_daily_slot_fired = slot_key
+                            should_run = True
+                            trigger_tag = f"scheduled_{hhmm}"
+                    else:
+                        meta = _load_sync_meta()
+                        last_ts = float(meta.get("last_batch_sync_ts") or 0)
+                        interval_sec = int(sched.get("x_list_interval_hours", 4)) * 3600
+                        if time.time() - last_ts >= interval_sec:
+                            should_run = True
+                            trigger_tag = f"scheduled_{sched.get('x_list_interval_hours', 4)}h"
+
+                    if should_run:
+                        _sync_all_enabled_lists(trigger=trigger_tag)
+
+            # 2) 定时批量 AI 分类打标（每天按配置的轮次时间点触发，自动跳过已打标推文）
+            if (
+                sched.get("x_list_ai_classify_enabled")
+                and hhmm in sched.get("x_list_ai_classify_times", [])
+                and slot_key != last_ai_slot_fired
+            ):
+                last_ai_slot_fired = slot_key
+                cfg = _load_config()
+                if str(cfg.get("openai_api_key") or "").strip():
+                    try:
+                        ai_classify_tweets(
+                            XAIClassifyRequest(
+                                list_id="all",
+                                days=7,
+                                signal="signal_any",
+                                limit=int(sched.get("x_list_ai_classify_batch_size") or 20),
+                                force=False,
+                            )
+                        )
+                    except Exception as ai_exc:
+                        print(f"[XListScheduler] 定时 AI 分类打标异常: {ai_exc}")
         except Exception as exc:
             print(f"[XListScheduler] 守护线程异常: {exc}")
             time.sleep(60)

@@ -11,6 +11,7 @@
 let _myAccControlsBound = false;
 let _myAccountsList = [];
 let _allBenchmarkBloggers = [];
+let _allXLists = [];
 let _accountModesList = [];
 let _voiceBloggersList = [];
 let _activeAccountId = null;
@@ -337,19 +338,22 @@ function _bindMyAccountsControlsOnce() {
 async function loadMyAccountsPageData() {
     _bindMyAccountsControlsOnce();
     try {
-        const [accRes, blogRes, modeRes, voiceBlogRes] = await Promise.all([
+        const [accRes, blogRes, modeRes, voiceBlogRes, xListRes] = await Promise.all([
             fetch(`${API_BASE}/api/my-accounts?t=${Date.now()}`),
             fetch(`${API_BASE}/api/bloggers?t=${Date.now()}`),
             fetch(`${API_BASE}/api/my-accounts/modes?t=${Date.now()}`),
             fetch(`${API_BASE}/api/my-accounts/voice-bloggers?t=${Date.now()}`),
+            fetch(`${API_BASE}/api/x-lists?t=${Date.now()}`).catch(() => ({ ok: false })),
         ]);
         const accData = await accRes.json();
         const blogData = await blogRes.json();
         const modeData = modeRes.ok ? await modeRes.json() : { modes: [] };
         const voiceBlogData = voiceBlogRes.ok ? await voiceBlogRes.json() : { bloggers: [] };
+        const xListData = xListRes && xListRes.ok ? await xListRes.json() : { lists: [] };
 
         _myAccountsList = Array.isArray(accData.accounts) ? accData.accounts : [];
         _allBenchmarkBloggers = Array.isArray(blogData) ? blogData : (blogData.bloggers || []);
+        _allXLists = Array.isArray(xListData.lists) ? xListData.lists : [];
         _accountModesList = Array.isArray(modeData.modes) ? modeData.modes : [];
         _voiceBloggersList = Array.isArray(voiceBlogData.bloggers) ? voiceBlogData.bloggers : [];
 
@@ -512,9 +516,10 @@ function _populatePoolForm(acc) {
     if (delBtn) delBtn.style.display = "inline-block";
 
     _renderBloggerCheckboxList(acc.ref_bloggers || []);
+    _renderXListCheckboxList(acc.ref_x_lists || []);
     _renderBoundBloggerChips();
     const drawer = document.getElementById("my-acc-blogger-drawer");
-    if (drawer) drawer.style.display = (acc.ref_bloggers || []).length ? "none" : "block";
+    if (drawer) drawer.style.display = ((acc.ref_bloggers || []).length || (acc.ref_x_lists || []).length) ? "none" : "block";
     _setDirty(false);
 }
 
@@ -527,12 +532,49 @@ function _getCheckedBloggerIds() {
     return ids;
 }
 
+function _getCheckedXListIds() {
+    const ids = [];
+    document.querySelectorAll("#my-acc-xlist-checkboxes input[type='checkbox']:checked").forEach((cb) => {
+        const val = String(cb.value || "").trim();
+        if (val) ids.push(val);
+    });
+    return ids;
+}
+
+function _renderXListCheckboxList(selectedIds) {
+    const wrap = document.getElementById("my-acc-xlist-checkboxes");
+    if (!wrap) return;
+    const selSet = new Set((selectedIds || []).map((x) => String(x)));
+    const source = _allXLists || [];
+    if (!source.length) {
+        wrap.innerHTML = '<div style="font-size: 0.76rem; color: var(--ink-tertiary); padding: 0.3rem;">暂无 X List，可先到「X 海外情报」页添加</div>';
+        return;
+    }
+    wrap.innerHTML = source
+        .map((xl) => {
+            const lid = String(xl.list_id || "");
+            const checked = selSet.has(lid) ? "checked" : "";
+            return `
+            <label class="my-acc-blogger-option ${checked ? "is-checked" : ""}">
+                <input type="checkbox" value="${_accEsc(lid)}" ${checked} />
+                <span>🌐 ${_accEsc(xl.name || lid)} <small style="color:var(--ink-tertiary);">(${xl.tweet_count || 0}推文 · ${xl.signal_count || 0}高信号)</small></span>
+            </label>`;
+        })
+        .join("");
+    wrap.onchange = () => {
+        _renderXListCheckboxList(_getCheckedXListIds());
+        _renderBoundBloggerChips();
+        _setDirty(true);
+    };
+}
+
 function _renderBoundBloggerChips() {
     const box = document.getElementById("my-acc-bound-chips");
     if (!box) return;
     const checkedIds = _getCheckedBloggerIds();
-    if (!checkedIds.length) {
-        box.innerHTML = '<span style="font-size: 0.76rem; color: var(--accent-primary);">⚠️ 尚未绑定对标源，请点击右侧「🎯 管理对标博主」勾选</span>';
+    const checkedXIds = _getCheckedXListIds();
+    if (!checkedIds.length && !checkedXIds.length) {
+        box.innerHTML = '<span style="font-size: 0.76rem; color: var(--accent-primary);">⚠️ 尚未绑定对标源，请点击右侧「🎯 管理对标博主」勾选博主或 X List</span>';
         return;
     }
 
@@ -542,8 +584,9 @@ function _renderBoundBloggerChips() {
         activeAcc.ref_bloggers_detail.forEach((b) => detailMap.set(Number(b.id), b));
     }
     const vbMap = new Map(_voiceBloggersList.map((b) => [Number(b.id), b]));
+    const xlMap = new Map(_allXLists.map((xl) => [String(xl.list_id), xl]));
 
-    box.innerHTML = checkedIds
+    const bloggerHtml = checkedIds
         .map((bid) => {
             const b = detailMap.get(bid) || vbMap.get(bid) || _allBenchmarkBloggers.find((x) => Number(x.id) === bid);
             const name = b ? b.name : `#${bid}`;
@@ -558,7 +601,30 @@ function _renderBoundBloggerChips() {
         })
         .join("");
 
+    const xListHtml = checkedXIds
+        .map((xid) => {
+            const xl = xlMap.get(xid);
+            const name = xl ? xl.name : xid;
+            return `
+            <span class="my-acc-bound-chip" style="border-color: var(--border-accent); color: var(--accent-primary);">
+                <span>🌐 X · ${_accEsc(name)}</span>
+                <button type="button" data-remove-xlist="${_accEsc(xid)}" title="移除该 X List">×</button>
+            </span>`;
+        })
+        .join("");
+
+    box.innerHTML = bloggerHtml + xListHtml;
+
     box.onclick = (e) => {
+        const btnX = e.target.closest("[data-remove-xlist]");
+        if (btnX) {
+            const rxid = String(btnX.getAttribute("data-remove-xlist") || "");
+            const nextX = _getCheckedXListIds().filter((id) => id !== rxid);
+            _renderXListCheckboxList(nextX);
+            _renderBoundBloggerChips();
+            _setDirty(true);
+            return;
+        }
         const btn = e.target.closest("[data-remove-blogger]");
         if (!btn) return;
         const rid = Number(btn.getAttribute("data-remove-blogger"));
@@ -616,6 +682,7 @@ async function _handleSaveAccountForm() {
     const account_mode = (document.getElementById("my-acc-input-mode")?.value || "knowledge_private").trim();
     const direction = (document.getElementById("my-acc-input-direction")?.value || "").trim();
     const ref_bloggers = _getCheckedBloggerIds();
+    const ref_x_lists = _getCheckedXListIds();
     const auto_generate = !!document.getElementById("my-acc-input-auto")?.checked;
     const auto_draft_top_n = Number(document.getElementById("my-acc-input-auto-draft-top")?.value || 0);
 
@@ -640,6 +707,7 @@ async function _handleSaveAccountForm() {
         visual_memory: "",
         profile_schema: direction ? { niche_positioning: direction } : {},
         ref_bloggers,
+        ref_x_lists,
         personal_ammo: "",
         auto_generate,
         auto_draft_top_n,

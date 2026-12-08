@@ -169,6 +169,7 @@ def init_db():
         visual_memory TEXT DEFAULT '',
         profile_schema_json TEXT DEFAULT '{}',
         ref_bloggers_json TEXT DEFAULT '[]',
+        ref_x_lists_json TEXT DEFAULT '[]',
         personal_ammo TEXT DEFAULT '',
         auto_generate INTEGER DEFAULT 0,
         auto_draft_top_n INTEGER DEFAULT 0,
@@ -188,6 +189,8 @@ def init_db():
         cursor.execute("ALTER TABLE my_accounts ADD COLUMN auto_draft_top_n INTEGER DEFAULT 0;")
     if "default_voice_preset_id" not in existing_acc_cols:
         cursor.execute("ALTER TABLE my_accounts ADD COLUMN default_voice_preset_id INTEGER DEFAULT 0;")
+    if "ref_x_lists_json" not in existing_acc_cols:
+        cursor.execute("ALTER TABLE my_accounts ADD COLUMN ref_x_lists_json TEXT DEFAULT '[]';")
 
     # 8. 轻量化口吻卡库 (Few-Shot 真人语感样板)
     cursor.execute("""
@@ -427,6 +430,8 @@ def init_db():
         status TEXT DEFAULT 'unread',
         material_id INTEGER DEFAULT 0,
         text_zh TEXT DEFAULT '',
+        ai_category TEXT DEFAULT '',
+        ai_summary TEXT DEFAULT '',
         first_seen_at TEXT DEFAULT CURRENT_TIMESTAMP,
         last_synced_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
@@ -434,6 +439,10 @@ def init_db():
     existing_xt_cols = {col[1] for col in cursor.execute("PRAGMA table_info(x_tweets);").fetchall()}
     if "text_zh" not in existing_xt_cols:
         cursor.execute("ALTER TABLE x_tweets ADD COLUMN text_zh TEXT DEFAULT '';")
+    if "ai_category" not in existing_xt_cols:
+        cursor.execute("ALTER TABLE x_tweets ADD COLUMN ai_category TEXT DEFAULT '';")
+    if "ai_summary" not in existing_xt_cols:
+        cursor.execute("ALTER TABLE x_tweets ADD COLUMN ai_summary TEXT DEFAULT '';")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_x_tweets_published ON x_tweets(published_at DESC);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_x_tweets_signal ON x_tweets(signal_tag, published_at DESC);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_x_tweets_status ON x_tweets(status, published_at DESC);")

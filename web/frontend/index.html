@@ -18,7 +18,7 @@
         rel="stylesheet">
 
     <!-- Custom Style Sheet -->
-    <link rel="stylesheet" href="style.css?v=20261208_2">
+    <link rel="stylesheet" href="style.css?v=20261209_2">
 
     <!-- GSAP for Smooth Stagger Animations -->
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.2/dist/gsap.min.js"></script>
@@ -1139,6 +1139,7 @@
                                     <p class="lead-text">通过持久化浏览器会话监控精选 X List，自动计算干货收藏比与小号黑马倍数，一键沉淀至故事素材库。</p>
                                 </div>
                                 <div class="x-head-actions">
+                                    <button type="button" id="btn-x-ai-classify" class="x-head-btn">🤖 AI 分类打标</button>
                                     <button type="button" id="btn-x-translate-page" class="x-head-btn">译 · 翻译本页外文</button>
                                     <button type="button" id="btn-x-header-sync" class="x-head-btn">↻ 同步全部</button>
                                     <button type="button" id="btn-x-toggle-aside" class="x-head-btn" aria-expanded="true">⚙ 源与定时配置 ▸</button>
@@ -1159,6 +1160,15 @@
                             <div class="x-filter-bar">
                                 <select id="x-filter-list" class="x-select" aria-label="按 List 筛选">
                                     <option value="all">全部监控 List</option>
+                                </select>
+                                <select id="x-filter-ai-cat" class="x-select" aria-label="按 AI 分类筛选">
+                                    <option value="all">全部 AI 分类</option>
+                                    <option value="recommended">AI 推荐可拍（过滤跳过）</option>
+                                    <option value="skill">可做 Skill</option>
+                                    <option value="tutorial">实操教程</option>
+                                    <option value="business">商业案例</option>
+                                    <option value="trend">观点趋势</option>
+                                    <option value="unclassified">尚未打标</option>
                                 </select>
                                 <select id="x-filter-lang" class="x-select" aria-label="按语种筛选">
                                     <option value="all">全部语种</option>
@@ -1282,6 +1292,20 @@
                                         <label for="x-sched-stop-existing">增量早停阈值（连续命中旧推文数）</label>
                                         <input type="number" id="x-sched-stop-existing" min="0" max="100" value="15">
                                     </div>
+                                    <div style="margin-top:0.75rem; padding-top:0.65rem; border-top:1px dashed var(--border-primary);">
+                                        <label class="x-checkbox-label" style="margin-bottom:0.5rem;">
+                                            <input type="checkbox" id="x-sched-ai-enabled">
+                                            <span>开启定时 AI 分类打标（自动跳过已打标）</span>
+                                        </label>
+                                        <div class="form-group">
+                                            <label for="x-sched-ai-times">每日打标轮次时间（几个时间 = 每天几轮）</label>
+                                            <input type="text" id="x-sched-ai-times" value="09:00, 21:30" placeholder="09:00, 21:30">
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="x-sched-ai-batch">每次打标条数（5–50，手动/定时共用）</label>
+                                            <input type="number" id="x-sched-ai-batch" min="5" max="50" value="20">
+                                        </div>
+                                    </div>
                                     <button type="submit" class="btn-secondary" style="width:100%;">保存协议与定时配置</button>
                                 </form>
                             </div>
@@ -1401,6 +1425,10 @@
                                                 style="width: 195px; padding: 0.22rem 0.5rem; font-size: 0.76rem; background: var(--bg-primary); border: 1px solid var(--border-primary); color: var(--ink-primary);" />
                                         </div>
                                         <div id="my-acc-blogger-checkboxes" class="my-acc-blogger-picker"></div>
+                                        <div style="margin-top: 0.65rem; padding-top: 0.55rem; border-top: 1px dashed var(--border-primary);">
+                                            <span style="display:block; font-size: 0.76rem; color: var(--ink-secondary); margin-bottom: 0.4rem;">🌐 绑定 X 海外情报 List（可选：生成选题时自动注入该 List 近期高信号海外推文，支持纯 X 源或与国内对标跨界融合）：</span>
+                                            <div id="my-acc-xlist-checkboxes" class="my-acc-blogger-picker"></div>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
@@ -3023,12 +3051,12 @@
     <script src="modules/explore.js?v=20261126_2"></script>
     <script src="modules/settings_ui.js?v=20261126_2"></script>
     <script src="modules/trending.js?v=20261126_2"></script>
-    <script src="modules/my_accounts.js?v=20261127_2"></script>
+    <script src="modules/my_accounts.js?v=20261209_1"></script>
     <script src="modules/task_logs.js?v=20261126_2"></script>
     <script src="modules/note_works.js?v=20261126_2"></script>
     <script src="modules/story_studio.js?v=20261201_1"></script>
     <script src="modules/prompts_ui.js?v=20261201_1"></script>
-    <script src="modules/x_lists.js?v=20261208_4"></script>
+    <script src="modules/x_lists.js?v=20261209_2"></script>
     <script src="app.js?v=20261207_1"></script>
 </body>
 

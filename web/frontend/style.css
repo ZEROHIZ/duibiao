@@ -6698,6 +6698,15 @@ body {
     color: var(--accent-primary);
     margin-bottom: 0.3rem;
 }
+.x-tweet-zh summary.x-zh-label {
+    display: list-item;
+    cursor: pointer;
+    user-select: none;
+    margin-bottom: 0;
+}
+.x-tweet-zh[open] summary.x-zh-label {
+    margin-bottom: 0.35rem;
+}
 .x-zh-text {
     font-size: 0.9rem;
     line-height: 1.7;
@@ -6782,4 +6791,21 @@ body {
 }
 .x-cred-details summary:hover {
     color: var(--accent-primary);
+}
+.x-signal-badge.is-ai {
+    border-color: var(--ink-primary);
+    background: var(--ink-primary);
+    color: var(--bg-primary);
+    font-weight: 700;
+}
+.x-ai-summary-bar {
+    margin: 0.4rem 0 0.55rem;
+    padding: 0.45rem 0.7rem;
+    background: var(--accent-light);
+    border-top: 1px solid var(--border-accent);
+    border-bottom: 1px solid var(--border-accent);
+    font-size: 0.86rem;
+    line-height: 1.55;
+    color: var(--ink-primary);
+    font-weight: 500;
 }

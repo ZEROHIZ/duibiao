@@ -186,6 +186,7 @@ class MyAccountPayload(BaseModel):
     visual_memory: str = ""
     profile_schema: Dict[str, Any] = Field(default_factory=dict)
     ref_bloggers: List[Any] = Field(default_factory=list)
+    ref_x_lists: List[str] = Field(default_factory=list)
     personal_ammo: str = ""
     auto_generate: bool = False
     auto_draft_top_n: int = 0
@@ -620,6 +621,22 @@ def _build_topic_material_checks(ref_notes_list: list[dict], ai_missing: list[st
 
     for ref in (ref_notes_list or []):
         nid = str(ref.get("note_id") or "").strip()
+        if nid.startswith("x_tweet:"):
+            ready_count += 1
+            items.append({
+                "note_id": nid,
+                "blogger_name": ref.get("blogger_name") or "X 海外情报",
+                "title": ref.get("title") or nid,
+                "role": ref.get("role") or "海外一手情报",
+                "has_transcript": True,
+                "transcript_chars": 200,
+                "has_comments": False,
+                "comments_count": 0,
+                "has_skill_md": True,
+                "status": "ready",
+                "missing": [],
+            })
+            continue
         row = notes_map.get(nid)
         if row:
             bname = row.get("blogger_name") or ref.get("blogger_name") or "未知博主"
@@ -680,6 +697,86 @@ def _build_topic_material_checks(ref_notes_list: list[dict], ai_missing: list[st
     }
 
 
+def _normalize_x_list_ids(raw: Any) -> List[str]:
+    if not isinstance(raw, list):
+        return []
+    out: List[str] = []
+    for item in raw:
+        val = str(item or "").strip()
+        if val and val not in out:
+            out.append(val)
+    return out
+
+
+def _select_candidate_x_tweets(
+    conn: sqlite3.Connection,
+    x_list_ids: List[str],
+    days: int = 7,
+    limit: int = 15,
+) -> List[dict]:
+    """从绑定的 X List 中筛选近期高信号海外推文（优先 AI 分类可拍 + 高收藏干货 / 小号黑马）。"""
+    if not x_list_ids:
+        return []
+    placeholders = ",".join("?" for _ in x_list_ids)
+    where_parts = [
+        f"m.list_id IN ({placeholders})",
+        "t.is_retweet = 0",
+        "t.status != 'ignored'",
+        "(t.ai_category IS NULL OR t.ai_category != 'skip')",
+    ]
+    params: List[Any] = list(x_list_ids)
+    if days and days > 0:
+        cutoff = (datetime.utcnow() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        where_parts.append("(t.published_at >= ? OR (t.published_at = '' AND t.first_seen_at >= ?))")
+        params.extend([cutoff, cutoff])
+
+    rows = conn.execute(
+        f"""
+        SELECT DISTINCT t.tweet_id, t.url, t.author, t.author_name, t.followers, t.lang,
+                        t.published_at, t.text, t.text_zh, t.views, t.likes, t.bookmarks,
+                        t.retweets, t.replies, t.bookmark_ratio, t.viral_ratio,
+                        t.signal_tag, t.ai_category, t.ai_summary
+        FROM x_tweets t
+        INNER JOIN x_list_tweets m ON t.tweet_id = m.tweet_id
+        WHERE {' AND '.join(where_parts)}
+        ORDER BY
+            CASE WHEN t.ai_category IN ('skill', 'tutorial', 'business', 'trend') THEN 0 ELSE 1 END ASC,
+            CASE WHEN t.signal_tag IN ('both', 'dry_goods', 'dark_horse') THEN 0 ELSE 1 END ASC,
+            t.bookmarks DESC,
+            t.views DESC
+        LIMIT ?;
+        """,
+        [*params, limit],
+    ).fetchall()
+
+    out = []
+    for r in rows:
+        d = dict(r)
+        txt = (d.get("text") or "").strip()
+        first_line = next((ln.strip() for ln in txt.splitlines() if ln.strip()), "")
+        title = (d.get("ai_summary") or "").strip() or (first_line[:45] + ("…" if len(first_line) > 45 else ""))
+        out.append({
+            "note_id": f"x_tweet:{d['tweet_id']}",
+            "tweet_id": d["tweet_id"],
+            "blogger_name": f"X · @{d.get('author') or 'unknown'}",
+            "title": title or f"X 推文 {d['tweet_id']}",
+            "published_at": d.get("published_at") or "",
+            "likes": int(d.get("likes") or 0),
+            "collects": int(d.get("bookmarks") or 0),
+            "views": int(d.get("views") or 0),
+            "followers": int(d.get("followers") or 0),
+            "bookmark_ratio": float(d.get("bookmark_ratio") or 0.0),
+            "viral_ratio": float(d.get("viral_ratio") or 0.0),
+            "signal_tag": d.get("signal_tag") or "normal",
+            "ai_category": d.get("ai_category") or "",
+            "ai_summary": d.get("ai_summary") or "",
+            "text": txt,
+            "text_zh": (d.get("text_zh") or "").strip(),
+            "url": d.get("url") or "",
+        })
+    return out
+
+
 def _hydrate_account(row: sqlite3.Row, conn: sqlite3.Connection) -> dict:
     acc = dict(row)
     acc["category"] = (acc.get("category") or "").strip()
@@ -688,6 +785,8 @@ def _hydrate_account(row: sqlite3.Row, conn: sqlite3.Connection) -> dict:
     acc["account_mode_label"] = archetype["label"]
     ref_ids = _normalize_blogger_ids(_safe_json_loads(acc.get("ref_bloggers_json"), []))
     acc["ref_bloggers"] = ref_ids
+    ref_x_list_ids = _normalize_x_list_ids(_safe_json_loads(acc.get("ref_x_lists_json"), []))
+    acc["ref_x_lists"] = ref_x_list_ids
     acc["auto_generate"] = bool(acc.get("auto_generate"))
     acc["auto_draft_top_n"] = max(0, min(2, int(acc.get("auto_draft_top_n") or 0)))
     acc["default_voice_preset_id"] = max(0, int(acc.get("default_voice_preset_id") or 0))
@@ -716,6 +815,28 @@ def _hydrate_account(row: sqlite3.Row, conn: sqlite3.Connection) -> dict:
                 b["has_skill_md"] = sk["has_skill_md"]
                 bloggers_detail.append(b)
     acc["ref_bloggers_detail"] = bloggers_detail
+
+    x_lists_detail = []
+    if ref_x_list_ids:
+        placeholders_x = ",".join("?" for _ in ref_x_list_ids)
+        try:
+            xl_rows = conn.execute(
+                f"""
+                SELECT l.list_id, l.name, COUNT(DISTINCT m.tweet_id) AS tweet_count
+                FROM x_lists l
+                LEFT JOIN x_list_tweets m ON l.list_id = m.list_id
+                WHERE l.list_id IN ({placeholders_x})
+                GROUP BY l.list_id;
+                """,
+                ref_x_list_ids,
+            ).fetchall()
+            xl_map = {str(r["list_id"]): dict(r) for r in xl_rows}
+            for xid in ref_x_list_ids:
+                if xid in xl_map:
+                    x_lists_detail.append(xl_map[xid])
+        except Exception:
+            pass
+    acc["ref_x_lists_detail"] = x_lists_detail
 
     counts = conn.execute(
         """
@@ -1614,6 +1735,7 @@ def create_my_account(body: MyAccountPayload):
         raise HTTPException(status_code=400, detail="请选择发布平台")
 
     ref_ids = _normalize_blogger_ids(body.ref_bloggers)
+    ref_x_list_ids = _normalize_x_list_ids(body.ref_x_lists)
     schema = _normalize_profile_schema(body.profile_schema)
     pos_summary, vis_summary = _summarize_legacy_fields(schema, body.positioning, body.visual_memory)
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1624,8 +1746,8 @@ def create_my_account(body: MyAccountPayload):
         cur.execute(
             """
             INSERT INTO my_accounts
-                (name, platform, category, account_mode, default_voice_preset_id, positioning, visual_memory, profile_schema_json, ref_bloggers_json, personal_ammo, auto_generate, auto_draft_top_n, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                (name, platform, category, account_mode, default_voice_preset_id, positioning, visual_memory, profile_schema_json, ref_bloggers_json, ref_x_lists_json, personal_ammo, auto_generate, auto_draft_top_n, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 name,
@@ -1637,6 +1759,7 @@ def create_my_account(body: MyAccountPayload):
                 vis_summary,
                 json.dumps(schema, ensure_ascii=False),
                 json.dumps(ref_ids, ensure_ascii=False),
+                json.dumps(ref_x_list_ids, ensure_ascii=False),
                 body.personal_ammo.strip(),
                 1 if body.auto_generate else 0,
                 auto_draft_top_n,
@@ -1666,6 +1789,7 @@ def update_my_account(account_id: int, body: MyAccountPayload):
         raise HTTPException(status_code=400, detail="请选择发布平台")
 
     ref_ids = _normalize_blogger_ids(body.ref_bloggers)
+    ref_x_list_ids = _normalize_x_list_ids(body.ref_x_lists)
     schema = _normalize_profile_schema(body.profile_schema)
     pos_summary, vis_summary = _summarize_legacy_fields(schema, body.positioning, body.visual_memory)
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1680,7 +1804,7 @@ def update_my_account(account_id: int, body: MyAccountPayload):
             """
             UPDATE my_accounts
             SET name = ?, platform = ?, category = ?, account_mode = ?, default_voice_preset_id = ?, positioning = ?, visual_memory = ?, profile_schema_json = ?,
-                ref_bloggers_json = ?, personal_ammo = ?, auto_generate = ?, auto_draft_top_n = ?, updated_at = ?
+                ref_bloggers_json = ?, ref_x_lists_json = ?, personal_ammo = ?, auto_generate = ?, auto_draft_top_n = ?, updated_at = ?
             WHERE id = ?;
             """,
             (
@@ -1693,6 +1817,7 @@ def update_my_account(account_id: int, body: MyAccountPayload):
                 vis_summary,
                 json.dumps(schema, ensure_ascii=False),
                 json.dumps(ref_ids, ensure_ascii=False),
+                json.dumps(ref_x_list_ids, ensure_ascii=False),
                 body.personal_ammo.strip(),
                 1 if body.auto_generate else 0,
                 auto_draft_top_n,
@@ -2168,24 +2293,33 @@ def _generate_topics_internal(account_id: int, req: GenerateTopicsRequest) -> di
             acc = dict(acc_row)
             archetype = get_archetype(acc.get("account_mode"))
             ref_ids = _normalize_blogger_ids(_safe_json_loads(acc.get("ref_bloggers_json"), []))
-            if not ref_ids:
-                raise HTTPException(status_code=400, detail="请先勾选绑定至少 1 位对标博主。")
+            ref_x_list_ids = _normalize_x_list_ids(_safe_json_loads(acc.get("ref_x_lists_json"), []))
+            if not ref_ids and not ref_x_list_ids:
+                raise HTTPException(status_code=400, detail="请先勾选绑定至少 1 位对标博主或 1 个 X 海外情报 List。")
 
-            candidates, bloggers_map = _select_candidate_notes(
+            candidates, bloggers_map = ([], {})
+            if ref_ids:
+                candidates, bloggers_map = _select_candidate_notes(
+                    conn,
+                    account_id,
+                    ref_ids,
+                    days=days,
+                    limit=(None if days > 0 else 12),
+                    archetype=archetype,
+                )
+            x_candidates = _select_candidate_x_tweets(
                 conn,
-                account_id,
-                ref_ids,
+                ref_x_list_ids,
                 days=days,
-                limit=(None if days > 0 else 12),
-                archetype=archetype,
+                limit=15,
             )
-            if not candidates:
+            if not candidates and not x_candidates:
                 if days > 0:
                     raise HTTPException(
                         status_code=400,
-                        detail=f"绑定的对标博主近 {days} 天暂无新发布作品，请先在「对标灵感」同步博主数据，或将选材时间窗切换为近14天 / 近30天 / 全部历史。",
+                        detail=f"绑定的对标博主与 X List 近 {days} 天暂无可用素材，请先同步数据或将时间窗切换为近14天 / 近30天 / 全部历史。",
                     )
-                raise HTTPException(status_code=400, detail="当前绑定的对标博主尚无作品笔记数据，请先在「对标灵感」抓取作品。")
+                raise HTTPException(status_code=400, detail="当前绑定的对标博主与 X List 尚无素材数据，请先同步采集。")
 
             hotspots = _select_mainstream_hotspots(conn, limit=12) if req.use_hotspots else []
         finally:
@@ -2218,6 +2352,23 @@ def _generate_topics_internal(account_id: int, req: GenerateTopicsRequest) -> di
                 f"{body_block}\n"
                 f"   热评线索: {comments_str}"
             )
+
+        x_prompt_blocks = []
+        for idx, xc in enumerate(x_candidates, 1):
+            notes_by_id[xc["note_id"]] = xc
+            cat_tag = f" | AI分类={xc['ai_category']}" if xc.get("ai_category") else ""
+            zh_line = f"\n   中文译文/摘要: {xc['ai_summary'] or xc['text_zh'][:260]}" if (xc.get("ai_summary") or xc.get("text_zh")) else ""
+            x_prompt_blocks.append(
+                f"{idx}. note_id={xc['note_id']} | 来源={xc['blogger_name']} (粉丝 {xc['followers']}) | 发布={xc['published_at'] or '未知'}{cat_tag}\n"
+                f"   数据指标: 曝光 {xc['views']} / 收藏 {xc['collects']} (收藏比 {xc['bookmark_ratio']}) / 点赞 {xc['likes']} / 爆文倍 {xc['viral_ratio']}x\n"
+                f"   推文正文: {xc['text'][:420]}{zh_line}"
+            )
+        x_section_block = (
+            "\n\n【三B、海外 X 情报一手物料池（来自绑定 X List 的高信号推文；既可单独成题，也鼓励用「海外一手新料 × 国内对标爆款结构」跨界融合，引用时将 note_id=x_tweet:... 写入 ref_notes）】\n"
+            + "\n".join(x_prompt_blocks)
+            if x_prompt_blocks
+            else ""
+        )
 
         hotspots_block = "本次未启用热点辅助（仅基于对标拆解生成）。"
         hotspots_by_key = {}
@@ -2283,7 +2434,7 @@ def _generate_topics_internal(account_id: int, req: GenerateTopicsRequest) -> di
 {chr(10).join(blogger_skill_blocks) if blogger_skill_blocks else '暂无已蒸馏 SKILL.md，请直接依据下方摘要与数据研判。'}
 
 【三、核心物料池：{window_desc}（只提供 AI 完整摘要或标题线索）】
-{chr(10).join(notes_prompt_blocks)}
+{chr(10).join(notes_prompt_blocks) if notes_prompt_blocks else '（当前未绑定国内对标博主，请直接以【三B、海外 X 情报一手物料池】为核心素材生成选题）'}{x_section_block}
 
 【四、辅助物料池：近 3 天高价值全网热点（30%权重，仅作外壳借势，切勿硬蹭与定位冲突的内容）】
 {hotspots_block}
@@ -2651,6 +2802,23 @@ def _assemble_topic_prompt_pack(
         if bname not in unique_blogger_names:
             unique_blogger_names.append(bname)
 
+        if nid.startswith("x_tweet:"):
+            tid = nid.split("x_tweet:", 1)[1].strip()
+            x_row = conn.execute("SELECT * FROM x_tweets WHERE tweet_id = ?;", (tid,)).fetchone()
+            if x_row:
+                xd = dict(x_row)
+                zh_part = f"\n\n#### 中文译文 / AI 爆点摘要\n{xd.get('ai_summary') or ''}\n{xd.get('text_zh') or ''}".strip()
+                note_sections.append(
+                    f"### 海外情报 {idx}：《{xd.get('ai_summary') or rn.get('title') or tid}》\n"
+                    f"- **来源作者**：X · @{xd.get('author') or ''}（粉丝 {xd.get('followers') or 0}） | **承担角色**：{rn.get('role') or '海外一手情报'}\n"
+                    f"- **原帖链接**：{xd.get('url') or ''}\n"
+                    f"- **互动表现**：曝光 {xd.get('views') or 0} / 收藏 {xd.get('bookmarks') or 0}（收藏比 {xd.get('bookmark_ratio') or 0}） / 点赞 {xd.get('likes') or 0} / 爆文倍 {xd.get('viral_ratio') or 0}x\n\n"
+                    f"#### 原始推文正文\n{(xd.get('text') or '').strip()}"
+                    + (f"\n\n{zh_part}" if (xd.get("ai_summary") or xd.get("text_zh")) else "")
+                    + "\n"
+                )
+                continue
+
         n_row = conn.execute(
             """
             SELECT n.*, b.avg_likes AS blogger_avg_likes, b.name AS b_name
@@ -2817,7 +2985,7 @@ def _my_accounts_auto_loop():
                 conn = _db_conn()
                 try:
                     rows = conn.execute(
-                        "SELECT id, last_generated_at, ref_bloggers_json, auto_draft_top_n FROM my_accounts WHERE auto_generate = 1;"
+                        "SELECT id, last_generated_at, ref_bloggers_json, ref_x_lists_json, auto_draft_top_n FROM my_accounts WHERE auto_generate = 1;"
                     ).fetchall()
                 finally:
                     conn.close()
@@ -2825,7 +2993,8 @@ def _my_accounts_auto_loop():
                 now = datetime.now()
                 for row in rows:
                     ref_ids = _normalize_blogger_ids(_safe_json_loads(row["ref_bloggers_json"], []))
-                    if not ref_ids:
+                    ref_x_ids = _normalize_x_list_ids(_safe_json_loads(row["ref_x_lists_json"], []))
+                    if not ref_ids and not ref_x_ids:
                         continue
                     need_run = False
                     last_str = (row["last_generated_at"] or "").strip()

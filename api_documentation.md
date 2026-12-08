@@ -385,6 +385,9 @@ curl "http://192.168.110.30:8899/api/my-accounts/topics/feed?days=1&status=pendi
 * **多维查询推文池**：`GET /api/x-lists/tweets`
   - Query 参数：`list_id`、`signal` (`all` / `dry_goods` / `dark_horse` / `signal_any`)、`lang` (`all` / `en` / `zh` / `ja`)、`hide_retweets` (`true` / `false`)、`status` (`active` / `starred` / `used` / `ignored` / `all`)、`days` (`1`/`3`/`7`/`30`/`0`)、`sort` (`published_at` / `bookmark_ratio` / `viral_ratio` / `bookmarks` / `views`)、`q`、`page`、`page_size`
 * **推文状态标记、翻译、媒体代理与素材库联动**：
+  - `GET /api/x-lists/tweets` — 新增 `ai_category` (`all` / `recommended` / `skill` / `tutorial` / `business` / `trend` / `unclassified`) 筛选参数
+  - `POST /api/x-lists/tweets/ai-classify` — Body：`{ "list_id": "all", "days": 7, "signal": "signal_any", "limit": 20, "force": false }`，批量 AI 分类打标并生成中文一句话爆点摘要（写入 `x_tweets.ai_category` / `ai_summary`）
+  - **与「选题与成稿库」联动**：`POST/PUT /api/my-accounts` 支持传 `ref_x_lists: ["1831323011984834737"]`，生成选题时自动注入所绑 X List 的近期高信号推文（支持纯 X 源或与国内对标跨界融合，导出提示词包自动带入原推正文与中文译文）
   - `PATCH /api/x-lists/tweets/{tweet_id}/status` — Body：`{ "status": "starred" }`（`unread` / `starred` / `used` / `ignored`）
   - `POST /api/x-lists/tweets/{tweet_id}/translate` — 单条免费直译并永久缓存至 `x_tweets.text_zh`
   - `POST /api/x-lists/tweets/translate-batch` — Body：`{ "tweet_ids": ["..."] }`（单批最多 25 条）

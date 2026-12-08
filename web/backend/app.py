@@ -2817,7 +2817,10 @@ DEFAULT_SETTINGS = {
     "x_list_stop_after_existing": 15,
     "x_list_query_id": "UMc_lPEeKz_WiKSY8ZT7yw",
     "x_list_page_count_min": 2,
-    "x_list_page_count_max": 4
+    "x_list_page_count_max": 4,
+    "x_list_ai_classify_enabled": False,
+    "x_list_ai_classify_times": ["09:00", "21:30"],
+    "x_list_ai_classify_batch_size": 20
 }
 
 
