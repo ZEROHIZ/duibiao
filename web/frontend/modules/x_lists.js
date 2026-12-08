@@ -216,32 +216,32 @@
         if (!box) return;
         const auth = state.auth || {};
         const sync = state.syncState || {};
-        const isLoggedIn = auth.auth_state === "logged_in";
+        const isLoggedIn = auth.auth_state === "logged_in" && !!auth.has_credentials;
         const isBrowserOpen = !!auth.login_browser_open;
         const isDocker = !!auth.is_docker;
-        const envHint = isDocker
-            ? "当前为 Docker 环境：点击后请在左侧「🖥️ 远程桌面」完成登录。"
-            : "当前为本机运行：点击后会直接在本机桌面弹出 Chromium 窗口，无需远程桌面。";
+        const credLine = auth.has_credentials
+            ? `纯协议凭证就绪：auth_token (${_esc(auth.auth_token_masked)}) / ct0 (${_esc(auth.ct0_masked)})`
+            : "尚未提取凭证：请下方粘贴 auth_token/ct0，或打开浏览器登录自动提取。";
 
         const statusBadge = isBrowserOpen
-            ? `<span class="x-badge is-warn">登录窗口已开启 (${isDocker ? "远程桌面" : "本机窗口"})</span>`
+            ? `<span class="x-badge is-warn">登录提参窗口已开启 (${isDocker ? "远程桌面" : "本机窗口"})</span>`
             : isLoggedIn
-            ? `<span class="x-badge is-ok">X 会话已就绪</span>`
-            : `<span class="x-badge is-err">未登录 / 需重新登录</span>`;
+            ? `<span class="x-badge is-ok">纯协议模式已就绪</span>`
+            : `<span class="x-badge is-err">未配置凭证 / 已失效</span>`;
 
         const proxyText = proxyConfigured
             ? `复用系统代理：${_esc(proxyPreview)}`
             : `未配置系统代理（如国内访问受限请先在「系统设置」配置 proxy_url）`;
 
         const syncText = sync.is_syncing
-            ? `正在采集 List ${_esc(sync.current_list_id)}...`
+            ? `正在纯协议采集 List ${_esc(sync.current_list_id)}...`
             : sync.last_batch_sync_iso
             ? `上次全量同步：${_esc(sync.last_batch_sync_iso)}`
             : `尚未执行全量同步`;
 
         box.innerHTML = `
             <div class="x-auth-row">${statusBadge}</div>
-            <p class="x-aside-meta">${envHint}</p>
+            <p class="x-aside-meta">${credLine}</p>
             <p class="x-aside-meta">${proxyText}</p>
             <p class="x-aside-meta">${syncText}</p>
             ${auth.last_error ? `<p class="x-aside-err">提示：${_esc(auth.last_error)}</p>` : ""}
@@ -249,8 +249,8 @@
                 ${
                     isBrowserOpen
                         ? `${isDocker ? `<button type="button" class="btn-primary" id="btn-x-goto-novnc">前往远程桌面完成登录</button>` : ""}
-                           <button type="button" class="btn-secondary" id="btn-x-close-login">关闭并保存登录态</button>`
-                        : `<button type="button" class="btn-secondary" id="btn-x-open-login">${isDocker ? "在远程桌面登录 X" : "打开本机浏览器登录 X"}</button>`
+                           <button type="button" class="btn-secondary" id="btn-x-close-login">关闭并提取凭证</button>`
+                        : `<button type="button" class="btn-secondary" id="btn-x-open-login">${isDocker ? "打开远程桌面登录并提取凭证" : "打开本机浏览器登录并提取凭证"}</button>`
                 }
                 <button type="button" class="btn-primary" id="btn-x-sync-all" ${sync.is_syncing ? "disabled" : ""}>
                     ${sync.is_syncing ? "同步中..." : "立即同步全部 List"}
@@ -350,22 +350,18 @@
         const dailyInp = document.getElementById("x-sched-daily-times");
         const intInp = document.getElementById("x-sched-interval-hours");
         const stopInp = document.getElementById("x-sched-stop-existing");
-        const kwInp = document.getElementById("x-sched-api-keywords");
-        const scMinInp = document.getElementById("x-sched-scroll-min");
-        const scMaxInp = document.getElementById("x-sched-scroll-max");
-        const pxMinInp = document.getElementById("x-sched-px-min");
-        const pxMaxInp = document.getElementById("x-sched-px-max");
+        const qidInp = document.getElementById("x-sched-query-id");
+        const pMinInp = document.getElementById("x-sched-page-min");
+        const pMaxInp = document.getElementById("x-sched-page-max");
 
         if (chk) chk.checked = s.x_list_sync_enabled !== false;
         if (modeSel) modeSel.value = s.x_list_schedule_mode || "daily_times";
         if (dailyInp) dailyInp.value = (s.x_list_daily_times || ["08:30", "14:00", "21:00"]).join(", ");
         if (intInp) intInp.value = s.x_list_interval_hours || 4;
         if (stopInp) stopInp.value = s.x_list_stop_after_existing ?? 15;
-        if (kwInp) kwInp.value = (s.x_list_api_keywords || ["ListLatestTweetsTimeline", "TweetDetail"]).join(", ");
-        if (scMinInp) scMinInp.value = s.x_list_scroll_count_min ?? 4;
-        if (scMaxInp) scMaxInp.value = s.x_list_scroll_count_max ?? 8;
-        if (pxMinInp) pxMinInp.value = s.x_list_scroll_px_min ?? 1500;
-        if (pxMaxInp) pxMaxInp.value = s.x_list_scroll_px_max ?? 2400;
+        if (qidInp) qidInp.value = s.x_list_query_id || "UMc_lPEeKz_WiKSY8ZT7yw";
+        if (pMinInp) pMinInp.value = s.x_list_page_count_min ?? 2;
+        if (pMaxInp) pMaxInp.value = s.x_list_page_count_max ?? 4;
         updateScheduleModeVisibility();
     }
 
@@ -544,10 +540,8 @@
         e.preventDefault();
         const urlInp = document.getElementById("x-new-list-url");
         const nameInp = document.getElementById("x-new-list-name");
-        const scrollsInp = document.getElementById("x-new-list-scrolls");
         const url = (urlInp?.value || "").trim();
         const name = (nameInp?.value || "").trim();
-        const max_scrolls = Number(scrollsInp?.value || 6);
         if (!url || !name) {
             _notify("请填写 X List 链接和名称。", true);
             return;
@@ -556,7 +550,7 @@
             const res = await fetch(`${_apiBase()}/api/x-lists`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ url, name, max_scrolls }),
+                body: JSON.stringify({ url, name }),
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
@@ -648,6 +642,33 @@
         }
     }
 
+    async function saveManualCredentials(e) {
+        e.preventDefault();
+        const atInp = document.getElementById("x-cred-auth-token");
+        const ct0Inp = document.getElementById("x-cred-ct0");
+        const auth_token = (atInp?.value || "").trim();
+        const ct0 = (ct0Inp?.value || "").trim();
+        if (!auth_token || !ct0) {
+            _notify("请同时填写 auth_token 和 ct0。", true);
+            return;
+        }
+        try {
+            const res = await fetch(`${_apiBase()}/api/x-lists/auth/credentials`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ auth_token, ct0 }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            if (atInp) atInp.value = "";
+            if (ct0Inp) ct0Inp.value = "";
+            _notify(data.message || "X 协议凭证已保存");
+            await loadOverview(false);
+        } catch (err) {
+            _notify(`保存凭证失败: ${err.message}`, true);
+        }
+    }
+
     async function saveSchedule(e) {
         e.preventDefault();
         const enabled = !!document.getElementById("x-sched-enabled")?.checked;
@@ -656,12 +677,9 @@
         const dailyTimes = dailyRaw.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
         const intervalHours = Number(document.getElementById("x-sched-interval-hours")?.value || 4);
         const stopAfter = Number(document.getElementById("x-sched-stop-existing")?.value || 15);
-        const kwRaw = document.getElementById("x-sched-api-keywords")?.value || "";
-        const apiKeywords = kwRaw.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
-        const scrollMin = Number(document.getElementById("x-sched-scroll-min")?.value || 4);
-        const scrollMax = Number(document.getElementById("x-sched-scroll-max")?.value || 8);
-        const pxMin = Number(document.getElementById("x-sched-px-min")?.value || 1500);
-        const pxMax = Number(document.getElementById("x-sched-px-max")?.value || 2400);
+        const queryId = (document.getElementById("x-sched-query-id")?.value || "").trim() || "UMc_lPEeKz_WiKSY8ZT7yw";
+        const pageMin = Number(document.getElementById("x-sched-page-min")?.value || 2);
+        const pageMax = Number(document.getElementById("x-sched-page-max")?.value || 4);
         try {
             const res = await fetch(`${_apiBase()}/api/x-lists/schedule`, {
                 method: "PUT",
@@ -672,20 +690,18 @@
                     x_list_daily_times: dailyTimes,
                     x_list_interval_hours: intervalHours,
                     x_list_stop_after_existing: stopAfter,
-                    x_list_api_keywords: apiKeywords,
-                    x_list_scroll_count_min: scrollMin,
-                    x_list_scroll_count_max: scrollMax,
-                    x_list_scroll_px_min: pxMin,
-                    x_list_scroll_px_max: pxMax,
+                    x_list_query_id: queryId,
+                    x_list_page_count_min: pageMin,
+                    x_list_page_count_max: pageMax,
                 }),
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
             state.schedule = data.schedule || {};
             renderScheduleForm();
-            _notify("定时采集策略已保存");
+            _notify("协议与定时配置已保存");
         } catch (err) {
-            _notify(`保存定时策略失败: ${err.message}`, true);
+            _notify(`保存配置失败: ${err.message}`, true);
         }
     }
 
@@ -820,6 +836,9 @@
 
         const addForm = document.getElementById("x-add-list-form");
         if (addForm) addForm.onsubmit = addNewList;
+
+        const credForm = document.getElementById("x-cred-form");
+        if (credForm) credForm.onsubmit = saveManualCredentials;
 
         const schedForm = document.getElementById("x-schedule-form");
         if (schedForm) schedForm.onsubmit = saveSchedule;

@@ -1,10 +1,12 @@
 """
-X (Twitter) List Playwright 采集引擎与标准化解析器 (scripts/x_list_crawler.py)
+X (Twitter) List 纯 HTTP 协议采集引擎与标准化解析器 (scripts/x_list_crawler.py)
 核心职责：
-1. 维护独立的 Playwright 持久化浏览器上下文 (data/browser_context/x_default/) 及跨进程文件排队锁 (XProfileLock)。
-2. 复用系统全局代理 (proxy_url)，在 Docker + noVNC (DISPLAY=:99) 环境下支持一键唤起有头浏览器手动登录 X 并持久化会话。
-3. 拦截 X 官方 Web GraphQL 响应 (ListLatestTweetsTimeline)，解析单条推文与长推串模块，加固处理转推解包、长文优先、UTC 时间 ISO 标准化与信号标签计算。
-4. 支持随机抖动滚动与增量早停策略，输出标准化推文字典列表供后端入库 Upsert。
+1. 纯 HTTP 协议直调 X GraphQL 接口 (`ListLatestTweetsTimeline`)，仅需 `auth_token` + `ct0` Cookie，
+   通过 `Bottom` 游标自动翻页并支持增量早停，彻底摆脱浏览器渲染、SSR 灰度与滚屏问题。
+2. 保留轻量化 `XLoginBrowserManager`：可选在本地或 Docker noVNC 中打开浏览器登录 X，
+   登录成功后自动提取 `auth_token` 与 `ct0` 持久化，之后采集不再启动浏览器。
+3. 标准化解析单条推文与长推串模块，兼容经典 `legacy` 与新版 `counts/details/media_entities2` 双结构，
+   自动计算 `bookmark_ratio`、`viral_ratio` 与 `signal_tag`。
 """
 
 from datetime import datetime, timezone
@@ -18,6 +20,8 @@ import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 from urllib.parse import urlparse
 
+import requests
+
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT_DIR, "data")
 X_CONTEXT_DIR = os.path.join(DATA_DIR, "browser_context", "x_default")
@@ -29,6 +33,59 @@ DRY_GOODS_MIN_BOOKMARKS = 100
 DARK_HORSE_MAX_FOLLOWERS = 30000
 DARK_HORSE_MIN_VIRAL_RATIO = 5.0
 
+X_PUBLIC_BEARER = (
+    "Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs"
+    "%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
+)
+DEFAULT_LIST_QUERY_ID = "UMc_lPEeKz_WiKSY8ZT7yw"
+DEFAULT_LIST_FEATURES = json.dumps(
+    {
+        "rweb_video_screen_enabled": False,
+        "rweb_cashtags_enabled": True,
+        "profile_label_improvements_pcf_label_in_post_enabled": True,
+        "responsive_web_profile_redirect_enabled": True,
+        "rweb_tipjar_consumption_enabled": False,
+        "verified_phone_label_enabled": False,
+        "creator_subscriptions_tweet_preview_api_enabled": True,
+        "responsive_web_graphql_timeline_navigation_enabled": True,
+        "premium_content_api_read_enabled": False,
+        "communities_web_enable_tweet_community_results_fetch": True,
+        "c9s_tweet_anatomy_moderator_badge_enabled": True,
+        "responsive_web_grok_analyze_button_fetch_trends_enabled": False,
+        "responsive_web_grok_analyze_post_followups_enabled": True,
+        "rweb_cashtags_composer_attachment_enabled": True,
+        "responsive_web_jetfuel_frame": True,
+        "rweb_sports_post_context_enabled": True,
+        "x_elections_post_context_enabled": True,
+        "responsive_web_grok_share_attachment_enabled": True,
+        "responsive_web_grok_annotations_enabled": True,
+        "articles_preview_enabled": True,
+        "responsive_web_edit_tweet_api_enabled": True,
+        "rweb_conversational_replies_downvote_enabled": False,
+        "graphql_is_translatable_rweb_tweet_is_translatable_enabled": True,
+        "view_counts_everywhere_api_enabled": True,
+        "longform_notetweets_consumption_enabled": True,
+        "responsive_web_twitter_article_tweet_consumption_enabled": True,
+        "content_disclosure_indicator_enabled": True,
+        "content_disclosure_ai_generated_indicator_enabled": True,
+        "responsive_web_grok_show_grok_translated_post": True,
+        "responsive_web_grok_analysis_button_from_backend": True,
+        "post_ctas_fetch_enabled": False,
+        "freedom_of_speech_not_reach_fetch_enabled": True,
+        "standardized_nudges_misinfo": True,
+        "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled": True,
+        "longform_notetweets_rich_text_read_enabled": True,
+        "longform_notetweets_inline_media_enabled": False,
+        "responsive_web_nested_quote_preview_enabled": True,
+        "responsive_web_grok_image_annotation_enabled": True,
+        "responsive_web_grok_imagine_annotation_enabled": True,
+        "responsive_web_made_on_x_label_enabled": False,
+        "responsive_web_grok_community_note_auto_translation_is_enabled": True,
+        "responsive_web_enhance_cards_enabled": False,
+    },
+    separators=(",", ":"),
+)
+
 
 def extract_list_id(url_or_id: str) -> str:
     """从 X List URL 或纯数字字符串中提取 list_id。"""
@@ -38,21 +95,15 @@ def extract_list_id(url_or_id: str) -> str:
     if raw.isdigit():
         return raw
     match = re.search(r"/lists/(\d+)", raw)
-    if match:
-        return match.group(1)
-    return ""
+    return match.group(1) if match else ""
 
 
 def normalize_list_url(url_or_id: str) -> str:
-    """标准化为 https://x.com/i/lists/{list_id}。"""
     list_id = extract_list_id(url_or_id)
-    if not list_id:
-        return ""
-    return f"https://x.com/i/lists/{list_id}"
+    return f"https://x.com/i/lists/{list_id}" if list_id else ""
 
 
 def parse_twitter_created_at(created_at: str) -> str:
-    """将 Twitter RFC2822 UTC 时间字符串转为标准 ISO-8601 UTC 字符串，便于 SQLite 排序与近 N 天筛选。"""
     raw = (created_at or "").strip()
     if not raw:
         return ""
@@ -73,7 +124,6 @@ def compute_signal_tag(
     followers: int,
     viral_ratio: float,
 ) -> str:
-    """按既定爆款阈值判定推文信号标签：both / dry_goods / dark_horse / normal。"""
     is_dry = bookmark_ratio >= DRY_GOODS_MIN_RATIO and bookmarks >= DRY_GOODS_MIN_BOOKMARKS
     is_dark = 0 < followers < DARK_HORSE_MAX_FOLLOWERS and viral_ratio >= DARK_HORSE_MIN_VIRAL_RATIO
     if is_dry and is_dark:
@@ -86,7 +136,6 @@ def compute_signal_tag(
 
 
 def build_playwright_proxy(proxy_url: str) -> Optional[Dict[str, str]]:
-    """将系统设置中的 proxy_url 转换为 Playwright proxy 配置字典。"""
     raw = (proxy_url or "").strip()
     if not raw:
         return None
@@ -96,13 +145,21 @@ def build_playwright_proxy(proxy_url: str) -> Optional[Dict[str, str]]:
     if not parsed.hostname:
         return None
     port_part = f":{parsed.port}" if parsed.port else ""
-    server = f"{parsed.scheme}://{parsed.hostname}{port_part}"
-    proxy_cfg: Dict[str, str] = {"server": server}
+    cfg: Dict[str, str] = {"server": f"{parsed.scheme}://{parsed.hostname}{port_part}"}
     if parsed.username:
-        proxy_cfg["username"] = parsed.username
+        cfg["username"] = parsed.username
     if parsed.password:
-        proxy_cfg["password"] = parsed.password
-    return proxy_cfg
+        cfg["password"] = parsed.password
+    return cfg
+
+
+def _build_requests_proxies(proxy_url: str) -> Optional[Dict[str, str]]:
+    raw = (proxy_url or "").strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    return {"http": raw, "https": raw}
 
 
 def _unwrap_tweet_node(node: Any) -> Optional[dict]:
@@ -115,23 +172,8 @@ def _unwrap_tweet_node(node: Any) -> Optional[dict]:
     return node
 
 
-def _collect_instruction_lists(obj: Any, out: List[list]):
-    """递归提取任意 X GraphQL 响应体中的所有 instructions 列表（兼容 ListLatestTweetsTimeline / TweetDetail / 其他 Timeline 接口）。"""
-    if isinstance(obj, dict):
-        inst = obj.get("instructions")
-        if isinstance(inst, list):
-            out.append(inst)
-        for k, v in obj.items():
-            if k != "instructions" and isinstance(v, (dict, list)):
-                _collect_instruction_lists(v, out)
-    elif isinstance(obj, list):
-        for item in obj:
-            if isinstance(item, (dict, list)):
-                _collect_instruction_lists(item, out)
-
-
 def _extract_tweet_node(raw_node: Any) -> Optional[Dict[str, Any]]:
-    """从单个 X Tweet JSON 节点提取标准化推文字典（同时兼容经典 GraphQL legacy 与新版 Relay counts/details/media_entities2 结构）。"""
+    """从单个 X Tweet JSON 节点提取标准化推文字典（兼容 legacy 与新版 counts/details/media_entities2）。"""
     node = _unwrap_tweet_node(raw_node)
     if not node:
         if isinstance(raw_node, dict) and (
@@ -147,7 +189,9 @@ def _extract_tweet_node(raw_node: Any) -> Optional[Dict[str, Any]]:
     counts = node.get("counts") or {}
     is_retweet = False
 
-    rt_result = (legacy.get("retweeted_status_result") or {}).get("result") or (node.get("retweeted_status_result") or {}).get("result")
+    rt_result = (legacy.get("retweeted_status_result") or {}).get("result") or (
+        node.get("retweeted_status_result") or {}
+    ).get("result")
     if rt_result:
         rt_node = _unwrap_tweet_node(rt_result)
         if rt_node:
@@ -233,15 +277,13 @@ def _extract_tweet_node(raw_node: Any) -> Optional[Dict[str, Any]]:
         except Exception:
             pass
 
-    is_blue = bool(user.get("is_blue_verified") or user_verif.get("is_blue_verified"))
-
     return {
         "tweet_id": tweet_id,
         "url": f"https://x.com/{screen_name}/status/{tweet_id}" if screen_name else f"https://x.com/i/status/{tweet_id}",
         "author": screen_name,
         "author_name": author_name,
         "followers": followers,
-        "is_blue_verified": is_blue,
+        "is_blue_verified": bool(user.get("is_blue_verified") or user_verif.get("is_blue_verified")),
         "lang": str(legacy.get("lang") or details.get("lang") or "").strip(),
         "is_retweet": is_retweet,
         "created_at": created_at_raw,
@@ -260,86 +302,22 @@ def _extract_tweet_node(raw_node: Any) -> Optional[Dict[str, Any]]:
     }
 
 
-def _collect_tweet_nodes_recursive(obj: Any, out: List[Dict[str, Any]], seen_ids: Set[str]):
-    """递归遍历任意 JSON 树提取推文节点（不依赖 instructions 路径，兼容新版 Relay/Next.js 任意响应结构）。"""
+def _collect_instruction_lists(obj: Any, out: List[list]):
     if isinstance(obj, dict):
-        if (
-            obj.get("__typename") in ("Tweet", "TweetWithVisibilityResults")
-            or (isinstance(obj.get("legacy"), dict) and "full_text" in obj["legacy"] and (obj.get("rest_id") or obj["legacy"].get("id_str")))
-            or (isinstance(obj.get("details"), dict) and "full_text" in obj["details"] and obj.get("rest_id"))
-        ):
-            tw = _extract_tweet_node(obj)
-            if tw and tw["tweet_id"] not in seen_ids:
-                seen_ids.add(tw["tweet_id"])
-                out.append(tw)
-                return
-        for v in obj.values():
-            if isinstance(v, (dict, list)):
-                _collect_tweet_nodes_recursive(v, out, seen_ids)
+        inst = obj.get("instructions")
+        if isinstance(inst, list):
+            out.append(inst)
+        for k, v in obj.items():
+            if k != "instructions" and isinstance(v, (dict, list)):
+                _collect_instruction_lists(v, out)
     elif isinstance(obj, list):
         for item in obj:
             if isinstance(item, (dict, list)):
-                _collect_tweet_nodes_recursive(item, out, seen_ids)
-
-
-def parse_ssr_html_tweets(html_text: str) -> List[Dict[str, Any]]:
-    """
-    从 X List 首屏 SSR HTML / Next.js RSC 流中提取内嵌推文 JSON。
-    同时兼容带 instructions 的结构与新版 Relay 直接平铺 tweet 对象（含 \"__typename\":\"Tweet\"）的结构。
-    """
-    if not html_text or "full_text" not in html_text:
-        return []
-    results: List[Dict[str, Any]] = []
-    seen_ids: Set[str] = set()
-    decoder = json.JSONDecoder()
-
-    candidates = [html_text]
-    if '\\"full_text\\"' in html_text:
-        unescaped = html_text.replace('\\"', '"').replace('\\\\n', '\\n').replace('\\\\/', '/')
-        candidates.append(unescaped)
-
-    for text in candidates:
-        last_end = 0
-        for m in re.finditer(r'"instructions"\s*:\s*\[', text):
-            pos = m.start()
-            if pos < last_end:
-                continue
-            brace_start = text.rfind("{", max(0, pos - 600), pos)
-            if brace_start != -1:
-                try:
-                    obj, end_idx = decoder.raw_decode(text, brace_start)
-                    for tw in parse_list_response(obj):
-                        if tw["tweet_id"] not in seen_ids:
-                            seen_ids.add(tw["tweet_id"])
-                            results.append(tw)
-                    last_end = end_idx
-                except Exception:
-                    pass
-
-        if not results:
-            last_end = 0
-            for m in re.finditer(r'"__typename"\s*:\s*"Tweet(?:WithVisibilityResults)?"', text):
-                pos = m.start()
-                if pos < last_end:
-                    continue
-                brace_start = text.rfind("{", max(0, pos - 80), pos)
-                if brace_start != -1:
-                    try:
-                        obj, end_idx = decoder.raw_decode(text, brace_start)
-                        tw = _extract_tweet_node(obj)
-                        if tw and tw["tweet_id"] not in seen_ids:
-                            seen_ids.add(tw["tweet_id"])
-                            results.append(tw)
-                            last_end = end_idx
-                    except Exception:
-                        pass
-        if results:
-            break
-    return results
+                _collect_instruction_lists(item, out)
 
 
 def parse_list_response(resp_json: dict) -> List[Dict[str, Any]]:
-    """从单次 X GraphQL 响应中提取标准化推文列表（兼容 ListLatestTweetsTimeline / TweetDetail / 新版 Relay 任意结构）。"""
+    """从单次 ListLatestTweetsTimeline 响应中提取标准化推文列表。"""
     results: List[Dict[str, Any]] = []
     if not isinstance(resp_json, dict):
         return results
@@ -350,8 +328,6 @@ def parse_list_response(resp_json: dict) -> List[Dict[str, Any]]:
     instructions = [inst for group in instruction_lists for inst in group if isinstance(inst, dict)]
 
     for inst in instructions:
-        if not isinstance(inst, dict):
-            continue
         for entry in inst.get("entries", []) or []:
             if not isinstance(entry, dict):
                 continue
@@ -376,139 +352,112 @@ def parse_list_response(resp_json: dict) -> List[Dict[str, Any]]:
                     if tw and tw["tweet_id"] not in seen_ids:
                         seen_ids.add(tw["tweet_id"])
                         results.append(tw)
-
-    if not results:
-        _collect_tweet_nodes_recursive(resp_json.get("data") or resp_json, results, seen_ids)
-
     return results
 
 
-def extract_tweets_from_dom(page) -> List[Dict[str, Any]]:
-    """最终兜底：从已渲染的页面 DOM (<article data-testid="tweet">) 提取推文，确保只要浏览器看得到推文就绝不返回 0 条。"""
-    js = r"""
-    () => {
-      const articles = Array.from(document.querySelectorAll('article[data-testid="tweet"]'));
-      const parseCount = (str) => {
-        if (!str) return 0;
-        const m = String(str).replace(/,/g, '').match(/([\d.]+)\s*([KMB万亿]?)/i);
-        if (!m) return 0;
-        let v = parseFloat(m[1]);
-        const u = (m[2] || '').toUpperCase();
-        if (u === 'K') v *= 1000;
-        else if (u === 'M') v *= 1000000;
-        else if (u === 'B') v *= 1000000000;
-        else if (u === '万') v *= 10000;
-        else if (u === '亿') v *= 100000000;
-        return Math.round(v);
-      };
-      const out = [];
-      for (const art of articles) {
-        const timeEl = art.querySelector('time');
-        const linkEl = timeEl ? timeEl.closest('a') : art.querySelector('a[href*="/status/"]');
-        const href = linkEl ? (linkEl.getAttribute('href') || '') : '';
-        const idMatch = href.match(/\/([^/]+)\/status\/(\d+)/);
-        if (!idMatch) continue;
-        const author = idMatch[1];
-        const tweet_id = idMatch[2];
-        const textEl = art.querySelector('[data-testid="tweetText"]');
-        const text = textEl ? textEl.innerText.trim() : '';
-        if (!text) continue;
-        const nameEl = art.querySelector('[data-testid="User-Name"] span');
-        const author_name = nameEl ? nameEl.innerText.trim() : author;
-        const published_at = timeEl ? (timeEl.getAttribute('datetime') || '') : '';
-        const socialCtx = art.querySelector('[data-testid="socialContext"]');
-        const is_retweet = !!(socialCtx && /repost|转帖|转推|retweet/i.test(socialCtx.innerText || ''));
-        const getMetric = (testid) => {
-          const el = art.querySelector(`[data-testid="${testid}"]`);
-          return el ? parseCount(el.getAttribute('aria-label') || el.innerText) : 0;
-        };
-        const replies = getMetric('reply');
-        const retweets = getMetric('retweet');
-        const likes = getMetric('like');
-        const bookmarks = getMetric('bookmark');
-        const analyticsLink = art.querySelector('a[href*="/analytics"]');
-        const views = analyticsLink ? parseCount(analyticsLink.getAttribute('aria-label') || analyticsLink.innerText) : 0;
-        const imgs = Array.from(art.querySelectorAll('[data-testid="tweetPhoto"] img')).map(img => ({
-          type: 'photo',
-          url: img.getAttribute('src') || ''
-        })).filter(m => m.url);
-        out.push({
-          tweet_id,
-          url: `https://x.com/${author}/status/${tweet_id}`,
-          author,
-          author_name,
-          published_at,
-          is_retweet,
-          text,
-          views,
-          likes,
-          bookmarks,
-          retweets,
-          replies,
-          media: imgs
-        });
-      }
-      return out;
-    }
-    """
+def extract_bottom_cursor(resp_json: dict) -> str:
+    """从 ListLatestTweetsTimeline 响应中提取下一页的 Bottom 游标。"""
+    if not isinstance(resp_json, dict):
+        return ""
+    instruction_lists: List[list] = []
+    _collect_instruction_lists(resp_json.get("data") or resp_json, instruction_lists)
+    for group in instruction_lists:
+        for inst in group:
+            if not isinstance(inst, dict):
+                continue
+            for entry in inst.get("entries", []) or []:
+                if not isinstance(entry, dict):
+                    continue
+                content = entry.get("content") or {}
+                if content.get("cursorType") == "Bottom" and content.get("value"):
+                    return str(content["value"]).strip()
+    return ""
+
+
+# ---------------- 凭证持久化与可选浏览器提参 ----------------
+
+
+def is_docker_env() -> bool:
+    return os.path.exists("/.dockerenv") or os.environ.get("DISPLAY") == ":99"
+
+
+def _mask_secret(val: str) -> str:
+    s = (val or "").strip()
+    if len(s) <= 8:
+        return "*" * len(s) if s else ""
+    return f"{s[:4]}...{s[-4:]}"
+
+
+def _load_auth_meta() -> Dict[str, Any]:
+    if os.path.exists(X_AUTH_META_FILE):
+        try:
+            with open(X_AUTH_META_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+    return {}
+
+
+def _save_auth_meta(updates: Dict[str, Any]):
+    os.makedirs(X_CONTEXT_DIR, exist_ok=True)
+    meta = _load_auth_meta()
+    meta.update(updates)
     try:
-        raw_items = page.evaluate(js) or []
+        with open(X_AUTH_META_FILE, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
     except Exception:
-        return []
-    out: List[Dict[str, Any]] = []
-    for it in raw_items:
-        likes = int(it.get("likes") or 0)
-        bookmarks = int(it.get("bookmarks") or 0)
-        views = int(it.get("views") or 0)
-        bookmark_ratio = round(bookmarks / likes, 3) if likes > 0 else 0.0
-        signal_tag = compute_signal_tag(bookmarks, bookmark_ratio, 0, 0.0)
-        text = it.get("text") or ""
-        if re.search(r"[\u3040-\u30ff]", text):
-            lang = "ja"
-        elif re.search(r"[\u4e00-\u9fff]", text):
-            lang = "zh"
-        else:
-            lang = "en"
-        out.append({
-            "tweet_id": str(it["tweet_id"]),
-            "url": it.get("url") or "",
-            "author": it.get("author") or "",
-            "author_name": it.get("author_name") or "",
-            "followers": 0,
-            "is_blue_verified": False,
-            "lang": lang,
-            "is_retweet": bool(it.get("is_retweet")),
-            "created_at": it.get("published_at") or "",
-            "published_at": it.get("published_at") or "",
-            "text": text,
-            "views": views,
-            "likes": likes,
-            "bookmarks": bookmarks,
-            "retweets": int(it.get("retweets") or 0),
-            "replies": int(it.get("replies") or 0),
-            "quotes": 0,
-            "bookmark_ratio": bookmark_ratio,
-            "viral_ratio": 0.0,
-            "signal_tag": signal_tag,
-            "media": it.get("media") or [],
-        })
-    return out
+        pass
+
+
+def load_x_credentials() -> Dict[str, str]:
+    meta = _load_auth_meta()
+    return {
+        "auth_token": str(meta.get("auth_token") or "").strip(),
+        "ct0": str(meta.get("ct0") or "").strip(),
+    }
+
+
+def save_x_credentials(auth_token: str, ct0: str) -> Dict[str, Any]:
+    at = (auth_token or "").strip()
+    c0 = (ct0 or "").strip()
+    if not at or not c0:
+        raise ValueError("auth_token 与 ct0 均不能为空。")
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _save_auth_meta({
+        "auth_token": at,
+        "ct0": c0,
+        "auth_state": "logged_in",
+        "last_verified_at": now_iso,
+        "last_error": "",
+    })
+    return {
+        "ok": True,
+        "auth_token_masked": _mask_secret(at),
+        "ct0_masked": _mask_secret(c0),
+    }
+
+
+def _extract_x_cookies_from_context(context) -> Dict[str, str]:
+    try:
+        cookies = context.cookies(["https://x.com", "https://twitter.com"])
+        out = {"auth_token": "", "ct0": ""}
+        for c in cookies:
+            name = c.get("name")
+            if name in out and c.get("value"):
+                out[name] = str(c["value"]).strip()
+        return out
+    except Exception:
+        return {"auth_token": "", "ct0": ""}
 
 
 class XProfileLock:
-    """跨进程/多线程独占文件锁，防止定时同步与手动登录并发访问同一 Chromium Profile。"""
+    """登录浏览器独占锁（纯协议采集无需持锁）。"""
 
-    def __init__(self, timeout_seconds: int = 180, log_func: Optional[Callable[[str], None]] = None):
+    def __init__(self, timeout_seconds: int = 30):
         self.timeout_seconds = timeout_seconds
-        self.log_func = log_func
         self._lock_file = None
-
-    def _log(self, msg: str):
-        if self.log_func:
-            try:
-                self.log_func(msg)
-            except Exception:
-                pass
 
     def __enter__(self):
         os.makedirs(X_CONTEXT_DIR, exist_ok=True)
@@ -534,9 +483,8 @@ class XProfileLock:
                         pass
                     self._lock_file = None
                 if time.time() - start > self.timeout_seconds:
-                    raise TimeoutError("等待 X 浏览器沙箱独占锁超时（可能有登录窗口或其他采集任务正在占用）。")
-                self._log("⏳ X 浏览器沙箱正在被占用，排队等待中...")
-                time.sleep(2.0)
+                    raise TimeoutError("等待 X 登录浏览器锁超时。")
+                time.sleep(1.5)
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         if self._lock_file:
@@ -557,54 +505,8 @@ class XProfileLock:
                 self._lock_file = None
 
 
-def _save_auth_meta(updates: Dict[str, Any]):
-    os.makedirs(X_CONTEXT_DIR, exist_ok=True)
-    meta = _load_auth_meta()
-    meta.update(updates)
-    try:
-        with open(X_AUTH_META_FILE, "w", encoding="utf-8") as f:
-            json.dump(meta, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
-
-
-def _load_auth_meta() -> Dict[str, Any]:
-    if os.path.exists(X_AUTH_META_FILE):
-        try:
-            with open(X_AUTH_META_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
-        except Exception:
-            pass
-    return {}
-
-
-def is_docker_env() -> bool:
-    """判断当前是否运行在 Docker + noVNC 容器环境中。"""
-    return os.path.exists("/.dockerenv") or os.environ.get("DISPLAY") == ":99"
-
-
-def _has_x_auth_cookie(context) -> bool:
-    """通过 Playwright 上下文真实检测是否存在 X 登录核心 Cookie (auth_token)。"""
-    try:
-        cookies = context.cookies(["https://x.com", "https://twitter.com"])
-        return any(c.get("name") == "auth_token" and bool(c.get("value")) for c in cookies)
-    except Exception:
-        return False
-
-
-def _has_profile_cookies() -> bool:
-    candidates = [
-        os.path.join(X_CONTEXT_DIR, "Default", "Cookies"),
-        os.path.join(X_CONTEXT_DIR, "Default", "Network", "Cookies"),
-        os.path.join(X_CONTEXT_DIR, "Cookies"),
-    ]
-    return any(os.path.exists(p) and os.path.getsize(p) > 0 for p in candidates)
-
-
 class XLoginBrowserManager:
-    """管理 Docker noVNC (DISPLAY=:99) 下的 X 手动登录有头浏览器会话。"""
+    """可选：在本地桌面或 Docker noVNC 中打开浏览器登录 X，并自动提取 auth_token + ct0 供纯协议引擎使用。"""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -620,27 +522,29 @@ class XLoginBrowserManager:
 
     def get_status(self) -> Dict[str, Any]:
         meta = _load_auth_meta()
-        has_cookies = _has_profile_cookies()
-        state = meta.get("auth_state") or "not_logged_in"
-        if not has_cookies and state == "logged_in":
+        creds = load_x_credentials()
+        has_creds = bool(creds["auth_token"] and creds["ct0"])
+        state = "logged_in" if has_creds and meta.get("auth_state") != "auth_required" else (
+            meta.get("auth_state") or "not_logged_in"
+        )
+        if not has_creds and state == "logged_in":
             state = "not_logged_in"
         return {
             "auth_state": state,
-            "has_profile": has_cookies,
+            "has_credentials": has_creds,
+            "auth_token_masked": _mask_secret(creds["auth_token"]),
+            "ct0_masked": _mask_secret(creds["ct0"]),
             "is_docker": is_docker_env(),
             "login_browser_open": self.is_running(),
             "last_verified_at": meta.get("last_verified_at", ""),
-            "last_login_opened_at": self._started_at or meta.get("last_login_opened_at", ""),
             "last_error": self._last_error or meta.get("last_error", ""),
-            "context_dir": X_CONTEXT_DIR,
         }
 
     def open_browser(self, proxy_url: str = "", target_url: str = "https://x.com/login") -> Dict[str, Any]:
-        in_docker = is_docker_env()
-        place_hint = "远程桌面" if in_docker else "本机桌面"
+        place_hint = "远程桌面" if is_docker_env() else "本机桌面"
         with self._lock:
             if self._running and self._thread and self._thread.is_alive():
-                return {"ok": True, "already_open": True, "message": f"X 登录浏览器已在{place_hint}打开，请前往完成登录。"}
+                return {"ok": True, "already_open": True, "message": f"X 登录浏览器已在{place_hint}打开。"}
             self._stop_event.clear()
             self._last_error = ""
             self._running = True
@@ -652,8 +556,11 @@ class XLoginBrowserManager:
                 name="x-login-browser",
             )
             self._thread.start()
-        _save_auth_meta({"last_login_opened_at": self._started_at, "last_error": ""})
-        return {"ok": True, "already_open": False, "message": f"已在{place_hint}启动 X 登录浏览器，登录完成后请点击“关闭并保存登录态”。"}
+        return {
+            "ok": True,
+            "already_open": False,
+            "message": f"已在{place_hint}启动 X 登录浏览器，登录后会自动提取 auth_token 与 ct0，点“关闭并保存”即可。",
+        }
 
     def close_browser(self) -> Dict[str, Any]:
         self._stop_event.set()
@@ -662,16 +569,16 @@ class XLoginBrowserManager:
             t.join(timeout=8.0)
         with self._lock:
             self._running = False
-        meta = _load_auth_meta()
-        if meta.get("auth_state") == "logged_in":
-            return {"ok": True, "message": "已关闭 X 登录浏览器，检测到 X 登录态已保存。"}
-        return {"ok": True, "message": "已关闭 X 登录浏览器（未检测到 X 登录 Cookie auth_token，请确认已成功登录 X）。"}
+        creds = load_x_credentials()
+        if creds["auth_token"] and creds["ct0"]:
+            return {"ok": True, "message": "已关闭登录浏览器并自动提取保存 auth_token 与 ct0！"}
+        return {"ok": True, "message": "已关闭浏览器（尚未检测到完整 auth_token/ct0，可直接手动粘贴凭证或重试登录）。"}
 
     def _run_browser_loop(self, proxy_url: str, target_url: str):
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
-            self._last_error = "缺少 playwright 依赖，请先安装 playwright。"
+            self._last_error = "缺少 playwright 依赖，可直接手动粘贴 auth_token 与 ct0。"
             with self._lock:
                 self._running = False
             return
@@ -700,27 +607,18 @@ class XLoginBrowserManager:
                         page = context.pages[0] if context.pages else context.new_page()
                         page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
 
-                        # 等待用户主动关闭或通过 API 发出关闭信号（最多挂起 15 分钟自动回收）
                         deadline = time.time() + 900
                         while not self._stop_event.is_set() and time.time() < deadline:
                             if not context.pages:
                                 break
-                            if _has_x_auth_cookie(context):
-                                _save_auth_meta({
-                                    "auth_state": "logged_in",
-                                    "last_verified_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                                    "last_error": "",
-                                })
+                            creds = _extract_x_cookies_from_context(context)
+                            if creds["auth_token"] and creds["ct0"]:
+                                save_x_credentials(creds["auth_token"], creds["ct0"])
                             time.sleep(1.5)
-                        # 关闭前做最后一次真实 Cookie 校验
-                        if _has_x_auth_cookie(context):
-                            _save_auth_meta({
-                                "auth_state": "logged_in",
-                                "last_verified_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                                "last_error": "",
-                            })
-                        else:
-                            _save_auth_meta({"auth_state": "not_logged_in"})
+
+                        creds = _extract_x_cookies_from_context(context)
+                        if creds["auth_token"] and creds["ct0"]:
+                            save_x_credentials(creds["auth_token"], creds["ct0"])
                     finally:
                         try:
                             context.close()
@@ -737,58 +635,33 @@ class XLoginBrowserManager:
 x_login_manager = XLoginBrowserManager()
 
 
-DEFAULT_API_KEYWORDS = ["ListLatestTweetsTimeline", "TweetDetail"]
+# ---------------- 纯 HTTP 协议采集引擎 ----------------
 
 
 def crawl_x_list(
     list_url_or_id: str,
     proxy_url: str = "",
-    max_scrolls: int = 6,
-    scroll_count_min: Optional[int] = None,
-    scroll_count_max: Optional[int] = None,
-    scroll_px_min: int = 1500,
-    scroll_px_max: int = 2400,
+    page_count_min: int = 2,
+    page_count_max: int = 4,
+    query_id: str = DEFAULT_LIST_QUERY_ID,
     existing_ids: Optional[Iterable[str]] = None,
     stop_after_existing: int = 15,
-    headless: bool = True,
-    api_keywords: Optional[Iterable[str]] = None,
     log_func: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """
-    通过 Playwright 持久化上下文采集单个 X List 的最新推文。
-    返回结构：
-    {
-      "ok": bool,
-      "status": "ok" | "auth_required" | "error",
-      "list_id": str,
-      "tweets": list[dict],
-      "scrolls_done": int,
-      "responses_captured": int,
-      "error": str
-    }
+    纯 HTTP 协议直调 X GraphQL (`ListLatestTweetsTimeline`) 采集单个 List。
+    免开浏览器、免滚屏，使用 Bottom 游标翻页并支持增量早停。
     """
     list_id = extract_list_id(list_url_or_id)
-    target_url = normalize_list_url(list_url_or_id)
-    if not list_id or not target_url:
+    if not list_id:
         return {
             "ok": False,
             "status": "error",
             "list_id": list_id,
             "tweets": [],
-            "scrolls_done": 0,
+            "pages_done": 0,
             "responses_captured": 0,
             "error": f"无效的 X List 地址或 ID: {list_url_or_id}",
-        }
-
-    if x_login_manager.is_running():
-        return {
-            "ok": False,
-            "status": "error",
-            "list_id": list_id,
-            "tweets": [],
-            "scrolls_done": 0,
-            "responses_captured": 0,
-            "error": "当前正打开 X 登录浏览器，请先完成登录并点击“关闭并保存登录态”后再同步。",
         }
 
     def _log(msg: str):
@@ -798,275 +671,178 @@ def crawl_x_list(
             except Exception:
                 pass
 
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
+    creds = load_x_credentials()
+    auth_token = creds["auth_token"]
+    ct0 = creds["ct0"]
+    if not auth_token or not ct0:
+        err_msg = "尚未配置 X 凭证（auth_token / ct0），请在右侧粘贴凭证或打开浏览器登录自动提取。"
+        _save_auth_meta({"auth_state": "auth_required", "last_error": err_msg})
         return {
             "ok": False,
-            "status": "error",
+            "status": "auth_required",
             "list_id": list_id,
             "tweets": [],
-            "scrolls_done": 0,
+            "pages_done": 0,
             "responses_captured": 0,
-            "error": "缺少 playwright 依赖，请先安装 playwright。",
+            "error": err_msg,
         }
 
+    qid = (query_id or DEFAULT_LIST_QUERY_ID).strip() or DEFAULT_LIST_QUERY_ID
+    endpoint = f"https://x.com/i/api/graphql/{qid}/ListLatestTweetsTimeline"
+    proxies = _build_requests_proxies(proxy_url)
+
+    p_min = max(1, min(30, int(page_count_min or 2)))
+    p_max = max(p_min, min(30, int(page_count_max or p_min)))
+    target_pages = random.randint(p_min, p_max)
+
+    cookies = {"auth_token": auth_token, "ct0": ct0}
+    headers = {
+        "accept": "*/*",
+        "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "authorization": X_PUBLIC_BEARER,
+        "content-type": "application/json",
+        "referer": f"https://x.com/i/lists/{list_id}",
+        "user-agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+        ),
+        "x-csrf-token": ct0,
+        "x-twitter-active-user": "yes",
+        "x-twitter-auth-type": "OAuth2Session",
+    }
+
     known_ids: Set[str] = set(str(x) for x in (existing_ids or []))
-    target_keywords = [str(k).strip() for k in (api_keywords or DEFAULT_API_KEYWORDS) if str(k).strip()]
-    if not target_keywords:
-        target_keywords = list(DEFAULT_API_KEYWORDS)
-    seen_graphql_ops: List[str] = []
     deduped: Dict[str, Dict[str, Any]] = {}
-    responses_captured = 0
     consecutive_existing = 0
-    scrolls_done = 0
-    proxy_cfg = build_playwright_proxy(proxy_url)
+    pages_done = 0
+    cursor = ""
+
+    _log(
+        f"⚡ 启动纯协议采集 List {list_id} "
+        f"(proxy={'已配置' if proxies else '直连'}, 计划翻页={target_pages}页[{p_min}-{p_max}], queryId={qid})"
+    )
 
     try:
-        with XProfileLock(timeout_seconds=180, log_func=_log):
-            os.makedirs(X_CONTEXT_DIR, exist_ok=True)
-            with sync_playwright() as p:
-                launch_kwargs: Dict[str, Any] = {
-                    "user_data_dir": X_CONTEXT_DIR,
-                    "headless": headless,
-                    "viewport": {"width": 1280, "height": 900},
-                    "args": [
-                        "--no-sandbox",
-                        "--disable-dev-shm-usage",
-                        "--disable-blink-features=AutomationControlled",
-                    ],
+        for page_idx in range(1, target_pages + 1):
+            variables: Dict[str, Any] = {"listId": list_id, "count": 20}
+            if cursor:
+                variables["cursor"] = cursor
+
+            resp = requests.get(
+                endpoint,
+                params={
+                    "variables": json.dumps(variables, separators=(",", ":")),
+                    "features": DEFAULT_LIST_FEATURES,
+                },
+                cookies=cookies,
+                headers=headers,
+                proxies=proxies,
+                timeout=20,
+            )
+
+            if resp.status_code in (401, 403):
+                err_msg = f"X 凭证失效或被拒绝 (HTTP {resp.status_code})，请重新提取或粘贴最新 auth_token / ct0。"
+                _save_auth_meta({"auth_state": "auth_required", "last_error": err_msg})
+                return {
+                    "ok": False,
+                    "status": "auth_required",
+                    "list_id": list_id,
+                    "tweets": list(deduped.values()),
+                    "pages_done": pages_done,
+                    "responses_captured": pages_done,
+                    "error": err_msg,
                 }
-                if proxy_cfg:
-                    launch_kwargs["proxy"] = proxy_cfg
 
-                # 计算本次计划下拉次数与幅度范围
-                c_min = max(1, min(50, int(scroll_count_min if scroll_count_min is not None else (max_scrolls or 6))))
-                c_max = max(c_min, min(50, int(scroll_count_max if scroll_count_max is not None else c_min)))
-                px_min = max(200, min(8000, int(scroll_px_min or 1500)))
-                px_max = max(px_min, min(8000, int(scroll_px_max or 2400)))
-                target_scrolls = random.randint(c_min, c_max)
+            if resp.status_code == 404:
+                err_msg = f"接口返回 404，可能是 GraphQL queryId ({qid}) 已被 X 轮换，请在右侧配置栏更新 queryId。"
+                return {
+                    "ok": False,
+                    "status": "error",
+                    "list_id": list_id,
+                    "tweets": list(deduped.values()),
+                    "pages_done": pages_done,
+                    "responses_captured": pages_done,
+                    "error": err_msg,
+                }
 
-                _log(
-                    f"🚀 启动 X 持久化浏览器采集 List {list_id} "
-                    f"(proxy={'已配置' if proxy_cfg else '直连'}, 计划下拉={target_scrolls}次[{c_min}-{c_max}], "
-                    f"幅度={px_min}-{px_max}px, 监听接口={','.join(target_keywords)})"
-                )
-                context = p.chromium.launch_persistent_context(**launch_kwargs)
-                try:
-                    page = context.pages[0] if context.pages else context.new_page()
+            if resp.status_code == 429:
+                err_msg = "触发 X 接口频率限制 (HTTP 429)，已保留已拉取数据，建议稍后再同步。"
+                _log(f"⚠️ {err_msg}")
+                if deduped:
+                    break
+                return {
+                    "ok": False,
+                    "status": "error",
+                    "list_id": list_id,
+                    "tweets": [],
+                    "pages_done": pages_done,
+                    "responses_captured": pages_done,
+                    "error": err_msg,
+                }
 
-                    def _on_response(response):
-                        nonlocal responses_captured, consecutive_existing
-                        if response.request.method == "OPTIONS":
-                            return
-                        url = response.url or ""
-                        is_graphql = "/graphql/" in url
-                        if is_graphql:
-                            op_match = re.search(r"/graphql/[^/]+/([^/?]+)", url)
-                            if op_match:
-                                op_name = op_match.group(1)
-                                if op_name not in seen_graphql_ops:
-                                    seen_graphql_ops.append(op_name)
-                        # 通用自动嗅探：命中的自定义关键词 OR 任意 200 JSON GraphQL 响应都尝试解析（无关接口会返回 [] 自动跳过）
-                        matched_kw = any(kw in url for kw in target_keywords)
-                        if not matched_kw and not is_graphql:
-                            return
-                        if response.status != 200:
-                            return
-                        ctype = (response.headers.get("content-type") or "").lower()
-                        if ctype and "json" not in ctype and "javascript" not in ctype:
-                            return
-                        try:
-                            data = response.json()
-                        except Exception:
-                            return
-                        parsed = parse_list_response(data)
-                        if not parsed:
-                            return
-                        responses_captured += 1
-                        for tw in parsed:
-                            tid = tw["tweet_id"]
-                            if tid in known_ids and tid not in deduped:
-                                consecutive_existing += 1
-                            elif tid not in known_ids:
-                                consecutive_existing = 0
-                            deduped[tid] = tw
-                        op_tag = url.split("/graphql/")[-1].split("?")[0].split("/")[-1] if is_graphql else "matched"
-                        _log(f"📦 拦截第 {responses_captured} 个有效包 [{op_tag}]，解析 {len(parsed)} 条，累计去重 {len(deduped)} 条")
+            if resp.status_code != 200:
+                err_msg = f"X 接口返回异常 HTTP {resp.status_code}: {resp.text[:200]}"
+                return {
+                    "ok": False,
+                    "status": "error",
+                    "list_id": list_id,
+                    "tweets": list(deduped.values()),
+                    "pages_done": pages_done,
+                    "responses_captured": pages_done,
+                    "error": err_msg,
+                }
 
-                    page.on("response", _on_response)
-                    page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
+            data = resp.json()
+            parsed = parse_list_response(data)
+            pages_done += 1
+            prev_total = len(deduped)
+            for tw in parsed:
+                tid = tw["tweet_id"]
+                if tid in known_ids and tid not in deduped:
+                    consecutive_existing += 1
+                elif tid not in known_ids:
+                    consecutive_existing = 0
+                deduped[tid] = tw
 
-                    # 等待首屏渲染完成（最多 10s，一旦拦到接口响应即提前结束等待；首屏若走 SSR 直出则不提前报错，继续提取 SSR 并滚动翻页）
-                    wait_deadline = time.time() + 10.0
-                    while time.time() < wait_deadline and responses_captured == 0:
-                        cur_url = (page.url or "").lower()
-                        if "/i/flow/login" in cur_url or cur_url.endswith("/login"):
-                            _save_auth_meta({"auth_state": "auth_required", "last_error": "X 登录态已失效"})
-                            return {
-                                "ok": False,
-                                "status": "auth_required",
-                                "list_id": list_id,
-                                "tweets": [],
-                                "scrolls_done": 0,
-                                "responses_captured": 0,
-                                "error": f"X 登录态已失效或未登录，请点击“{'在远程桌面登录 X' if is_docker_env() else '打开本机浏览器登录 X'}”重新登录。",
-                            }
-                        page.wait_for_timeout(500)
+            added_this_page = len(deduped) - prev_total
+            _log(f"📦 第 {page_idx}/{target_pages} 页：解析 {len(parsed)} 条，本页新增 {added_this_page} 条，累计去重 {len(deduped)} 条")
 
-                    # 尝试从首屏 SSR HTML 中提取内嵌推文（适配 X 新版首屏 SSR 直出不发 ListLatestTweetsTimeline 的场景）
-                    try:
-                        ssr_tweets = parse_ssr_html_tweets(page.content())
-                        if ssr_tweets:
-                            for tw in ssr_tweets:
-                                tid = tw["tweet_id"]
-                                if tid in known_ids and tid not in deduped:
-                                    consecutive_existing += 1
-                                elif tid not in known_ids:
-                                    consecutive_existing = 0
-                                deduped[tid] = tw
-                            _log(f"📄 从首屏 SSR HTML 解析出 {len(ssr_tweets)} 条推文，累计去重 {len(deduped)} 条")
-                    except Exception:
-                        pass
+            if stop_after_existing > 0 and consecutive_existing >= stop_after_existing:
+                _log(f"🛑 连续命中 {consecutive_existing} 条已入库推文，触发增量早停。")
+                break
 
-                    # 首屏 DOM 预抓取（防止虚拟滚动向下翻页后销毁首屏节点）
-                    try:
-                        init_dom = extract_tweets_from_dom(page)
-                        init_dom_added = 0
-                        for tw in init_dom:
-                            tid = tw["tweet_id"]
-                            if tid not in deduped:
-                                deduped[tid] = tw
-                                init_dom_added += 1
-                        if init_dom_added > 0:
-                            _log(f"🧩 首屏 DOM 兜底补充 {init_dom_added} 条可见推文，累计去重 {len(deduped)} 条")
-                    except Exception:
-                        pass
+            next_cursor = extract_bottom_cursor(data)
+            if not next_cursor or next_cursor == cursor or added_this_page == 0:
+                _log("🛑 已到达列表末尾或无新增推文，结束翻页。")
+                break
+            cursor = next_cursor
 
-                    # 登录态预检：未登录时直接中断，避免无意义滚动
-                    cur_url_pre = (page.url or "").strip()
-                    if not _has_x_auth_cookie(context) or "/login" in cur_url_pre.lower() or "/i/flow/login" in cur_url_pre.lower():
-                        err_text = "未检测到有效 X 登录态（auth_token 缺失或已跳转登录页），请先打开浏览器登录 X 后再同步。"
-                        _save_auth_meta({"auth_state": "auth_required", "last_error": err_text})
-                        return {
-                            "ok": False,
-                            "status": "auth_required",
-                            "list_id": list_id,
-                            "tweets": [],
-                            "scrolls_done": 0,
-                            "responses_captured": 0,
-                            "error": err_text,
-                        }
+            if page_idx < target_pages:
+                time.sleep(random.uniform(1.2, 2.5))
 
-                    # 模拟人工滚动触发游标分页 + 增量早停（先将鼠标移至视口中央并结合 window.scrollBy，确保 Docker Xvfb 必定滚屏）
-                    empty_scroll_streak = 0
-                    safe_max_scrolls = target_scrolls
-                    try:
-                        page.mouse.move(640, 450)
-                    except Exception:
-                        pass
-
-                    for step in range(safe_max_scrolls):
-                        if stop_after_existing > 0 and consecutive_existing >= stop_after_existing:
-                            _log(f"🛑 连续命中 {consecutive_existing} 条已入库推文，触发增量早停。")
-                            break
-
-                        prev_count = len(deduped)
-                        scroll_px = random.randint(px_min, px_max)
-                        try:
-                            page.mouse.wheel(0, scroll_px)
-                        except Exception:
-                            pass
-                        try:
-                            page.evaluate(
-                                f"""() => {{
-                                    window.scrollBy(0, {scroll_px});
-                                    if (document.scrollingElement) document.scrollingElement.scrollTop += {scroll_px};
-                                    for (const el of document.querySelectorAll('main, [role="main"], div')) {{
-                                        const st = getComputedStyle(el);
-                                        if ((st.overflowY === 'auto' || st.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 200) {{
-                                            el.scrollTop += {scroll_px};
-                                        }}
-                                    }}
-                                }}"""
-                            )
-                        except Exception:
-                            pass
-                        scrolls_done += 1
-                        _log(f"⬇️ 第 {scrolls_done}/{safe_max_scrolls} 次向下滚动 ({scroll_px}px)...")
-                        page.wait_for_timeout(random.randint(2200, 3500))
-
-                        # 每滚一屏顺带用 DOM 提取补全尚未被 JSON 拦截到的可见推文（确保新版 Next.js/Relay 也能完整抓取翻页内容）
-                        dom_tweets = extract_tweets_from_dom(page)
-                        dom_added = 0
-                        for tw in dom_tweets:
-                            tid = tw["tweet_id"]
-                            if tid not in deduped:
-                                deduped[tid] = tw
-                                dom_added += 1
-                                if tid in known_ids:
-                                    consecutive_existing += 1
-                                else:
-                                    consecutive_existing = 0
-                        if dom_added > 0:
-                            _log(f"🧩 DOM 兜底补充 {dom_added} 条可见推文，累计去重 {len(deduped)} 条")
-
-                        if len(deduped) == prev_count:
-                            empty_scroll_streak += 1
-                            if empty_scroll_streak >= 2:
-                                _log("🛑 连续 2 次滚动无新增推文，结束分页。")
-                                break
-                        else:
-                            empty_scroll_streak = 0
-
-                    if responses_captured == 0 and len(deduped) == 0:
-                        cur_url = (page.url or "").strip()
-                        seen_hint = f"；页面实际出现过的 GraphQL 接口：{', '.join(seen_graphql_ops[:15])}" if seen_graphql_ops else ""
-                        err_text = (
-                            f"滚动 {scrolls_done} 次后仍未拦截到目标接口 ({', '.join(target_keywords)}) 且首屏未解析到推文"
-                            f"（当前页面：{cur_url or '未知'}）{seen_hint}。可在右侧配置栏修改「拦截接口关键词」后重试。"
-                        )
-                        return {
-                            "ok": False,
-                            "status": "error",
-                            "list_id": list_id,
-                            "tweets": [],
-                            "scrolls_done": scrolls_done,
-                            "responses_captured": 0,
-                            "error": err_text,
-                        }
-
-                    if responses_captured > 0 or len(deduped) > 0:
-                        _save_auth_meta({
-                            "auth_state": "logged_in",
-                            "last_verified_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                            "last_error": "",
-                        })
-
-                    return {
-                        "ok": True,
-                        "status": "ok",
-                        "list_id": list_id,
-                        "tweets": list(deduped.values()),
-                        "scrolls_done": scrolls_done,
-                        "responses_captured": responses_captured,
-                        "error": "",
-                    }
-                finally:
-                    try:
-                        context.close()
-                    except Exception:
-                        pass
+        _save_auth_meta({
+            "auth_state": "logged_in",
+            "last_verified_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "last_error": "",
+        })
+        return {
+            "ok": True,
+            "status": "ok",
+            "list_id": list_id,
+            "tweets": list(deduped.values()),
+            "pages_done": pages_done,
+            "responses_captured": pages_done,
+            "error": "",
+        }
     except Exception as exc:
-        err_msg = str(exc)
-        _log(f"❌ 采集 List {list_id} 异常: {err_msg}")
+        err_msg = f"纯协议采集异常: {exc}"
+        _log(f"❌ {err_msg}")
         return {
             "ok": False,
             "status": "error",
             "list_id": list_id,
             "tweets": list(deduped.values()),
-            "scrolls_done": scrolls_done,
-            "responses_captured": responses_captured,
+            "pages_done": pages_done,
+            "responses_captured": pages_done,
             "error": err_msg,
         }
-

@@ -1150,3 +1150,17 @@
 * **问题现象**：点击「保存定时策略」按钮时请求 `PUT /api/x-lists/schedule` 返回 `404 (Not Found)`。
 * **主要根源**：`web/backend/routers/x_lists.py` 中动态路径 `@router.put("/{list_id}")` 定义在静态路径 `@router.put("/schedule")` 之前，FastAPI 按注册顺序把 `"schedule"` 当作 `list_id` 查库，查无此 List 遂抛 404。
 * **解决方案**：将 `@router.get("/schedule")` 与 `@router.put("/schedule")` 移至 `@router.put("/{list_id}")` 之前，确保静态路径优先匹配。
+
+
+---
+
+## Bug: Docker 下 X 新版 Next.js/Relay 首屏 SSR 无法通过 `page.content()` 抓取且 DOM 移除了 `data-testid="tweet"`
+
+* **发生时间**：2026-12-08
+* **问题现象**：离线用 `首屏.md`（DevTools 原始 HTTP Response）跑 `parse_ssr_html_tweets()` 能解析 88 条完整推文，但在 Docker 实网 Playwright 里调用 `page.content()` 和 `extract_tweets_from_dom()` 仍返回 0 条。
+* **主要根源**：
+  1. `page.content()` 返回的是 Next.js/React 完成 Hydration **之后**的 DOM 序列化结果，此时内嵌推文 JSON 的 `<script>` 已被框架消费/移除，不再保留原始 HTTP 响应里的完整 payload；
+  2. X 新版 Next.js 重写版移除了旧版 DOM 属性 `data-testid="tweet"` 与 `data-testid="tweetText"`（实查 `首屏.md` 中两者出现次数均为 `0`，仅保留 `<article>`）。
+* **解决方案**：
+  1. 在 `scripts/x_list_crawler.py` 中直接拦截并读取原始 HTTP 响应体：`doc_resp = page.goto(...)` 的 `doc_resp.text()` 以及 `_on_response` 中匹配 `/lists/{list_id}` 的 `text/html` / `text/x-component` 原始响应，直接送入 `parse_ssr_html_tweets()`；
+  2. 升级 `extract_tweets_from_dom()`，当 `article[data-testid="tweet"]` 为空时自动降级匹配包含 `a[href*="/status/"]` 的 `<article>` 元素。

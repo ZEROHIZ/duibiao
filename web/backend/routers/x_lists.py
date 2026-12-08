@@ -42,9 +42,11 @@ except ImportError:
     from services.task_logger import create_task_run, finish_task_run
 
 from x_list_crawler import (
+    DEFAULT_LIST_QUERY_ID,
     crawl_x_list,
     extract_list_id,
     normalize_list_url,
+    save_x_credentials,
     x_login_manager,
 )
 
@@ -59,11 +61,9 @@ DEFAULT_X_SCHEDULE = {
     "x_list_daily_times": ["08:30", "14:00", "21:00"],
     "x_list_interval_hours": 4,
     "x_list_stop_after_existing": 15,
-    "x_list_api_keywords": ["ListLatestTweetsTimeline", "TweetDetail"],
-    "x_list_scroll_count_min": 4,
-    "x_list_scroll_count_max": 8,
-    "x_list_scroll_px_min": 1500,
-    "x_list_scroll_px_max": 2400,
+    "x_list_query_id": DEFAULT_LIST_QUERY_ID,
+    "x_list_page_count_min": 2,
+    "x_list_page_count_max": 4,
 }
 
 router = APIRouter(prefix="/api/x-lists", tags=["X Overseas Intelligence"])
@@ -97,11 +97,14 @@ class XScheduleUpdate(BaseModel):
     x_list_daily_times: List[str] = Field(default_factory=lambda: ["08:30", "14:00", "21:00"])
     x_list_interval_hours: int = 4
     x_list_stop_after_existing: int = 15
-    x_list_api_keywords: List[str] = Field(default_factory=lambda: ["ListLatestTweetsTimeline", "TweetDetail"])
-    x_list_scroll_count_min: int = 4
-    x_list_scroll_count_max: int = 8
-    x_list_scroll_px_min: int = 1500
-    x_list_scroll_px_max: int = 2400
+    x_list_query_id: str = DEFAULT_LIST_QUERY_ID
+    x_list_page_count_min: int = 2
+    x_list_page_count_max: int = 4
+
+
+class XCredentialsUpdate(BaseModel):
+    auth_token: str = Field(..., description="X Cookie auth_token")
+    ct0: str = Field(..., description="X Cookie ct0")
 
 
 class XTweetStatusUpdate(BaseModel):
@@ -205,20 +208,6 @@ def _normalize_daily_times(raw_times: Any) -> List[str]:
     return sorted(valid) or ["08:30", "14:00", "21:00"]
 
 
-def _normalize_api_keywords(raw_keywords: Any) -> List[str]:
-    if isinstance(raw_keywords, str):
-        parts = [p.strip() for p in re.split(r"[,，\s]+", raw_keywords) if p.strip()]
-    elif isinstance(raw_keywords, list):
-        parts = [str(p).strip() for p in raw_keywords if str(p).strip()]
-    else:
-        parts = []
-    dedup = []
-    for item in parts:
-        if item not in dedup:
-            dedup.append(item)
-    return dedup or list(DEFAULT_X_SCHEDULE["x_list_api_keywords"])
-
-
 def _get_schedule_settings() -> Dict[str, Any]:
     cfg = _load_config()
     mode = str(cfg.get("x_list_schedule_mode") or DEFAULT_X_SCHEDULE["x_list_schedule_mode"]).strip()
@@ -233,32 +222,23 @@ def _get_schedule_settings() -> Dict[str, Any]:
     except Exception:
         stop_after = 15
     try:
-        sc_min = max(1, min(50, int(cfg.get("x_list_scroll_count_min", 4))))
+        p_min = max(1, min(30, int(cfg.get("x_list_page_count_min", 2))))
     except Exception:
-        sc_min = 4
+        p_min = 2
     try:
-        sc_max = max(sc_min, min(50, int(cfg.get("x_list_scroll_count_max", 8))))
+        p_max = max(p_min, min(30, int(cfg.get("x_list_page_count_max", 4))))
     except Exception:
-        sc_max = max(sc_min, 8)
-    try:
-        px_min = max(200, min(8000, int(cfg.get("x_list_scroll_px_min", 1500))))
-    except Exception:
-        px_min = 1500
-    try:
-        px_max = max(px_min, min(8000, int(cfg.get("x_list_scroll_px_max", 2400))))
-    except Exception:
-        px_max = max(px_min, 2400)
+        p_max = max(p_min, 4)
+    query_id = str(cfg.get("x_list_query_id") or DEFAULT_LIST_QUERY_ID).strip() or DEFAULT_LIST_QUERY_ID
     return {
         "x_list_sync_enabled": bool(cfg.get("x_list_sync_enabled", True)),
         "x_list_schedule_mode": mode,
         "x_list_daily_times": _normalize_daily_times(cfg.get("x_list_daily_times", DEFAULT_X_SCHEDULE["x_list_daily_times"])),
         "x_list_interval_hours": interval_hours,
         "x_list_stop_after_existing": stop_after,
-        "x_list_api_keywords": _normalize_api_keywords(cfg.get("x_list_api_keywords", DEFAULT_X_SCHEDULE["x_list_api_keywords"])),
-        "x_list_scroll_count_min": sc_min,
-        "x_list_scroll_count_max": sc_max,
-        "x_list_scroll_px_min": px_min,
-        "x_list_scroll_px_max": px_max,
+        "x_list_query_id": query_id,
+        "x_list_page_count_min": p_min,
+        "x_list_page_count_max": p_max,
     }
 
 
@@ -455,8 +435,8 @@ def _sync_single_list_sync(list_id: str, trigger: str = "manual") -> Dict[str, A
         task_type="x_list_sync",
         task_label=f"X List 采集 ({trigger})",
         target_name=f"{list_row['name']} ({list_id})",
-        engine="playwright",
-        input_data={"list_id": list_id, "url": list_row["url"], "max_scrolls": list_row["max_scrolls"]},
+        engine="x_protocol",
+        input_data={"list_id": list_id, "url": list_row["url"]},
         log_path=log_path,
     )
 
@@ -472,7 +452,6 @@ def _sync_single_list_sync(list_id: str, trigger: str = "manual") -> Dict[str, A
     cfg = _load_config()
     sched = _get_schedule_settings()
     proxy_url = str(cfg.get("proxy_url") or "").strip()
-    headless_mode = bool(cfg.get("headless", True))
 
     with _sync_lock:
         _is_syncing = True
@@ -488,15 +467,11 @@ def _sync_single_list_sync(list_id: str, trigger: str = "manual") -> Dict[str, A
             result = crawl_x_list(
                 list_url_or_id=list_row["url"],
                 proxy_url=proxy_url,
-                max_scrolls=int(list_row.get("max_scrolls") or 6),
-                scroll_count_min=sched["x_list_scroll_count_min"],
-                scroll_count_max=sched["x_list_scroll_count_max"],
-                scroll_px_min=sched["x_list_scroll_px_min"],
-                scroll_px_max=sched["x_list_scroll_px_max"],
+                page_count_min=sched["x_list_page_count_min"],
+                page_count_max=sched["x_list_page_count_max"],
+                query_id=sched["x_list_query_id"],
                 existing_ids=existing_ids,
                 stop_after_existing=sched["x_list_stop_after_existing"],
-                headless=headless_mode,
-                api_keywords=sched["x_list_api_keywords"],
                 log_func=_append_log,
             )
             now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -680,24 +655,31 @@ def get_schedule():
 @router.put("/schedule")
 def update_schedule(body: XScheduleUpdate):
     mode = body.x_list_schedule_mode if body.x_list_schedule_mode in ("daily_times", "interval_hours") else "daily_times"
-    sc_min = max(1, min(50, int(body.x_list_scroll_count_min or 4)))
-    sc_max = max(sc_min, min(50, int(body.x_list_scroll_count_max or sc_min)))
-    px_min = max(200, min(8000, int(body.x_list_scroll_px_min or 1500)))
-    px_max = max(px_min, min(8000, int(body.x_list_scroll_px_max or px_min)))
+    p_min = max(1, min(30, int(body.x_list_page_count_min or 2)))
+    p_max = max(p_min, min(30, int(body.x_list_page_count_max or p_min)))
+    query_id = (body.x_list_query_id or DEFAULT_LIST_QUERY_ID).strip() or DEFAULT_LIST_QUERY_ID
     updates = {
         "x_list_sync_enabled": bool(body.x_list_sync_enabled),
         "x_list_schedule_mode": mode,
         "x_list_daily_times": _normalize_daily_times(body.x_list_daily_times),
         "x_list_interval_hours": max(1, min(24, int(body.x_list_interval_hours or 4))),
         "x_list_stop_after_existing": max(0, min(100, int(body.x_list_stop_after_existing or 15))),
-        "x_list_api_keywords": _normalize_api_keywords(body.x_list_api_keywords),
-        "x_list_scroll_count_min": sc_min,
-        "x_list_scroll_count_max": sc_max,
-        "x_list_scroll_px_min": px_min,
-        "x_list_scroll_px_max": px_max,
+        "x_list_query_id": query_id,
+        "x_list_page_count_min": p_min,
+        "x_list_page_count_max": p_max,
     }
     _save_config_updates(updates)
     return {"ok": True, "schedule": _get_schedule_settings()}
+
+
+@router.post("/auth/credentials")
+def save_auth_credentials(body: XCredentialsUpdate):
+    """手动保存 X 协议凭证（auth_token + ct0），免开浏览器即可直接采集。"""
+    try:
+        res = save_x_credentials(body.auth_token, body.ct0)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {**res, "message": "X 协议凭证已保存！可直接点击同步。", "auth": x_login_manager.get_status()}
 
 
 @router.put("/{list_id}")

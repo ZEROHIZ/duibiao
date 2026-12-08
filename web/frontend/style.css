@@ -6769,3 +6769,17 @@ body {
     color: var(--ink-secondary);
     font-size: 0.85rem;
 }
+.x-cred-details {
+    margin-top: 0.75rem;
+    padding-top: 0.55rem;
+    border-top: 1px solid var(--border-primary);
+}
+.x-cred-details summary {
+    font-size: 0.78rem;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    user-select: none;
+}
+.x-cred-details summary:hover {
+    color: var(--accent-primary);
+}
