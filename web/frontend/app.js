@@ -1499,6 +1499,10 @@ async function fetchDashboardStats() {
             document.getElementById("stat-b-count").innerText = d.bloggers_count;
             document.getElementById("stat-n-count").innerText = d.niches_count !== undefined ? d.niches_count : d.news_count;
             document.getElementById("stat-t-count").innerText = d.trending_count;
+            const verEl = document.getElementById("app-version-badge");
+            if (verEl && d.app_version) {
+                verEl.innerText = `VERSION: ${d.app_version}`;
+            }
         }
     } catch (e) {
         console.error("Failed to fetch dashboard stats", e);

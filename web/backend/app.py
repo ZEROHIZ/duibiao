@@ -72,6 +72,29 @@ from services.biji_quota import (
     resolve_topic_for_account,
 )
 
+APP_VERSION = "V2.1.0"
+
+
+def _get_runtime_version() -> str:
+    """读取当前版本号及 Git 短哈希，便于在看板顶部确认 Docker/本地代码是否已更新到最新。"""
+    commit_short = ""
+    try:
+        head_file = os.path.join(ROOT_DIR, ".git", "HEAD")
+        if os.path.isfile(head_file):
+            with open(head_file, "r", encoding="utf-8", errors="ignore") as f:
+                ref = f.read().strip()
+            if ref.startswith("ref: "):
+                ref_path = os.path.join(ROOT_DIR, ".git", ref[5:].strip())
+                if os.path.isfile(ref_path):
+                    with open(ref_path, "r", encoding="utf-8", errors="ignore") as rf:
+                        commit_short = rf.read().strip()[:7]
+            elif len(ref) >= 7:
+                commit_short = ref[:7]
+    except Exception:
+        commit_short = ""
+    return f"{APP_VERSION} ({commit_short})" if commit_short else APP_VERSION
+
+
 app = FastAPI(title="博主蒸馏器 Web 看板", description="信息源监控仪表盘 API")
 
 # 挂载模块化子路由（AI 探索发散 / 抖音协议实搜 / CLI 诊断升级 / 协议库自动更新 / 飞书热点 / 我的账号选题工坊 / 全链路任务日志中心）
@@ -669,7 +692,8 @@ def get_dashboard_summary():
                 "news_count": news_count,
                 "niches_count": niches_count,
                 "bloggers_count": bloggers_count,
-                "trending_count": trending_count
+                "trending_count": trending_count,
+                "app_version": _get_runtime_version(),
             }
         }
     except Exception as e:
