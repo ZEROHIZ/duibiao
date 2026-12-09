@@ -1298,12 +1298,17 @@
                                             <span>开启定时 AI 分类打标（自动跳过已打标）</span>
                                         </label>
                                         <div class="form-group">
-                                            <label for="x-sched-ai-times">每日打标轮次时间（几个时间 = 每天几轮）</label>
+                                            <label for="x-sched-ai-times">定时触发时间（24h 制，逗号分隔）</label>
                                             <input type="text" id="x-sched-ai-times" value="09:00, 21:30" placeholder="09:00, 21:30">
                                         </div>
                                         <div class="form-group">
-                                            <label for="x-sched-ai-batch">每次打标条数（5–50，手动/定时共用）</label>
-                                            <input type="number" id="x-sched-ai-batch" min="5" max="50" value="20">
+                                            <label>每次触发轮数 × 每轮条数（例：2 轮 × 20 条 = 40 条）</label>
+                                            <div class="x-range-row">
+                                                <input type="number" id="x-sched-ai-rounds" min="1" max="10" value="2" aria-label="每次触发轮数" title="每次触发连续跑几轮">
+                                                <span class="x-range-sep">轮 ×</span>
+                                                <input type="number" id="x-sched-ai-batch" min="5" max="50" value="20" aria-label="每轮打标条数" title="每轮打标条数">
+                                                <span class="x-range-sep">条</span>
+                                            </div>
                                         </div>
                                     </div>
                                     <button type="submit" class="btn-secondary" style="width:100%;">保存协议与定时配置</button>
@@ -3056,7 +3061,7 @@
     <script src="modules/note_works.js?v=20261126_2"></script>
     <script src="modules/story_studio.js?v=20261201_1"></script>
     <script src="modules/prompts_ui.js?v=20261201_1"></script>
-    <script src="modules/x_lists.js?v=20261209_2"></script>
+    <script src="modules/x_lists.js?v=20261209_3"></script>
     <script src="app.js?v=20261207_1"></script>
 </body>
 

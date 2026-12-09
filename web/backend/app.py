@@ -2820,6 +2820,7 @@ DEFAULT_SETTINGS = {
     "x_list_page_count_max": 4,
     "x_list_ai_classify_enabled": False,
     "x_list_ai_classify_times": ["09:00", "21:30"],
+    "x_list_ai_classify_rounds": 2,
     "x_list_ai_classify_batch_size": 20
 }
 

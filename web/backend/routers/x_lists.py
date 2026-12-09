@@ -66,6 +66,7 @@ DEFAULT_X_SCHEDULE = {
     "x_list_page_count_max": 4,
     "x_list_ai_classify_enabled": False,
     "x_list_ai_classify_times": ["09:00", "21:30"],
+    "x_list_ai_classify_rounds": 2,
     "x_list_ai_classify_batch_size": 20,
 }
 
@@ -105,6 +106,7 @@ class XScheduleUpdate(BaseModel):
     x_list_page_count_max: int = 4
     x_list_ai_classify_enabled: bool = False
     x_list_ai_classify_times: List[str] = Field(default_factory=lambda: ["09:00", "21:30"])
+    x_list_ai_classify_rounds: int = 2
     x_list_ai_classify_batch_size: int = 20
 
 
@@ -254,6 +256,10 @@ def _get_schedule_settings() -> Dict[str, Any]:
         p_max = max(p_min, 4)
     query_id = str(cfg.get("x_list_query_id") or DEFAULT_LIST_QUERY_ID).strip() or DEFAULT_LIST_QUERY_ID
     try:
+        ai_rounds = max(1, min(10, int(cfg.get("x_list_ai_classify_rounds", 2))))
+    except Exception:
+        ai_rounds = 2
+    try:
         ai_batch = max(5, min(50, int(cfg.get("x_list_ai_classify_batch_size", 20))))
     except Exception:
         ai_batch = 20
@@ -268,6 +274,7 @@ def _get_schedule_settings() -> Dict[str, Any]:
         "x_list_page_count_max": p_max,
         "x_list_ai_classify_enabled": bool(cfg.get("x_list_ai_classify_enabled", False)),
         "x_list_ai_classify_times": _normalize_daily_times(cfg.get("x_list_ai_classify_times", DEFAULT_X_SCHEDULE["x_list_ai_classify_times"])),
+        "x_list_ai_classify_rounds": ai_rounds,
         "x_list_ai_classify_batch_size": ai_batch,
     }
 
@@ -688,6 +695,7 @@ def update_schedule(body: XScheduleUpdate):
     p_min = max(1, min(30, int(body.x_list_page_count_min or 2)))
     p_max = max(p_min, min(30, int(body.x_list_page_count_max or p_min)))
     query_id = (body.x_list_query_id or DEFAULT_LIST_QUERY_ID).strip() or DEFAULT_LIST_QUERY_ID
+    ai_rounds = max(1, min(10, int(body.x_list_ai_classify_rounds or 2)))
     ai_batch = max(5, min(50, int(body.x_list_ai_classify_batch_size or 20)))
     updates = {
         "x_list_sync_enabled": bool(body.x_list_sync_enabled),
@@ -700,6 +708,7 @@ def update_schedule(body: XScheduleUpdate):
         "x_list_page_count_max": p_max,
         "x_list_ai_classify_enabled": bool(body.x_list_ai_classify_enabled),
         "x_list_ai_classify_times": _normalize_daily_times(body.x_list_ai_classify_times),
+        "x_list_ai_classify_rounds": ai_rounds,
         "x_list_ai_classify_batch_size": ai_batch,
     }
     _save_config_updates(updates)
@@ -1353,7 +1362,7 @@ def _x_list_scheduler_loop():
                     if should_run:
                         _sync_all_enabled_lists(trigger=trigger_tag)
 
-            # 2) 定时批量 AI 分类打标（每天按配置的轮次时间点触发，自动跳过已打标推文）
+            # 2) 定时批量 AI 分类打标（到点连续执行 rounds 轮 × 每轮 batch_size 条，中途无未打标推文自动早停）
             if (
                 sched.get("x_list_ai_classify_enabled")
                 and hhmm in sched.get("x_list_ai_classify_times", [])
@@ -1362,18 +1371,25 @@ def _x_list_scheduler_loop():
                 last_ai_slot_fired = slot_key
                 cfg = _load_config()
                 if str(cfg.get("openai_api_key") or "").strip():
-                    try:
-                        ai_classify_tweets(
-                            XAIClassifyRequest(
-                                list_id="all",
-                                days=7,
-                                signal="signal_any",
-                                limit=int(sched.get("x_list_ai_classify_batch_size") or 20),
-                                force=False,
+                    rounds = max(1, min(10, int(sched.get("x_list_ai_classify_rounds") or 2)))
+                    batch_sz = max(5, min(50, int(sched.get("x_list_ai_classify_batch_size") or 20)))
+                    for _ in range(rounds):
+                        try:
+                            res = ai_classify_tweets(
+                                XAIClassifyRequest(
+                                    list_id="all",
+                                    days=7,
+                                    signal="signal_any",
+                                    limit=batch_sz,
+                                    force=False,
+                                )
                             )
-                        )
-                    except Exception as ai_exc:
-                        print(f"[XListScheduler] 定时 AI 分类打标异常: {ai_exc}")
+                            if int(res.get("classified_count") or 0) == 0:
+                                break
+                        except Exception as ai_exc:
+                            print(f"[XListScheduler] 定时 AI 分类打标异常: {ai_exc}")
+                            break
+                        time.sleep(2.0)
         except Exception as exc:
             print(f"[XListScheduler] 守护线程异常: {exc}")
             time.sleep(60)

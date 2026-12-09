@@ -356,6 +356,7 @@
         const pMaxInp = document.getElementById("x-sched-page-max");
         const aiChk = document.getElementById("x-sched-ai-enabled");
         const aiTimesInp = document.getElementById("x-sched-ai-times");
+        const aiRoundsInp = document.getElementById("x-sched-ai-rounds");
         const aiBatchInp = document.getElementById("x-sched-ai-batch");
 
         if (chk) chk.checked = s.x_list_sync_enabled !== false;
@@ -368,6 +369,7 @@
         if (pMaxInp) pMaxInp.value = s.x_list_page_count_max ?? 4;
         if (aiChk) aiChk.checked = !!s.x_list_ai_classify_enabled;
         if (aiTimesInp) aiTimesInp.value = (s.x_list_ai_classify_times || ["09:00", "21:30"]).join(", ");
+        if (aiRoundsInp) aiRoundsInp.value = s.x_list_ai_classify_rounds ?? 2;
         if (aiBatchInp) aiBatchInp.value = s.x_list_ai_classify_batch_size ?? 20;
         updateScheduleModeVisibility();
     }
@@ -704,6 +706,7 @@
         const aiEnabled = !!document.getElementById("x-sched-ai-enabled")?.checked;
         const aiTimesRaw = document.getElementById("x-sched-ai-times")?.value || "";
         const aiTimes = aiTimesRaw.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+        const aiRounds = Number(document.getElementById("x-sched-ai-rounds")?.value || 2);
         const aiBatch = Number(document.getElementById("x-sched-ai-batch")?.value || 20);
         try {
             const res = await fetch(`${_apiBase()}/api/x-lists/schedule`, {
@@ -720,6 +723,7 @@
                     x_list_page_count_max: pageMax,
                     x_list_ai_classify_enabled: aiEnabled,
                     x_list_ai_classify_times: aiTimes,
+                    x_list_ai_classify_rounds: aiRounds,
                     x_list_ai_classify_batch_size: aiBatch,
                 }),
             });
