@@ -541,12 +541,18 @@ def _sync_single_list_sync(list_id: str, trigger: str = "manual") -> Dict[str, A
 
             err_status = result.get("status") or "error"
             err_msg = result.get("error") or "未知采集错误"
+            # 去掉超长 features=%7B...%7D 参数，避免前端列表报错信息过长
+            clean_ui_err = re.sub(r"&features=[^)\s]+", "&features=...", err_msg)[:280]
+            partial_tweets = result.get("tweets") or []
+            if partial_tweets:
+                p_counts = _upsert_tweets_for_list(list_id, partial_tweets)
+                _append_log(f"💾 失败前已保存部分推文：新增 {p_counts['new_count']} 条，刷新 {p_counts['updated_count']} 条")
             _append_log(f"❌ 同步失败 ({err_status}): {err_msg}")
             conn = _db_conn()
             try:
                 conn.execute(
                     "UPDATE x_lists SET last_status = ?, last_error = ? WHERE list_id = ?",
-                    (err_status, err_msg[:500], list_id),
+                    (err_status, clean_ui_err, list_id),
                 )
                 conn.commit()
             finally:

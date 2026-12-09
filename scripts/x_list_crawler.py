@@ -22,6 +22,11 @@ from urllib.parse import urlparse
 
 import requests
 
+try:
+    from curl_cffi import requests as cffi_requests
+except ImportError:
+    cffi_requests = None
+
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT_DIR, "data")
 X_CONTEXT_DIR = os.path.join(DATA_DIR, "browser_context", "x_default")
@@ -719,8 +724,47 @@ def crawl_x_list(
 
     _log(
         f"⚡ 启动纯协议采集 List {list_id} "
-        f"(proxy={'已配置' if proxies else '直连'}, 计划翻页={target_pages}页[{p_min}-{p_max}], queryId={qid})"
+        f"(engine={'curl_cffi/chrome' if cffi_requests else 'requests'}, "
+        f"proxy={'已配置' if proxies else '直连'}, 计划翻页={target_pages}页[{p_min}-{p_max}], queryId={qid})"
     )
+
+    def _http_get_with_retry(req_params: Dict[str, Any]):
+        last_exc: Optional[Exception] = None
+        use_cffi = cffi_requests is not None
+        for attempt in range(1, 4):
+            try:
+                if use_cffi and cffi_requests is not None:
+                    return cffi_requests.get(
+                        endpoint,
+                        params=req_params,
+                        cookies=cookies,
+                        headers=headers,
+                        proxies=proxies,
+                        impersonate="chrome",
+                        timeout=25,
+                    )
+                req_headers = {**headers, "Connection": "close"}
+                return requests.get(
+                    endpoint,
+                    params=req_params,
+                    cookies=cookies,
+                    headers=req_headers,
+                    proxies=proxies,
+                    timeout=25,
+                )
+            except Exception as exc:
+                last_exc = exc
+                err_str = str(exc)
+                # Windows 中文路径下 libcurl 无法读取 certifi cacert.pem (curl: 77)，立即回退到 requests
+                if use_cffi and ("curl: (77)" in err_str or "CAfile" in err_str):
+                    use_cffi = False
+                    _log("⚠️ curl_cffi 遇到证书路径编码限制，自动回退至 requests 重试...")
+                    continue
+                if attempt < 3:
+                    wait_s = attempt * 1.5
+                    _log(f"⚠️ 第 {attempt} 次请求遇到网络/TLS 波动，{wait_s:.1f}s 后重试...")
+                    time.sleep(wait_s)
+        raise last_exc  # type: ignore[misc]
 
     try:
         for page_idx in range(1, target_pages + 1):
@@ -728,17 +772,18 @@ def crawl_x_list(
             if cursor:
                 variables["cursor"] = cursor
 
-            resp = requests.get(
-                endpoint,
-                params={
-                    "variables": json.dumps(variables, separators=(",", ":")),
-                    "features": DEFAULT_LIST_FEATURES,
-                },
-                cookies=cookies,
-                headers=headers,
-                proxies=proxies,
-                timeout=20,
-            )
+            try:
+                resp = _http_get_with_retry(
+                    {
+                        "variables": json.dumps(variables, separators=(",", ":")),
+                        "features": DEFAULT_LIST_FEATURES,
+                    }
+                )
+            except Exception as net_exc:
+                if deduped:
+                    _log(f"⚠️ 第 {page_idx} 页重试耗尽 ({net_exc})，已保留前 {pages_done} 页采集到的 {len(deduped)} 条推文。")
+                    break
+                raise
 
             if resp.status_code in (401, 403):
                 err_msg = f"X 凭证失效或被拒绝 (HTTP {resp.status_code})，请重新提取或粘贴最新 auth_token / ct0。"

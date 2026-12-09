@@ -6563,6 +6563,8 @@ body {
     color: var(--accent-primary);
     line-height: 1.45;
     margin: 0.35rem 0;
+    word-break: break-all;
+    overflow-wrap: anywhere;
 }
 .x-btn-stack {
     display: flex;
@@ -6674,9 +6676,17 @@ body {
     cursor: not-allowed;
 }
 
+.x-lists-layout {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+.x-lists-layout > .editorial-main,
+.x-lists-layout > .editorial-aside {
+    min-width: 0;
+}
+
 /* 可伸缩右侧配置栏：收起时主内容区自动铺满全宽 */
 .x-lists-layout.is-aside-collapsed {
-    grid-template-columns: 1fr !important;
+    grid-template-columns: minmax(0, 1fr) !important;
 }
 .x-lists-layout.is-aside-collapsed .x-lists-aside {
     display: none;
