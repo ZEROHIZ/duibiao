@@ -598,7 +598,11 @@ def _inspect_note_materials(note_row: dict, blogger_name: str, blogger_avg_likes
 
 def _build_topic_material_checks(ref_notes_list: list[dict], ai_missing: list[str], conn: sqlite3.Connection) -> dict:
     """实时核对引用的对标笔记与博主基因文件的可用情况，并汇总 AI 拍摄缺口"""
-    note_ids = [str(r.get("note_id") or "").strip() for r in (ref_notes_list or []) if r.get("note_id")]
+    note_ids = [
+        str(r.get("note_id") or "").strip()
+        for r in (ref_notes_list or [])
+        if r.get("note_id") and not str(r.get("note_id") or "").strip().startswith("x_tweet:")
+    ]
     notes_map = {}
     if note_ids:
         placeholders = ",".join("?" for _ in note_ids)
@@ -622,19 +626,20 @@ def _build_topic_material_checks(ref_notes_list: list[dict], ai_missing: list[st
     for ref in (ref_notes_list or []):
         nid = str(ref.get("note_id") or "").strip()
         if nid.startswith("x_tweet:"):
-            ready_count += 1
-            items.append({
+            transcripts_ready += 1
+            skills_ready += 1
+            title_str = str(ref.get("title") or nid).strip()
+            ready_items.append(f"X 推文《{title_str[:22]}》")
+            notes_detail.append({
                 "note_id": nid,
                 "blogger_name": ref.get("blogger_name") or "X 海外情报",
-                "title": ref.get("title") or nid,
+                "title": title_str,
+                "likes": int(ref.get("likes") or 0),
+                "viral_ratio": float(ref.get("viral_ratio") or 0),
                 "role": ref.get("role") or "海外一手情报",
                 "has_transcript": True,
-                "transcript_chars": 200,
-                "has_comments": False,
-                "comments_count": 0,
+                "comment_count": 0,
                 "has_skill_md": True,
-                "status": "ready",
-                "missing": [],
             })
             continue
         row = notes_map.get(nid)
@@ -758,6 +763,7 @@ def _select_candidate_x_tweets(
         out.append({
             "note_id": f"x_tweet:{d['tweet_id']}",
             "tweet_id": d["tweet_id"],
+            "blogger_id": None,
             "blogger_name": f"X · @{d.get('author') or 'unknown'}",
             "title": title or f"X 推文 {d['tweet_id']}",
             "published_at": d.get("published_at") or "",
@@ -2611,11 +2617,11 @@ def _generate_topics_internal(account_id: int, req: GenerateTopicsRequest) -> di
                     if cand:
                         normalized_refs.append({
                             "note_id": cand["note_id"],
-                            "blogger_id": cand["blogger_id"],
-                            "blogger_name": cand["blogger_name"],
-                            "title": cand["title"],
-                            "likes": cand["likes"],
-                            "viral_ratio": cand["viral_ratio"],
+                            "blogger_id": cand.get("blogger_id"),
+                            "blogger_name": cand.get("blogger_name") or "未知来源",
+                            "title": cand.get("title") or cand["note_id"],
+                            "likes": int(cand.get("likes") or 0),
+                            "viral_ratio": float(cand.get("viral_ratio") or 0),
                             "role": role,
                         })
                 if not normalized_refs and candidates:
@@ -2709,6 +2715,34 @@ def _generate_topics_internal(account_id: int, req: GenerateTopicsRequest) -> di
                 "topics": created_topics,
                 **exec_meta,
             }
+        except HTTPException as he:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            finish_task_run(
+                topics_task_id,
+                status="failed",
+                summary=str(he.detail)[:180],
+                error_msg=str(he.detail),
+                log_path=str(exec_meta.get("log_path") or "") or None,
+                started_ts=topics_t0,
+            )
+            raise
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            finish_task_run(
+                topics_task_id,
+                status="failed",
+                summary=f"选题入库异常: {str(e)[:150]}",
+                error_msg=str(e),
+                log_path=str(exec_meta.get("log_path") or "") or None,
+                started_ts=topics_t0,
+            )
+            raise
         finally:
             conn.close()
 

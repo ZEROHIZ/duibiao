@@ -1164,3 +1164,19 @@
 * **解决方案**：
   1. 在 `scripts/x_list_crawler.py` 中直接拦截并读取原始 HTTP 响应体：`doc_resp = page.goto(...)` 的 `doc_resp.text()` 以及 `_on_response` 中匹配 `/lists/{list_id}` 的 `text/html` / `text/x-component` 原始响应，直接送入 `parse_ssr_html_tweets()`；
   2. 升级 `extract_tweets_from_dom()`，当 `article[data-testid="tweet"]` 为空时自动降级匹配包含 `a[href*="/status/"]` 的 `<article>` 元素。
+
+
+---
+
+## Bug: 绑定 X List 生成选题时返回完整 JSON 却不入库且任务卡在「进行中」最终显示被手动中止
+
+* **发生时间**：2026-12-11
+* **问题现象**：在中央选题库勾选绑定的 X List（海外情报）后点击「结合对标生成选题」，`agy` CLI 日志显示 `ReturnCode: 0`、`OutputFileExists: True` 且 `STDOUT` 已输出完整合法 JSON，但页面选题池依然为空，任务状态卡在 `running`，最终被中止并追加 `=== 任务已被用户手动中止 ===`。不使用 X 数据时则完全正常。
+* **主要根源**：
+  1. `web/backend/routers/my_accounts.py` 中 `_select_candidate_x_tweets()` 构造的 `x_tweet:...` 候选字典缺少 `blogger_id` 字段；`_generate_topics_internal()` 在整理 `ref_notes` 时直接访问 `cand["blogger_id"]`，导致在 `conn.commit()` 前抛出 `KeyError: 'blogger_id'`，事务回滚未入库；
+  2. `_build_topic_material_checks()` 处理 `nid.startswith("x_tweet:")` 分支时误用了未定义的变量 `ready_count` 和 `items`（实际定义为 `transcripts_ready`、`skills_ready`、`ready_items`、`notes_detail`），导致 `_hydrate_topic()` 抛出 `NameError`；
+  3. `_generate_topics_internal()` 的数据库写入与 `_hydrate_topic()` 区块缺少 `except` 兜底调用 `finish_task_run(status="failed")`，一旦入库阶段抛错，`task_runs` 记录会一直停留在 `running`。
+* **解决方案**：
+  1. 在 `_select_candidate_x_tweets()` 返回字典补充 `"blogger_id": None`，并在 `_generate_topics_internal()` 中使用 `cand.get(...)` 安全读取；
+  2. 修正 `_build_topic_material_checks()` 的 `x_tweet:` 分支，使用 `transcripts_ready`、`skills_ready`、`ready_items` 与 `notes_detail`，并跳过对 `x_tweet:` 的 `blogger_notes` SQL 查询；
+  3. 为 `_generate_topics_internal()` 的数据库入库与结果组装区块补充 `try ... except` 异常捕获，失败时执行 `conn.rollback()` 并调用 `finish_task_run(..., status="failed")`。
