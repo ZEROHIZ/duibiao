@@ -1168,6 +1168,25 @@
 
 ---
 
+## Bug: `data/config.json` 并发读写截断导致系统设置回退为默认值（对标与推特数据仍在）
+
+* **发生时间**：2026-12-13
+* **问题现象**：系统参数配置页的飞书、OpenAI Key、代理、抖音 Cookie 等配置突然全部清空回退为默认值，只保留了 `x_list_*` 调度字段，而对标博主与推特数据（存在 `data/distiller.db`）完好无损。
+* **主要根源**：
+  1. `web/backend/app.py` 的 `load_settings()` / `save_settings()` 与 `web/backend/routers/x_lists.py` 的 `_load_config()` / `_save_config_updates()` 均直接使用 `open(CONFIG_PATH, "w")` 覆写 `data/config.json`，缺少线程锁与原子替换；
+  2. 当一方正在以 `"w"` 模式截断写入文件时，另一方读取会解析 JSON 失败并静默返回 `{}` 或 `DEFAULT_SETTINGS.copy()`，随后写回磁盘时将用户原有系统设置整份覆盖为默认值。
+* **解决方案**：
+  1. 新增 [config_store.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/config_store.py)，提供全局 `CONFIG_LOCK`、临时文件 + `os.fsync` + `os.replace` 原子写入、以及 `config.json.bak` 自动备份与损坏自愈；
+  2. 将 `app.py` 与 `x_lists.py` 的配置读写全部切换为 `config_store`，并在 `save_settings()` 写入前先在锁内合并磁盘最新配置，杜绝跨模块并发覆盖。
+
+
+---
+
+## Bug: 绑定 X List 生成选题时返回完整 JSON 却不入库且任务卡在「进行中」最终显示被手动中止
+
+
+---
+
 ## Bug: 绑定 X List 生成选题时返回完整 JSON 却不入库且任务卡在「进行中」最终显示被手动中止
 
 * **发生时间**：2026-12-11

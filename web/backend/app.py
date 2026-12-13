@@ -59,6 +59,7 @@ from services.task_logger import (
     unregister_live_process,
     update_task_run,
 )
+from services.config_store import CONFIG_LOCK, read_config_dict, write_config_dict
 from services.blogger_artifacts import (
     get_blogger_report_info,
     get_blogger_skill_md,
@@ -2855,30 +2856,22 @@ def get_settings_path():
 
 def load_settings():
     path = get_settings_path()
-    if os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                # 升级老命令选项
-                if data.get("google_login_cmd") in ["antigravity login --no-browser", "echo \"Already logged in via Antigravity IDE. You can close this terminal.\"", "agy login", "agy"]:
-                    data["google_login_cmd"] = DEFAULT_SETTINGS["google_login_cmd"]
-                if data.get("openai_login_cmd") == "codex login --no-browser":
-                    data["openai_login_cmd"] = DEFAULT_SETTINGS["openai_login_cmd"]
-                return {**DEFAULT_SETTINGS, **data}
-        except Exception as e:
-            print(f"[FastAPI] Failed to read config.json: {e}")
+    data = read_config_dict(path, raise_on_corrupt=False)
+    if data:
+        # 升级老命令选项
+        if data.get("google_login_cmd") in ["antigravity login --no-browser", "echo \"Already logged in via Antigravity IDE. You can close this terminal.\"", "agy login", "agy"]:
+            data["google_login_cmd"] = DEFAULT_SETTINGS["google_login_cmd"]
+        if data.get("openai_login_cmd") == "codex login --no-browser":
+            data["openai_login_cmd"] = DEFAULT_SETTINGS["openai_login_cmd"]
+        return {**DEFAULT_SETTINGS, **data}
     return DEFAULT_SETTINGS.copy()
 
 def save_settings(data):
     path = get_settings_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=4)
-        return True
-    except Exception as e:
-        print(f"[FastAPI] Failed to save config.json: {e}")
-        return False
+    with CONFIG_LOCK:
+        latest = read_config_dict(path, raise_on_corrupt=False)
+        merged = {**latest, **data}
+        return write_config_dict(path, merged)
 
 # ----------------------------------------------------------
 # 飞书报警通知逻辑 (自建应用版，含图片上传与富文本发送)

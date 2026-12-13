@@ -37,9 +37,11 @@ if SCRIPTS_DIR not in sys.path:
 try:
     from web.backend.database import DB_PATH, init_db
     from web.backend.services.task_logger import create_task_run, finish_task_run
+    from web.backend.services.config_store import read_config_dict, update_config_dict
 except ImportError:
     from database import DB_PATH, init_db
     from services.task_logger import create_task_run, finish_task_run
+    from services.config_store import read_config_dict, update_config_dict
 
 from x_list_crawler import (
     DEFAULT_LIST_QUERY_ID,
@@ -189,24 +191,11 @@ def _db_conn() -> sqlite3.Connection:
 
 
 def _load_config() -> dict:
-    if os.path.exists(CONFIG_PATH):
-        try:
-            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
-        except Exception:
-            pass
-    return {}
+    return read_config_dict(CONFIG_PATH, raise_on_corrupt=False)
 
 
 def _save_config_updates(updates: dict) -> dict:
-    cfg = _load_config()
-    cfg.update(updates)
-    os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=4)
-    return cfg
+    return update_config_dict(CONFIG_PATH, updates)
 
 
 def _get_proxy_url() -> str:
