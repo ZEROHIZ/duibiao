@@ -554,6 +554,64 @@ def _summarize_image_batch(
     )
 
 
+def _normalize_hook_3s(
+    raw: Any,
+    forensic_data: Optional[Dict[str, Any]] = None,
+    slots: Optional[List[Dict[str, str]]] = None,
+) -> Dict[str, str]:
+    """标准化前 3 秒钩子结构（钩子类型 / 冲突或猎奇点 / 画面抓手 / 开头原话），并在缺省时从首槽与拉片卖点轻量兜底。"""
+    src = raw if isinstance(raw, dict) else {}
+    hook_type = str(src.get("hook_type") or "").strip()
+    conflict = str(src.get("conflict_or_curiosity") or "").strip()
+    visual = str(src.get("visual_hook") or "").strip()
+    opening = str(src.get("opening_line") or "").strip()
+
+    if not conflict and isinstance(slots, list) and slots:
+        s0 = slots[0] if isinstance(slots[0], dict) else {}
+        conflict = str(s0.get("original_example") or s0.get("slot_name") or "").strip()[:120]
+        if not visual:
+            visual = str(s0.get("visual_notes") or "").strip()[:120]
+    if not conflict and isinstance(forensic_data, dict):
+        rep = forensic_data.get("报告") if isinstance(forensic_data.get("报告"), dict) else {}
+        comp = rep.get("综合摘要") if isinstance(rep.get("综合摘要"), dict) else {}
+        pts = comp.get("视频卖点") if isinstance(comp.get("视频卖点"), list) else []
+        if pts:
+            conflict = str(pts[0] or "").strip()[:120]
+
+    return {
+        "hook_type": hook_type,
+        "conflict_or_curiosity": conflict,
+        "visual_hook": visual,
+        "opening_line": opening,
+    }
+
+
+def _normalize_ip_memes(raw: Any) -> Dict[str, Any]:
+    """标准化片中借用的 IP / 热梗 / 借壳改法结构。"""
+    src = raw if isinstance(raw, dict) else {}
+
+    def _norm_str_list(val: Any) -> List[str]:
+        if isinstance(val, str):
+            items = [x.strip() for x in re.split(r"[,，、;；\n]+", val) if x.strip()]
+        elif isinstance(val, list):
+            items = [str(x).strip() for x in val if str(x).strip()]
+        else:
+            items = []
+        seen = set()
+        out: List[str] = []
+        for it in items:
+            if it not in seen and it not in ("无", "暂无", "none", "None"):
+                seen.add(it)
+                out.append(it)
+        return out
+
+    return {
+        "ips": _norm_str_list(src.get("ips")),
+        "memes": _norm_str_list(src.get("memes")),
+        "adaptation_way": str(src.get("adaptation_way") or "").strip(),
+    }
+
+
 def _normalize_slots(raw_slots: Any) -> List[Dict[str, str]]:
     out: List[Dict[str, str]] = []
     if not isinstance(raw_slots, list):
@@ -946,6 +1004,9 @@ def _normalize_framework_payload(
             )
 
     forensic_clean = {k: v for k, v in forensic_data.items() if not str(k).startswith("_")}
+    norm_slots = _normalize_slots(fw_parsed.get("slots"))
+    hook_3s = _normalize_hook_3s(fw_parsed.get("hook_3s"), forensic_data=forensic_clean, slots=norm_slots)
+    ip_memes = _normalize_ip_memes(fw_parsed.get("ip_memes"))
 
     return {
         "title": title,
@@ -954,9 +1015,11 @@ def _normalize_framework_payload(
         "use_case_tags": tags,
         "core_engine": str(fw_parsed.get("core_engine") or "").strip(),
         "emotion_arc": str(fw_parsed.get("emotion_arc") or "").strip(),
+        "hook_3s": hook_3s,
+        "ip_memes": ip_memes,
         "cleaned_transcript": cleaned_tx,
         "visual_summary": str(fw_parsed.get("visual_summary") or forensic_data.get("_batch_visual_summary") or "").strip(),
-        "slots": _normalize_slots(fw_parsed.get("slots")),
+        "slots": norm_slots,
         "pov_variants": _normalize_variants(fw_parsed.get("pov_variants")),
         "suggested_materials": suggested_mats,
         "forensic_data": forensic_clean,
@@ -1044,6 +1107,17 @@ def extract_framework_from_forensic(
   "use_case_tags": ["适用场景标签1", "适用场景标签2"],
   "core_engine": "一句大白话讲透这片凭什么让人看下去（别写‘认知引擎/伦理反杀’）",
   "emotion_arc": "观众从头到尾的情绪变化（用 → 连接，如：看不过眼生气 → 替主角憋屈 → 忍不住急眼 → 一句话翻盘解气 → 看哭）",
+  "hook_3s": {{
+    "hook_type": "前3秒钩子类型（如：冲突前置 / 猎奇反常 / 结果倒置 / 悬念提问 / 情绪暴击）",
+    "conflict_or_curiosity": "一句大白话写清前 3 秒把人定住的冲突点或猎奇点",
+    "visual_hook": "前 3 秒第一眼看到的强刺激画面",
+    "opening_line": "前 3 秒原话台词或首屏大字（没有台词写画面字幕）"
+  }},
+  "ip_memes": {{
+    "ips": ["片中借用的知名 IP / 经典人物 / 影视动漫名，纯原创没用则填空数组 []"],
+    "memes": ["片中用到的网络热梗 / 经典桥段 / 方言梗，没有则填空数组 []"],
+    "adaptation_way": "用一句大白话说明是怎么借壳或二创套进来的（没用 IP 或梗则填空字符串）"
+  }},
   "cleaned_transcript": "结合画面清理错别字、歌词与杂音后的干净台词/口播全文",
   "visual_summary": "大白话总结全片怎么运镜、切视角、用冷暖色调对比",
   "slots": [
@@ -1130,6 +1204,17 @@ def run_cli_combined_pipeline(
     "use_case_tags": ["情感故事", "AI漫剧"],
     "core_engine": "一句大白话点透这片凭什么让人看下去（别写‘认知引擎/伦理反杀’）",
     "emotion_arc": "观众情绪变化（用 → 连接，如：看不过眼生气 → 替弱者憋屈 → 一句话翻盘解气 → 看哭）",
+    "hook_3s": {{
+      "hook_type": "前3秒钩子类型（冲突前置 / 猎奇反常 / 结果倒置 / 悬念提问 / 情绪暴击）",
+      "conflict_or_curiosity": "一句大白话讲清前 3 秒冲突点或猎奇点",
+      "visual_hook": "前 3 秒第一眼抓手画面",
+      "opening_line": "前 3 秒原话台词或首屏大字"
+    }},
+    "ip_memes": {{
+      "ips": ["用到的知名 IP / 经典人物 / 影视动漫，没有则 []"],
+      "memes": ["用到的网络热梗 / 经典桥段 / 方言梗，没有则 []"],
+      "adaptation_way": "是怎么借壳或二创的，没有则留空"
+    }},
     "cleaned_transcript": "结合画面清理错别字与杂音后的干净完整文本",
     "visual_summary": "大白话总结全片怎么运镜、切视角、用冷暖色调对比",
     "slots": [

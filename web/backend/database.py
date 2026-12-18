@@ -319,6 +319,8 @@ def init_db():
         source_transcript TEXT DEFAULT '',
         contact_sheets_json TEXT DEFAULT '[]',
         forensic_json TEXT DEFAULT '{}',
+        hook_3s_json TEXT DEFAULT '{}',
+        ip_memes_json TEXT DEFAULT '{}',
         usage_count INTEGER DEFAULT 0,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP,
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -333,9 +335,39 @@ def init_db():
         cursor.execute("ALTER TABLE story_frameworks ADD COLUMN domain TEXT DEFAULT 'story';")
     if "drive_tag" not in existing_fw_cols:
         cursor.execute("ALTER TABLE story_frameworks ADD COLUMN drive_tag TEXT DEFAULT '';")
+    if "hook_3s_json" not in existing_fw_cols:
+        cursor.execute("ALTER TABLE story_frameworks ADD COLUMN hook_3s_json TEXT DEFAULT '{}';")
+    if "ip_memes_json" not in existing_fw_cols:
+        cursor.execute("ALTER TABLE story_frameworks ADD COLUMN ip_memes_json TEXT DEFAULT '{}';")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_frameworks_updated ON story_frameworks(updated_at DESC);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_frameworks_note ON story_frameworks(source_note_id);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_frameworks_domain ON story_frameworks(domain, updated_at DESC);")
+
+    # 12b. 脚本母本跨账号变体实例表（统计多少不同账号拍过同一个母本、各自二创改法与胜率）
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS framework_variants (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        framework_id INTEGER NOT NULL,
+        note_id TEXT DEFAULT '',
+        blogger_id INTEGER DEFAULT 0,
+        blogger_name TEXT DEFAULT '',
+        note_title TEXT DEFAULT '',
+        source_url TEXT DEFAULT '',
+        likes INTEGER DEFAULT 0,
+        viral_multiple REAL DEFAULT 0,
+        adaptation_diff TEXT DEFAULT '',
+        hook_3s_summary TEXT DEFAULT '',
+        ip_used TEXT DEFAULT '',
+        match_confidence INTEGER DEFAULT 100,
+        match_status TEXT DEFAULT 'confirmed',
+        source_mode TEXT DEFAULT 'forensic',
+        candidate_snapshot_json TEXT DEFAULT '{}',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_fw_variants_fw ON framework_variants(framework_id, match_status, viral_multiple DESC);")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_fw_variants_note ON framework_variants(note_id);")
 
     # 13. 故事素材库（一卡双层：完整原文/片段 + 5维AI可提取要素）
     cursor.execute("""

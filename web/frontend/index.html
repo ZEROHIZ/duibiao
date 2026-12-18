@@ -18,7 +18,7 @@
         rel="stylesheet">
 
     <!-- Custom Style Sheet -->
-    <link rel="stylesheet" href="style.css?v=20261217_3">
+    <link rel="stylesheet" href="style.css?v=20261218_2">
 
     <!-- GSAP for Smooth Stagger Animations -->
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.2/dist/gsap.min.js"></script>
@@ -519,9 +519,58 @@
                     <div id="ss-subview-frameworks" class="ss-subview">
                         <!-- 2A: 概览卡片网格视图 -->
                         <div id="ss-fw-grid-view">
-                            <div class="ss-toolbar-row">
+                            <div class="ss-toolbar-row" style="gap:0.65rem; flex-wrap:wrap; align-items:center;">
                                 <button type="button" id="ss-btn-new-manual-fw" class="btn-text" style="border:1px solid var(--ink-primary); padding:0.42rem 0.9rem;">+ 手工录入框架</button>
-                                <span class="ss-bench-subhint">点击任意框架卡片进入完整 4 列槽位拆解与拉片报告详情</span>
+                                <button type="button" id="ss-btn-toggle-scan-masters" class="btn-primary" style="width:auto; padding:0.42rem 0.95rem;">⚡ 批量扫描对标归档母本</button>
+                                <div class="ss-fw-sort-bar">
+                                    <select id="ss-fw-sort" title="排序方式">
+                                        <option value="win_rate" selected>高胜率母本优先</option>
+                                        <option value="accounts">跨账号最多</option>
+                                        <option value="usage">复用次数</option>
+                                        <option value="updated">最近更新</option>
+                                    </select>
+                                    <label class="ss-inline-chk">
+                                        <input type="checkbox" id="ss-fw-only-pending">
+                                        <span>仅看待确认</span>
+                                    </label>
+                                </div>
+                                <span class="ss-bench-subhint">自动统计不同账号拍过次数、二创改法与胜率（≥1.5x 均赞记为打赢）</span>
+                            </div>
+
+                            <div id="ss-scan-masters-panel" class="ss-scan-panel" style="display:none;">
+                                <div class="ss-scan-grid">
+                                    <div class="ss-filter-field">
+                                        <label for="ss-scan-domain">归类主赛道</label>
+                                        <select id="ss-scan-domain">
+                                            <option value="story">故事剧情</option>
+                                        </select>
+                                    </div>
+                                    <div class="ss-filter-field">
+                                        <label for="ss-scan-days">作品时间范围</label>
+                                        <select id="ss-scan-days">
+                                            <option value="7">近 7 天</option>
+                                            <option value="14">近 14 天</option>
+                                            <option value="30" selected>近 30 天</option>
+                                            <option value="90">近 90 天</option>
+                                            <option value="0">全部时间</option>
+                                        </select>
+                                    </div>
+                                    <div class="ss-filter-field">
+                                        <label for="ss-scan-min-mult">最低黑马倍率</label>
+                                        <input type="number" id="ss-scan-min-mult" min="0" max="10" step="0.1" value="1.2">
+                                    </div>
+                                    <div class="ss-filter-field">
+                                        <label for="ss-scan-limit">本批扫描上限（条）</label>
+                                        <input type="number" id="ss-scan-limit" min="1" max="50" step="1" value="20">
+                                    </div>
+                                    <div class="ss-filter-field ss-scan-act-col">
+                                        <label>&nbsp;</label>
+                                        <button type="button" id="ss-btn-start-scan-masters" class="btn-primary">开始纯文本扫描归档</button>
+                                    </div>
+                                </div>
+                                <div id="ss-scan-progress-box" class="ss-scan-progress" style="display:none;">
+                                    <span id="ss-scan-progress-text">准备中...</span>
+                                </div>
                             </div>
 
                             <div class="ss-taxonomy-filter-wrap" style="margin-top:1rem;">
@@ -3483,7 +3532,7 @@
     <script src="modules/my_accounts.js?v=20261215_2"></script>
     <script src="modules/task_logs.js?v=20261126_2"></script>
     <script src="modules/note_works.js?v=20261214_6"></script>
-    <script src="modules/story_studio.js?v=20261214_8"></script>
+    <script src="modules/story_studio.js?v=20261218_2"></script>
     <script src="modules/prompts_ui.js?v=20261201_1"></script>
     <script src="modules/x_lists.js?v=20261209_3"></script>
     <script src="modules/recommendations.js?v=20261218_1"></script>

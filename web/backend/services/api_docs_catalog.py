@@ -266,8 +266,8 @@ API_DOCS_CATALOG: List[Dict[str, Any]] = [
         "id": "story-studio",
         "num": 3,
         "title": "3. 可插拔赛道与素材工坊",
-        "badge": "工坊 · 30 个接口",
-        "subtitle": "可插拔赛道（`story_domains`）增删改排序、可用 AI 引擎发现、爆款框架拆解、母题/细节三形态管理与融合改编。",
+        "badge": "工坊 · 35 个接口",
+        "subtitle": "可插拔赛道（`story_domains`）增删改排序、脚本母本库（跨账号数/胜率统计、二创改法对比、批量扫描归档、手动合并）、爆款拉片（含前 3 秒钩子 / IP 梗 / 核心套路）、母题/细节管理与融合改编。",
         "endpoint_grid": [
             {"method": "GET", "path": "/api/story-studio/domains", "desc": "获取已启用或全部可插拔赛道（?include_disabled=true），含 track 与 accent_color"},
             {"method": "POST", "path": "/api/story-studio/domains", "desc": "新增自定义赛道；id 留空时自动分配 custom_* 并继承对应轨道 Schema", "detail_id": "ss-domains"},
@@ -279,7 +279,12 @@ API_DOCS_CATALOG: List[Dict[str, Any]] = [
             {"method": "GET", "path": "/api/story-studio/jobs/{job_id}", "desc": "轮询拉片/AI 拆解/融合生稿等异步任务实时状态与结果"},
             {"method": "GET", "path": "/api/story-studio/benchmark-works", "desc": "读取可直拆的对标爆款视频作品列表（按博主/天数/已拉片筛选）"},
             {"method": "POST", "path": "/api/story-studio/extract-note", "desc": "一键对数据库中指定对标视频执行抽帧拼图识图拉片并拆解母题", "detail_id": "ss-extract-note"},
-            {"method": "GET", "path": "/api/story-studio/frameworks", "desc": "查询爆款框架库（支持 domain / drive_tag / q 筛选）"},
+            {"method": "GET", "path": "/api/story-studio/frameworks", "desc": "按赛道 / 胜率排序(?sort=win_rate&min_accounts=2) / note_id / 待核筛选母本列表", "detail_id": "ss-frameworks-get"},
+            {"method": "GET", "path": "/api/story-studio/frameworks/{fw_id}", "desc": "获取单条母本完整拉片报告、结构化元素与跨账号变体对照表", "detail_id": "ss-frameworks-get"},
+            {"method": "GET", "path": "/api/story-studio/frameworks/{fw_id}/variants", "desc": "单独查询某脚本母本下的各账号实拍变体、胜率与二创改法"},
+            {"method": "POST", "path": "/api/story-studio/frameworks/scan-notes", "desc": "异步批量扫描未归档对标作品（纯文本抽节拍），自动归并/新建母本", "detail_id": "ss-scan-masters"},
+            {"method": "PATCH", "path": "/api/story-studio/framework-variants/{variant_id}", "desc": "人工审核变体：confirm（确认同本）/ split_new（拆成新母本）/ remove"},
+            {"method": "POST", "path": "/api/story-studio/frameworks/merge", "desc": "手动合并两个母本（迁移去重变体并补全拉片报告）"},
             {"method": "GET", "path": "/api/story-studio/materials", "desc": "查询母题（motif）/ 细节（detail）/ 种子（seed）素材库"},
             {"method": "POST", "path": "/api/story-studio/materials/ai-organize", "desc": "对原始文本做 AI 脱壳拆母题与细节，并可自动关联挂入相似母题下", "detail_id": "ss-ai-organize"},
             {"method": "POST", "path": "/api/story-studio/fusions/outline", "desc": "选定框架 + 多个母题/细节零件生成槽位填充大纲与融合剧本草稿"},
@@ -344,6 +349,69 @@ API_DOCS_CATALOG: List[Dict[str, Any]] = [
                 ],
                 "request_example": '{"note_id": "6912345678", "domain": "story", "engine": "auto", "auto_save": true, "auto_split_materials": true}',
                 "response_example": '{"status": "success", "job_id": "extract_9f8e7d6c", "engine": "agy"}',
+            },
+            {
+                "id": "ss-frameworks-get",
+                "title": "获取拉片结果与结构化元素（前 3 秒钩子 / IP 梗 / 核心套路）",
+                "method": "GET",
+                "path": "/api/story-studio/frameworks/{fw_id}",
+                "summary": "按框架 ID 获取单条完整拉片结果（`GET /api/story-studio/frameworks/{fw_id}`），或通过 `GET /api/story-studio/frameworks?source_note_id={note_id}&include_forensic=false` 按对标视频 ID 精准检索结构化拆解字段。",
+                "params": [
+                    {"name": "fw_id", "in": "Path", "type": "integer", "required": "单条查询是", "desc": "框架主键 ID（如 `11`）"},
+                    {"name": "source_note_id", "in": "Query", "type": "string", "required": "否", "desc": "列表接口可传对标视频 `blogger_notes.id` 精准过滤"},
+                    {"name": "include_forensic", "in": "Query", "type": "boolean", "required": "否", "desc": "列表接口传 `false` 可略过体积较大的逐秒 `forensic_data`，保留核心结构字段"},
+                    {"name": "sort / min_accounts", "in": "Query", "type": "string / int", "required": "否", "desc": "`sort=win_rate|accounts|usage|updated`，`min_accounts=2` 可直接筛出 ≥2 个不同账号拍过的高胜率母本"},
+                    {"name": "only_pending", "in": "Query", "type": "boolean", "required": "否", "desc": "设为 `true` 仅列出存在疑似待审核变体的母本"},
+                    {"name": "domain / q", "in": "Query", "type": "string", "required": "否", "desc": "按赛道过滤或搜索标题 / 套路 / 前3秒钩子 / 用到的 IP 与热梗"},
+                ],
+                "request_example": 'curl "{BASE_URL}/api/story-studio/frameworks?sort=win_rate&min_accounts=2&include_forensic=false"',
+                "response_example": """{
+  "status": "success",
+  "data": {
+    "id": 11,
+    "title": "重要场合亲人被嫌寒酸，主角当众护短打脸",
+    "domain": "story",
+    "drive_tag": "解气打脸",
+    "source_note_id": "7702422092326636834",
+    "core_engine": "先让势利眼当众踩人让观众气炸，再让主角反手护短把对方脸打肿",
+    "emotion_arc": "看不过眼生气 → 替弱者憋屈 → 一句话翻盘解气 → 最后看哭",
+    "hook_3s": {
+      "hook_type": "冲突前置",
+      "conflict_or_curiosity": "成人礼红毯上，体面家长指着穿旧棉袄的妈妈嘲笑她像保姆",
+      "visual_hook": "光鲜礼服人群中孤零零站着穿起球旧棉袄的母亲特写",
+      "opening_line": "这谁家保姆啊，穿成这样别站红毯上丢人"
+    },
+    "ip_memes": {
+      "ips": [],
+      "memes": ["成人礼背母走红毯"],
+      "adaptation_way": "借真实社会新闻热点反转，把路人嫌贫爱富拍成当众护短名场面"
+    },
+    "slots": [{"slot_name": "槽1：...", "abstract_structure": "...", "original_example": "...", "visual_notes": "..."}],
+    "has_forensic": true,
+    "forensic_data": {"报告": {}, "视频分析": {}, "故事还原": "...", "时间线": [], "关系图谱": {}}
+  }
+}""",
+                "notes": [
+                    "列表接口 `GET /api/story-studio/frameworks` 返回数组 `[...]`（每项含 `stats: {account_count, variant_count, pending_count, win_rate, avg_viral_multiple}`）；单条详情接口 `GET /api/story-studio/frameworks/{fw_id}` 返回 `{\"status\": \"success\", \"data\": {..., \"variants\": [...]}}`。",
+                ],
+            },
+            {
+                "id": "ss-scan-masters",
+                "title": "批量扫描对标作品归档母本（纯文本低成本）",
+                "method": "POST",
+                "path": "/api/story-studio/frameworks/scan-notes",
+                "summary": "异步扫描近期高赞且尚未在 `framework_variants` 登记的对标作品，先用纯文本 LLM 抽成 3~5 步节拍骨架，再按「核心反转一致 + ≥70% 节拍一致」严判同本（≥85 自动归并、`60~84` 标 pending 待核、`<60` 建新母本）。",
+                "params": [
+                    {"name": "domain", "in": "Body", "type": "string", "required": "否", "desc": "默认归类赛道（默认 `story`）"},
+                    {"name": "days", "in": "Body", "type": "integer", "required": "否", "desc": "回看近 N 天作品（默认 `30`，`0` 不限）"},
+                    {"name": "min_viral_multiple", "in": "Body", "type": "number", "required": "否", "desc": "最低黑马倍率阈值（默认 `1.2`）"},
+                    {"name": "limit", "in": "Body", "type": "integer", "required": "否", "desc": "本批最多扫描条数（1~50，默认 `20`）"},
+                ],
+                "request_example": '{"domain": "story", "days": 30, "min_viral_multiple": 1.2, "limit": 20, "engine": "auto"}',
+                "response_example": '{"status": "success", "job_id": "scan_a1b2c3d4e5", "engine": "agy"}',
+                "notes": [
+                    "随后可轮询 `GET /api/story-studio/jobs/{job_id}`，也可调用 `PATCH /api/story-studio/framework-variants/{variant_id}`（`{\"action\": \"confirm\" | \"split_new\" | \"remove\"}`）或 `POST /api/story-studio/frameworks/merge` 做人工微调。",
+                ],
             },
             {
                 "id": "ss-ai-organize",

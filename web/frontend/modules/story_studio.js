@@ -69,8 +69,11 @@
         selectedFwDomain: "all",
         selectedFwDrive: "all",
         selectedFwTag: "all",
+        fwSort: "win_rate",
+        fwOnlyPending: false,
         fwSearch: "",
         activeFrameworkId: null,
+        activeFrameworkVariants: [],
         selectedMatDomain: "all",
         selectedMatDrive: "all",
         selectedMatKind: "all",
@@ -266,7 +269,7 @@
             fusDom.value = cur === "all" || doms.some((d) => d.id === cur) ? cur : "all";
         }
 
-        ["ss-mat-ai-domain", "ss-mat-form-domain", "ss-fw-edit-domain"].forEach((id) => {
+        ["ss-mat-ai-domain", "ss-mat-form-domain", "ss-fw-edit-domain", "ss-scan-domain"].forEach((id) => {
             const sel = document.getElementById(id);
             if (!sel) return;
             const cur = sel.value;
@@ -334,10 +337,35 @@
             btnRefreshEng.addEventListener("click", () => loadEngines(true));
         }
 
-        // 手工新建框架 & 返回框架列表
+        // 手工新建框架、母本排序/待确认过滤、批量扫描对标归档母本 & 返回框架列表
         const btnManualFw = document.getElementById("ss-btn-new-manual-fw");
         if (btnManualFw) {
             btnManualFw.addEventListener("click", () => openFrameworkEditModal(null));
+        }
+        const btnToggleScan = document.getElementById("ss-btn-toggle-scan-masters");
+        if (btnToggleScan) {
+            btnToggleScan.addEventListener("click", () => {
+                const panel = document.getElementById("ss-scan-masters-panel");
+                if (panel) panel.style.display = panel.style.display === "none" ? "block" : "none";
+            });
+        }
+        const btnStartScan = document.getElementById("ss-btn-start-scan-masters");
+        if (btnStartScan) {
+            btnStartScan.addEventListener("click", handleStartScanMasters);
+        }
+        const fwSortSel = document.getElementById("ss-fw-sort");
+        if (fwSortSel) {
+            fwSortSel.addEventListener("change", () => {
+                state.fwSort = fwSortSel.value || "win_rate";
+                loadFrameworks();
+            });
+        }
+        const fwOnlyPend = document.getElementById("ss-fw-only-pending");
+        if (fwOnlyPend) {
+            fwOnlyPend.addEventListener("change", () => {
+                state.fwOnlyPending = Boolean(fwOnlyPend.checked);
+                loadFrameworks();
+            });
         }
         const btnBackFw = document.getElementById("ss-btn-back-fw-grid");
         if (btnBackFw) {
@@ -1088,6 +1116,12 @@
         if (state.fwSearch.trim()) {
             params.set("q", state.fwSearch.trim());
         }
+        if (state.fwSort) {
+            params.set("sort", state.fwSort);
+        }
+        if (state.fwOnlyPending) {
+            params.set("only_pending", "true");
+        }
         try {
             const qs = params.toString() ? `?${params.toString()}` : "";
             state.frameworks = await _api(`/api/story-studio/frameworks${qs}`);
@@ -1098,7 +1132,7 @@
                 if (state.activeFrameworkId) {
                     const active = state.frameworks.find((x) => x.id === state.activeFrameworkId);
                     if (active) {
-                        renderFrameworkDetail(active);
+                        openFrameworkDetail(active.id);
                     } else {
                         closeFrameworkDetail();
                     }
@@ -1198,8 +1232,32 @@
                     .map((t) => `<span class="ss-tag-pill">${_esc(t)}</span>`)
                     .join("");
                 const slotCount = (fw.slots || []).length;
-                const hasForensic = fw.forensic_data && Object.keys(fw.forensic_data).length > 0;
+                const hasForensic = Boolean(fw.has_forensic || (fw.forensic_data && Object.keys(fw.forensic_data).length > 0));
                 const forensicTag = hasForensic ? `<span class="ss-tx-pill is-ok">含拉片报告</span>` : "";
+                const hookObj = fw.hook_3s || {};
+                const ipObj = fw.ip_memes || {};
+                const hookBadge = hookObj.hook_type ? `<span class="ss-tag-pill">⚡ ${_esc(hookObj.hook_type)}</span>` : "";
+                const ipPills = [...(ipObj.ips || []), ...(ipObj.memes || [])]
+                    .slice(0, 2)
+                    .map((x) => `<span class="ss-tag-pill">🎭 ${_esc(x)}</span>`)
+                    .join("");
+                const st = fw.stats || {};
+                const acctCnt = Number(st.account_count || 0);
+                const varCnt = Number(st.variant_count || 0);
+                const pendCnt = Number(st.pending_count || 0);
+                const winRate = Number(st.win_rate || 0);
+                const winCnt = Number(st.win_count || 0);
+                const avgMult = Number(st.avg_viral_multiple || 0);
+                const winStrip = `
+                    <div class="ss-fw-win-strip">
+                        <span><strong>${acctCnt}</strong> 个账号拍过</span>
+                        <span>·</span>
+                        <span>胜率 <strong>${winRate}%</strong> (${winCnt}/${varCnt} ≥1.5x)</span>
+                        <span>·</span>
+                        <span>均倍 <strong>${avgMult.toFixed(1)}x</strong></span>
+                        ${pendCnt > 0 ? `<span class="ss-var-badge is-pending">待核 ${pendCnt}</span>` : ""}
+                    </div>
+                `;
 
                 return `
                     <article class="ss-fw-summary-card" data-fw-card-id="${fw.id}">
@@ -1207,8 +1265,9 @@
                             <span><strong class="ss-fw-id">#FW-${fw.id}</strong> · ${slotCount} 槽位 · 已复用 ${fw.usage_count || 0} 次</span>
                             ${forensicTag}
                         </div>
+                        ${winStrip}
                         <h3 class="ss-fw-summary-title">${_esc(fw.title)}</h3>
-                        <div class="ss-tag-row" style="margin-bottom:0.2rem;">${domBadge}${driveBadge}${tagsHtml}</div>
+                        <div class="ss-tag-row" style="margin-bottom:0.2rem;">${domBadge}${driveBadge}${hookBadge}${ipPills}${tagsHtml}</div>
                         ${
                             fw.core_engine
                                 ? `<div class="ss-fw-summary-engine">${_esc(fw.core_engine)}</div>`
@@ -1261,18 +1320,90 @@
         }, 60);
     }
 
-    function openFrameworkDetail(fwId) {
-        const fw = state.frameworks.find((x) => x.id === fwId);
-        if (!fw) {
+    async function openFrameworkDetail(fwId) {
+        const fwLocal = state.frameworks.find((x) => x.id === fwId);
+        if (!fwLocal) {
             _toast(`未找到框架 #FW-${fwId}`, "error");
             return;
         }
         state.activeFrameworkId = fwId;
+        state.activeFrameworkVariants = [];
         const gridView = document.getElementById("ss-fw-grid-view");
         const detailView = document.getElementById("ss-fw-detail-view");
         if (gridView) gridView.style.display = "none";
         if (detailView) detailView.style.display = "block";
-        renderFrameworkDetail(fw);
+        renderFrameworkDetail(fwLocal);
+
+        try {
+            const resp = await _api(`/api/story-studio/frameworks/${fwId}`);
+            if (state.activeFrameworkId === fwId && resp?.data) {
+                state.activeFrameworkVariants = Array.isArray(resp.data.variants) ? resp.data.variants : [];
+                renderFrameworkDetail(resp.data);
+            }
+        } catch (err) {
+            console.warn("[StoryStudio] fetch framework detail variants failed:", err);
+        }
+    }
+
+    async function handleStartScanMasters() {
+        const btn = document.getElementById("ss-btn-start-scan-masters");
+        const progBox = document.getElementById("ss-scan-progress-box");
+        const progTxt = document.getElementById("ss-scan-progress-text");
+        const domain = document.getElementById("ss-scan-domain")?.value || "story";
+        const days = Number(document.getElementById("ss-scan-days")?.value || 30);
+        const minMult = Number(document.getElementById("ss-scan-min-mult")?.value || 1.2);
+        const limit = Number(document.getElementById("ss-scan-limit")?.value || 20);
+        const engine = document.getElementById("ss-extract-engine")?.value || "auto";
+        const model = document.getElementById("ss-extract-model")?.value || "";
+
+        if (btn) btn.disabled = true;
+        if (progBox) progBox.style.display = "block";
+        if (progTxt) progTxt.textContent = "正在派发纯文本批量扫描任务...";
+        try {
+            const resp = await _api("/api/story-studio/frameworks/scan-notes", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    domain,
+                    days,
+                    min_viral_multiple: minMult,
+                    limit,
+                    engine,
+                    model,
+                }),
+            });
+            const jobId = resp.job_id;
+            const poll = async () => {
+                try {
+                    const st = await _api(`/api/story-studio/jobs/${jobId}`);
+                    const j = st.data || {};
+                    if (progTxt) progTxt.textContent = `${j.step || "扫描中..."} (${j.progress || 0}%)`;
+                    if (j.status === "success") {
+                        const r = j.result || {};
+                        _toast(
+                            `扫描完成（${r.scanned || 0} 条）：新建母本 ${r.created_masters || 0} / 高置信归并 ${r.merged_confirmed || 0} / 疑似待核 ${r.attached_pending || 0}`,
+                            "success"
+                        );
+                        if (btn) btn.disabled = false;
+                        await loadFrameworks();
+                        return;
+                    }
+                    if (j.status === "failed") {
+                        _toast(`批量扫描失败: ${j.error || j.step}`, "error");
+                        if (btn) btn.disabled = false;
+                        return;
+                    }
+                    setTimeout(poll, 1800);
+                } catch (err) {
+                    if (btn) btn.disabled = false;
+                    if (progTxt) progTxt.textContent = `进度轮询失败: ${err.message}`;
+                }
+            };
+            setTimeout(poll, 1500);
+        } catch (err) {
+            _toast(`启动扫描失败: ${err.message}`, "error");
+            if (btn) btn.disabled = false;
+        }
     }
 
     function closeFrameworkDetail() {
@@ -1372,6 +1503,91 @@
             </details>`
             : "";
 
+        const mergeTargets = (state.frameworks || []).filter((x) => x.id !== fw.id);
+        const mergeCtrlHtml = mergeTargets.length
+            ? `<div class="ss-merge-bar" id="ss-merge-bar-${fw.id}" style="display:none;">
+                <span>把当前母本合并进：</span>
+                <select id="ss-merge-target-${fw.id}">
+                    ${mergeTargets.map((t) => `<option value="${t.id}">#FW-${t.id} · ${_esc(t.title)}</option>`).join("")}
+                </select>
+                <button type="button" class="btn-primary ss-btn-confirm-merge" data-fw-id="${fw.id}" style="width:auto; padding:0.24rem 0.65rem; font-size:0.76rem;">确认合并</button>
+            </div>`
+            : "";
+
+        const st = fw.stats || {};
+        const variantsList = Array.isArray(fw.variants) ? fw.variants : (state.activeFrameworkVariants || []);
+        const variantsTableHtml = `
+            <div class="ss-variants-section">
+                <div class="ss-variants-head">
+                    <div>
+                        <span class="k-label" style="margin-bottom:0.15rem;">同款脚本 · 各账号二创改法对照表</span>
+                        <div class="ss-fw-win-strip" style="margin-top:0;">
+                            <span>已确认 <strong>${Number(st.account_count || 0)}</strong> 个不同账号拍过 (${Number(st.variant_count || 0)} 条作品)</span>
+                            <span>·</span>
+                            <span>胜率 <strong>${Number(st.win_rate || 0)}%</strong> (${Number(st.win_count || 0)}/${Number(st.variant_count || 0)} 达到 ≥1.5x)</span>
+                            <span>·</span>
+                            <span>均倍 <strong>${Number(st.avg_viral_multiple || 0).toFixed(2)}x</strong></span>
+                            ${Number(st.pending_count || 0) > 0 ? `<span class="ss-var-badge is-pending">待确认 ${st.pending_count} 条</span>` : ""}
+                        </div>
+                    </div>
+                </div>
+                ${
+                    variantsList.length
+                        ? `<div class="table-container ss-slots-table-wrap">
+                            <table class="ss-variants-table">
+                                <thead>
+                                    <tr>
+                                        <th>账号 &amp; 作品</th>
+                                        <th>点赞 / 倍数</th>
+                                        <th>二创改法（换了啥角色 / IP / 钩子）</th>
+                                        <th>状态</th>
+                                        <th>操作</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${variantsList
+                                        .map((v) => {
+                                            const isWin = Number(v.viral_multiple || 0) >= 1.5;
+                                            const isPending = v.match_status === "pending";
+                                            const modeTxt = v.source_mode === "forensic" ? "已拉片" : v.source_mode === "text_scan" ? "文本归档" : "手动";
+                                            return `
+                                                <tr data-variant-id="${v.id}">
+                                                    <td>
+                                                        <div class="ss-var-blogger">${_esc(v.blogger_name)}</div>
+                                                        <div class="ss-var-title">${v.source_url ? `<a href="${_esc(v.source_url)}" target="_blank">${_esc(v.note_title)} ↗</a>` : _esc(v.note_title)}</div>
+                                                    </td>
+                                                    <td style="white-space:nowrap; font-family:var(--font-mono);">
+                                                        <div>${Number(v.likes || 0).toLocaleString()}</div>
+                                                        <div class="${isWin ? "ss-var-win-mult" : "ss-var-norm-mult"}">${Number(v.viral_multiple || 0).toFixed(2)}x ${isWin ? "🏆" : ""}</div>
+                                                    </td>
+                                                    <td>
+                                                        <div class="ss-var-diff">${_esc(v.adaptation_diff || "—")}</div>
+                                                        ${v.hook_3s_summary ? `<div class="ss-var-sub">⚡ ${_esc(v.hook_3s_summary)}</div>` : ""}
+                                                        ${v.ip_used ? `<div class="ss-var-sub">🎭 ${_esc(v.ip_used)}</div>` : ""}
+                                                    </td>
+                                                    <td style="white-space:nowrap;">
+                                                        <span class="ss-var-badge ${isPending ? "is-pending" : "is-ok"}">${isPending ? `待核 · ${v.match_confidence}%` : `已确认 · ${modeTxt}`}</span>
+                                                    </td>
+                                                    <td style="white-space:nowrap;">
+                                                        <div class="ss-var-ops">
+                                                            ${isPending ? `<button type="button" class="btn-primary ss-btn-var-act" data-var-id="${v.id}" data-var-act="confirm" style="width:auto; padding:0.18rem 0.48rem; font-size:0.72rem;">✓ 确认同本</button>` : ""}
+                                                            ${isPending ? `<button type="button" class="btn-text ss-btn-var-act" data-var-id="${v.id}" data-var-act="split_new" style="border:1px solid var(--border-primary); padding:0.18rem 0.48rem; font-size:0.72rem;">✕ 拆成新母本</button>` : ""}
+                                                            ${v.note_id && !v.has_forensic ? `<button type="button" class="btn-text ss-btn-var-extract" data-note-id="${_esc(v.note_id)}" style="border:1px solid var(--accent-primary); color:var(--accent-primary); padding:0.18rem 0.48rem; font-size:0.72rem;">🎬 去拉片</button>` : ""}
+                                                            <button type="button" class="btn-text ss-btn-var-act" data-var-id="${v.id}" data-var-act="remove" style="border:1px solid var(--border-primary); padding:0.18rem 0.42rem; font-size:0.72rem;">移出</button>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            `;
+                                        })
+                                        .join("")}
+                                </tbody>
+                            </table>
+                        </div>`
+                        : `<div class="ss-empty-hint">暂无变体记录。点击顶部「⚡ 批量扫描对标归档母本」即可自动汇总多账号同款改法。</div>`
+                }
+            </div>
+        `;
+
         container.innerHTML = `
             <article class="ss-framework-card" data-fw-id="${fw.id}">
                 <div class="ss-fw-head">
@@ -1386,11 +1602,13 @@
                     <div class="ss-fw-actions">
                         <button type="button" class="btn-primary ss-btn-use-fw" data-fw-id="${fw.id}">⚡ 用此框架融合</button>
                         ${forensicBtn}
+                        ${mergeTargets.length ? `<button type="button" class="btn-text ss-btn-toggle-merge" data-fw-id="${fw.id}">⇄ 合并母本</button>` : ""}
                         <button type="button" class="btn-text ss-btn-fw-to-seed" data-fw-id="${fw.id}" title="把原片案例转为故事种子（不消耗Token）">🌱 转存为种子</button>
                         <button type="button" class="btn-text ss-btn-edit-fw" data-fw-id="${fw.id}">编辑</button>
                         <button type="button" class="btn-text ss-btn-del-fw" data-fw-id="${fw.id}">删除</button>
                     </div>
                 </div>
+                ${mergeCtrlHtml}
 
                 <div class="ss-tag-row">
                     <span class="ss-domain-pill">${_esc(getDomainName(fw.domain))}</span>
@@ -1398,10 +1616,51 @@
                     ${tagsHtml}
                 </div>
 
-                ${fw.core_engine ? `<div class="ss-engine-line"><strong>框架核心看点：</strong>${_esc(fw.core_engine)}</div>` : ""}
+                ${fw.core_engine ? `<div class="ss-engine-line"><strong>核心情节套路：</strong>${_esc(fw.core_engine)}</div>` : ""}
                 ${fw.emotion_arc ? `<div class="ss-arc-line"><strong>情绪节奏曲线（管心跳起伏，非母题）：</strong>${_esc(fw.emotion_arc)}</div>` : ""}
+                ${(() => {
+                    const hk = fw.hook_3s || {};
+                    const ipm = fw.ip_memes || {};
+                    const hasHook = Boolean(hk.hook_type || hk.conflict_or_curiosity || hk.visual_hook || hk.opening_line);
+                    const ips = Array.isArray(ipm.ips) ? ipm.ips : [];
+                    const memes = Array.isArray(ipm.memes) ? ipm.memes : [];
+                    return `
+                        <div class="ss-struct-grid">
+                            <div class="ss-struct-box">
+                                <div class="ss-struct-head">
+                                    <span>⚡ 前 3 秒钩子</span>
+                                    ${hk.hook_type ? `<span class="ss-drive-pill">${_esc(hk.hook_type)}</span>` : ""}
+                                </div>
+                                ${
+                                    hasHook
+                                        ? `
+                                    ${hk.conflict_or_curiosity ? `<div class="ss-struct-line"><strong>冲突/猎奇点：</strong>${_esc(hk.conflict_or_curiosity)}</div>` : ""}
+                                    ${hk.visual_hook ? `<div class="ss-struct-line"><strong>画面抓手：</strong>${_esc(hk.visual_hook)}</div>` : ""}
+                                    ${hk.opening_line ? `<div class="ss-struct-line"><strong>开头原话：</strong>${_esc(hk.opening_line)}</div>` : ""}
+                                `
+                                        : `<div class="ss-struct-empty">暂未单独拆出前 3 秒钩子（新拉片将自动提取）</div>`
+                                }
+                            </div>
+                            <div class="ss-struct-box">
+                                <div class="ss-struct-head">
+                                    <span>🎭 用到的 IP / 梗</span>
+                                </div>
+                                ${
+                                    ips.length || memes.length || ipm.adaptation_way
+                                        ? `
+                                    ${ips.length ? `<div class="ss-ip-row">${ips.map((x) => `<span class="ss-ip-pill">IP · ${_esc(x)}</span>`).join("")}</div>` : ""}
+                                    ${memes.length ? `<div class="ss-ip-row">${memes.map((x) => `<span class="ss-ip-pill is-meme">梗 · ${_esc(x)}</span>`).join("")}</div>` : ""}
+                                    ${ipm.adaptation_way ? `<div class="ss-struct-line"><strong>借壳/改法：</strong>${_esc(ipm.adaptation_way)}</div>` : ""}
+                                `
+                                        : `<div class="ss-struct-empty">纯原创剧情，未借壳外部 IP / 热梗</div>`
+                                }
+                            </div>
+                        </div>
+                    `;
+                })()}
 
                 ${renderSlotsTableHtml(fw.slots, false)}
+                ${variantsTableHtml}
                 ${variantsHtml}
                 ${sheetsHtml}
             </article>
@@ -1409,6 +1668,56 @@
 
         container.querySelector(".ss-btn-use-fw")?.addEventListener("click", () => useFrameworkInFusion(fw.id));
         container.querySelector(".ss-btn-view-forensic")?.addEventListener("click", () => openForensicModal(fw));
+        container.querySelector(".ss-btn-toggle-merge")?.addEventListener("click", () => {
+            const bar = document.getElementById(`ss-merge-bar-${fw.id}`);
+            if (bar) bar.style.display = bar.style.display === "none" ? "flex" : "none";
+        });
+        container.querySelector(".ss-btn-confirm-merge")?.addEventListener("click", async () => {
+            const targetId = Number(document.getElementById(`ss-merge-target-${fw.id}`)?.value || 0);
+            if (!targetId) return;
+            if (!confirm(`确定把当前母本 #FW-${fw.id} 合并进 #FW-${targetId} 吗？所有账号变体与缺失拉片分镜都会一并迁移。`)) return;
+            try {
+                await _api("/api/story-studio/frameworks/merge", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ source_fw_id: fw.id, target_fw_id: targetId }),
+                });
+                _toast(`已合并到母本 #FW-${targetId}`, "success");
+                state.activeFrameworkId = targetId;
+                await loadFrameworks();
+            } catch (err) {
+                _toast(`合并失败: ${err.message}`, "error");
+            }
+        });
+        container.querySelectorAll(".ss-btn-var-act").forEach((b) => {
+            b.addEventListener("click", async () => {
+                const vid = Number(b.getAttribute("data-var-id"));
+                const act = b.getAttribute("data-var-act");
+                if (act === "remove" && !confirm("确定将该变体从当前母本移出吗？")) return;
+                b.disabled = true;
+                try {
+                    const resp = await _api(`/api/story-studio/framework-variants/${vid}`, {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: act }),
+                    });
+                    const d = resp.data || {};
+                    if (act === "confirm") _toast("已确认为同一母本变体", "success");
+                    else if (act === "split_new") _toast(`已拆出为独立新母本 #FW-${d.new_framework_id || ""}`, "success");
+                    else _toast("已移出该变体", "info");
+                    await loadFrameworks();
+                } catch (err) {
+                    _toast(`操作失败: ${err.message}`, "error");
+                    b.disabled = false;
+                }
+            });
+        });
+        container.querySelectorAll(".ss-btn-var-extract").forEach((b) => {
+            b.addEventListener("click", () => {
+                const nid = b.getAttribute("data-note-id");
+                if (nid) handleExtractBenchmarkNote(nid, b);
+            });
+        });
         container.querySelector(".ss-btn-fw-to-seed")?.addEventListener("click", async (e) => {
             const b = e.currentTarget;
             b.disabled = true;
@@ -1920,6 +2229,8 @@
             use_case_tags,
             core_engine,
             emotion_arc,
+            hook_3s: existing ? existing.hook_3s || null : null,
+            ip_memes: existing ? existing.ip_memes || null : null,
             slots,
             pov_variants: existing ? existing.pov_variants || [] : [],
             source_type: existing ? existing.source_type || "manual" : "manual",

@@ -298,7 +298,7 @@ curl "http://192.168.110.30:8899/api/recommendations/briefing/all?story_window_d
 
 ## 3. 可插拔赛道与素材工坊
 
-可插拔赛道（`story_domains`）增删改排序、可用 AI 引擎发现、爆款框架拆解、母题/细节三形态管理与融合改编。
+可插拔赛道（`story_domains`）增删改排序、脚本母本库（跨账号数/胜率统计、二创改法对比、批量扫描归档、手动合并）、爆款拉片（含前 3 秒钩子 / IP 梗 / 核心套路）、母题/细节管理与融合改编。
 
 ### 接口速查清单
 
@@ -314,7 +314,12 @@ curl "http://192.168.110.30:8899/api/recommendations/briefing/all?story_window_d
 | `GET` | `/api/story-studio/jobs/{job_id}` | 轮询拉片/AI 拆解/融合生稿等异步任务实时状态与结果 |
 | `GET` | `/api/story-studio/benchmark-works` | 读取可直拆的对标爆款视频作品列表（按博主/天数/已拉片筛选） |
 | `POST` | `/api/story-studio/extract-note` | 一键对数据库中指定对标视频执行抽帧拼图识图拉片并拆解母题 |
-| `GET` | `/api/story-studio/frameworks` | 查询爆款框架库（支持 domain / drive_tag / q 筛选） |
+| `GET` | `/api/story-studio/frameworks` | 按赛道 / 胜率排序(?sort=win_rate&min_accounts=2) / note_id / 待核筛选母本列表 |
+| `GET` | `/api/story-studio/frameworks/{fw_id}` | 获取单条母本完整拉片报告、结构化元素与跨账号变体对照表 |
+| `GET` | `/api/story-studio/frameworks/{fw_id}/variants` | 单独查询某脚本母本下的各账号实拍变体、胜率与二创改法 |
+| `POST` | `/api/story-studio/frameworks/scan-notes` | 异步批量扫描未归档对标作品（纯文本抽节拍），自动归并/新建母本 |
+| `PATCH` | `/api/story-studio/framework-variants/{variant_id}` | 人工审核变体：confirm（确认同本）/ split_new（拆成新母本）/ remove |
+| `POST` | `/api/story-studio/frameworks/merge` | 手动合并两个母本（迁移去重变体并补全拉片报告） |
 | `GET` | `/api/story-studio/materials` | 查询母题（motif）/ 细节（detail）/ 种子（seed）素材库 |
 | `POST` | `/api/story-studio/materials/ai-organize` | 对原始文本做 AI 脱壳拆母题与细节，并可自动关联挂入相似母题下 |
 | `POST` | `/api/story-studio/fusions/outline` | 选定框架 + 多个母题/细节零件生成槽位填充大纲与融合剧本草稿 |
@@ -393,6 +398,83 @@ curl "http://192.168.110.30:8899/api/recommendations/briefing/all?story_window_d
 ```json
 {"status": "success", "job_id": "extract_9f8e7d6c", "engine": "agy"}
 ```
+
+### 获取拉片结果与结构化元素（前 3 秒钩子 / IP 梗 / 核心套路）
+
+* **HTTP 方法**：`GET`
+* **接口路径**：`/api/story-studio/frameworks/{fw_id}`
+* **接口说明**：按框架 ID 获取单条完整拉片结果（`GET /api/story-studio/frameworks/{fw_id}`），或通过 `GET /api/story-studio/frameworks?source_note_id={note_id}&include_forensic=false` 按对标视频 ID 精准检索结构化拆解字段。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `fw_id` | Path | `integer` | 单条查询是 | 框架主键 ID（如 `11`） |
+| `source_note_id` | Query | `string` | 否 | 列表接口可传对标视频 `blogger_notes.id` 精准过滤 |
+| `include_forensic` | Query | `boolean` | 否 | 列表接口传 `false` 可略过体积较大的逐秒 `forensic_data`，保留核心结构字段 |
+| `sort / min_accounts` | Query | `string / int` | 否 | `sort=win_rate|accounts|usage|updated`，`min_accounts=2` 可直接筛出 ≥2 个不同账号拍过的高胜率母本 |
+| `only_pending` | Query | `boolean` | 否 | 设为 `true` 仅列出存在疑似待审核变体的母本 |
+| `domain / q` | Query | `string` | 否 | 按赛道过滤或搜索标题 / 套路 / 前3秒钩子 / 用到的 IP 与热梗 |
+
+**请求示例：**
+```bash
+curl "http://192.168.110.30:8899/api/story-studio/frameworks?sort=win_rate&min_accounts=2&include_forensic=false"
+```
+
+**响应格式：**
+```json
+{
+  "status": "success",
+  "data": {
+    "id": 11,
+    "title": "重要场合亲人被嫌寒酸，主角当众护短打脸",
+    "domain": "story",
+    "drive_tag": "解气打脸",
+    "source_note_id": "7702422092326636834",
+    "core_engine": "先让势利眼当众踩人让观众气炸，再让主角反手护短把对方脸打肿",
+    "emotion_arc": "看不过眼生气 → 替弱者憋屈 → 一句话翻盘解气 → 最后看哭",
+    "hook_3s": {
+      "hook_type": "冲突前置",
+      "conflict_or_curiosity": "成人礼红毯上，体面家长指着穿旧棉袄的妈妈嘲笑她像保姆",
+      "visual_hook": "光鲜礼服人群中孤零零站着穿起球旧棉袄的母亲特写",
+      "opening_line": "这谁家保姆啊，穿成这样别站红毯上丢人"
+    },
+    "ip_memes": {
+      "ips": [],
+      "memes": ["成人礼背母走红毯"],
+      "adaptation_way": "借真实社会新闻热点反转，把路人嫌贫爱富拍成当众护短名场面"
+    },
+    "slots": [{"slot_name": "槽1：...", "abstract_structure": "...", "original_example": "...", "visual_notes": "..."}],
+    "has_forensic": true,
+    "forensic_data": {"报告": {}, "视频分析": {}, "故事还原": "...", "时间线": [], "关系图谱": {}}
+  }
+}
+```
+
+- 列表接口 `GET /api/story-studio/frameworks` 返回数组 `[...]`（每项含 `stats: {account_count, variant_count, pending_count, win_rate, avg_viral_multiple}`）；单条详情接口 `GET /api/story-studio/frameworks/{fw_id}` 返回 `{"status": "success", "data": {..., "variants": [...]}}`。
+
+### 批量扫描对标作品归档母本（纯文本低成本）
+
+* **HTTP 方法**：`POST`
+* **接口路径**：`/api/story-studio/frameworks/scan-notes`
+* **接口说明**：异步扫描近期高赞且尚未在 `framework_variants` 登记的对标作品，先用纯文本 LLM 抽成 3~5 步节拍骨架，再按「核心反转一致 + ≥70% 节拍一致」严判同本（≥85 自动归并、`60~84` 标 pending 待核、`<60` 建新母本）。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `domain` | Body | `string` | 否 | 默认归类赛道（默认 `story`） |
+| `days` | Body | `integer` | 否 | 回看近 N 天作品（默认 `30`，`0` 不限） |
+| `min_viral_multiple` | Body | `number` | 否 | 最低黑马倍率阈值（默认 `1.2`） |
+| `limit` | Body | `integer` | 否 | 本批最多扫描条数（1~50，默认 `20`） |
+
+**请求示例：**
+```json
+{"domain": "story", "days": 30, "min_viral_multiple": 1.2, "limit": 20, "engine": "auto"}
+```
+
+**响应格式：**
+```json
+{"status": "success", "job_id": "scan_a1b2c3d4e5", "engine": "agy"}
+```
+
+- 随后可轮询 `GET /api/story-studio/jobs/{job_id}`，也可调用 `PATCH /api/story-studio/framework-variants/{variant_id}`（`{"action": "confirm" | "split_new" | "remove"}`）或 `POST /api/story-studio/frameworks/merge` 做人工微调。
 
 ### AI 拆解文本为母题与细节弹药
 

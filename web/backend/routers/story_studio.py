@@ -23,9 +23,21 @@ from pydantic import BaseModel
 
 try:
     from web.backend.database import get_db_connection, init_db
+    from web.backend.services.script_master_service import (
+        backfill_existing_framework_variants,
+        compute_framework_stats_map,
+        empty_framework_stats,
+        list_framework_variants,
+        match_or_attach_framework_variant,
+        merge_frameworks,
+        resolve_variant_action,
+        scan_benchmark_notes_to_masters,
+    )
     from web.backend.services.story_ai import (
         USE_CASE_PRESETS,
         _build_auto_material,
+        _normalize_hook_3s,
+        _normalize_ip_memes,
         brainstorm_story_seeds_with_ai,
         extract_framework_pipeline,
         extract_material_elements_with_ai,
@@ -53,9 +65,21 @@ try:
     )
 except ImportError:
     from database import get_db_connection, init_db
+    from services.script_master_service import (
+        backfill_existing_framework_variants,
+        compute_framework_stats_map,
+        empty_framework_stats,
+        list_framework_variants,
+        match_or_attach_framework_variant,
+        merge_frameworks,
+        resolve_variant_action,
+        scan_benchmark_notes_to_masters,
+    )
     from services.story_ai import (
         USE_CASE_PRESETS,
         _build_auto_material,
+        _normalize_hook_3s,
+        _normalize_ip_memes,
         brainstorm_story_seeds_with_ai,
         extract_framework_pipeline,
         extract_material_elements_with_ai,
@@ -128,12 +152,27 @@ def _normalize_tags(raw_tags: Any) -> List[str]:
     return out
 
 
-def _serialize_framework(row) -> Dict[str, Any]:
+def _serialize_framework(
+    row,
+    include_forensic: bool = True,
+    stats: Optional[Dict[str, Any]] = None,
+    variants: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     d = dict(row)
-    forensic = _safe_json_loads(d.get("forensic_json"), {})
-    if not isinstance(forensic, dict):
-        forensic = {}
-    return {
+    forensic_raw = _safe_json_loads(d.get("forensic_json"), {})
+    if not isinstance(forensic_raw, dict):
+        forensic_raw = {}
+    slots = _safe_json_loads(d.get("slots_json"), [])
+    if not isinstance(slots, list):
+        slots = []
+    hook_3s = _normalize_hook_3s(
+        _safe_json_loads(d.get("hook_3s_json"), {}),
+        forensic_data=forensic_raw,
+        slots=slots,
+    )
+    ip_memes = _normalize_ip_memes(_safe_json_loads(d.get("ip_memes_json"), {}))
+    has_forensic = bool(forensic_raw)
+    out: Dict[str, Any] = {
         "id": d["id"],
         "title": d["title"],
         "domain": (d.get("domain") or "story").strip() or "story",
@@ -141,18 +180,25 @@ def _serialize_framework(row) -> Dict[str, Any]:
         "use_case_tags": _safe_json_loads(d.get("use_case_tags_json"), []),
         "core_engine": d.get("core_engine") or "",
         "emotion_arc": d.get("emotion_arc") or "",
-        "slots": _safe_json_loads(d.get("slots_json"), []),
+        "hook_3s": hook_3s,
+        "ip_memes": ip_memes,
+        "slots": slots,
         "pov_variants": _safe_json_loads(d.get("pov_variants_json"), []),
         "source_type": d.get("source_type") or "manual",
         "source_url": d.get("source_url") or "",
         "source_note_id": d.get("source_note_id") or "",
         "source_transcript": d.get("source_transcript") or "",
         "contact_sheets": _safe_json_loads(d.get("contact_sheets_json"), []),
-        "forensic_data": forensic,
+        "has_forensic": has_forensic,
+        "forensic_data": forensic_raw if include_forensic else {},
+        "stats": stats if isinstance(stats, dict) else empty_framework_stats(),
         "usage_count": int(d.get("usage_count") or 0),
         "created_at": d.get("created_at") or "",
         "updated_at": d.get("updated_at") or "",
     }
+    if variants is not None:
+        out["variants"] = variants
+    return out
 
 
 def _normalize_asset_kind(raw: Any) -> str:
@@ -258,8 +304,13 @@ def _serialize_fusion(row) -> Dict[str, Any]:
 
 
 def ensure_story_studio_seeded() -> None:
-    """确保故事工坊数据表已初始化（不再自动插入示例占位数据，删除后保持为空）"""
+    """确保故事工坊数据表已初始化，并为历史母本补全首条跨账号变体记录。"""
     init_db()
+    conn = get_db_connection()
+    try:
+        backfill_existing_framework_variants(conn)
+    finally:
+        conn.close()
 
 
 def _set_job(job_id: str, **updates) -> None:
@@ -301,6 +352,8 @@ class FrameworkSaveBody(BaseModel):
     use_case_tags: List[str] = []
     core_engine: str = ""
     emotion_arc: str = ""
+    hook_3s: Optional[Dict[str, Any]] = None
+    ip_memes: Optional[Dict[str, Any]] = None
     slots: List[Dict[str, Any]] = []
     pov_variants: List[Dict[str, Any]] = []
     source_type: str = "manual"
@@ -412,6 +465,24 @@ class FusionUpdateBody(BaseModel):
     filled_slots: Optional[List[Dict[str, Any]]] = None
     script_content: Optional[str] = None
     output_format: Optional[str] = None
+
+
+class ScanMastersBody(BaseModel):
+    domain: str = "story"
+    days: int = 30
+    min_viral_multiple: float = 1.2
+    limit: int = 20
+    engine: str = "auto"
+    model: str = ""
+
+
+class VariantResolveBody(BaseModel):
+    action: str
+
+
+class MergeFrameworksBody(BaseModel):
+    source_fw_id: int
+    target_fw_id: int
 
 
 # ----------------------------------------------------------
@@ -584,19 +655,47 @@ def list_frameworks(
     domain: Optional[str] = Query(None),
     drive_tag: Optional[str] = Query(None),
     tag: Optional[str] = Query(None),
+    source_note_id: Optional[str] = Query(None),
+    include_forensic: bool = Query(True),
+    sort: str = Query("updated", description="updated | win_rate | accounts | usage"),
+    min_accounts: int = Query(0, ge=0),
+    only_pending: bool = Query(False),
     q: Optional[str] = Query(None),
 ):
     ensure_story_studio_seeded()
     conn = get_db_connection()
     try:
+        stats_map = compute_framework_stats_map(conn)
         rows = conn.execute("SELECT * FROM story_frameworks ORDER BY updated_at DESC, id DESC").fetchall()
-        items = [_serialize_framework(r) for r in rows]
+        items = [
+            _serialize_framework(
+                r,
+                include_forensic=include_forensic,
+                stats=stats_map.get(int(r["id"]), empty_framework_stats()),
+            )
+            for r in rows
+        ]
         if domain and domain != "all":
             items = [it for it in items if it["domain"] == domain]
         if drive_tag and drive_tag != "all":
             items = [it for it in items if it["drive_tag"] == drive_tag]
         if tag and tag != "all":
             items = [it for it in items if tag in it["use_case_tags"]]
+        if source_note_id and source_note_id.strip():
+            nid_q = source_note_id.strip()
+            items = [
+                it
+                for it in items
+                if str(it.get("source_note_id") or "").strip() == nid_q
+                or conn.execute(
+                    "SELECT 1 FROM framework_variants WHERE framework_id = ? AND note_id = ? LIMIT 1",
+                    (int(it["id"]), nid_q),
+                ).fetchone()
+            ]
+        if min_accounts > 0:
+            items = [it for it in items if int((it.get("stats") or {}).get("account_count") or 0) >= min_accounts]
+        if only_pending:
+            items = [it for it in items if int((it.get("stats") or {}).get("pending_count") or 0) > 0]
         if q and q.strip():
             kw = q.strip().lower()
             items = [
@@ -606,13 +705,186 @@ def list_frameworks(
                 or kw in it["core_engine"].lower()
                 or kw in it["emotion_arc"].lower()
                 or kw in it["drive_tag"].lower()
+                or kw in str((it.get("hook_3s") or {}).get("hook_type") or "").lower()
+                or kw in str((it.get("hook_3s") or {}).get("conflict_or_curiosity") or "").lower()
+                or kw in str((it.get("hook_3s") or {}).get("opening_line") or "").lower()
+                or any(kw in str(ip).lower() for ip in (it.get("ip_memes") or {}).get("ips") or [])
+                or any(kw in str(mm).lower() for mm in (it.get("ip_memes") or {}).get("memes") or [])
+                or kw in str((it.get("ip_memes") or {}).get("adaptation_way") or "").lower()
                 or any(kw in t.lower() for t in it["use_case_tags"])
                 or any(
                     kw in (s.get("slot_name", "") + s.get("abstract_structure", "") + s.get("original_example", "")).lower()
                     for s in it["slots"]
                 )
             ]
+
+        sort_key = (sort or "updated").strip().lower()
+        if sort_key == "win_rate":
+            items.sort(
+                key=lambda x: (
+                    -(float((x.get("stats") or {}).get("win_score") or 0.0)),
+                    -(int((x.get("stats") or {}).get("account_count") or 0)),
+                    -(float((x.get("stats") or {}).get("win_rate") or 0.0)),
+                    -int(x["id"]),
+                )
+            )
+        elif sort_key == "accounts":
+            items.sort(
+                key=lambda x: (
+                    -(int((x.get("stats") or {}).get("account_count") or 0)),
+                    -(float((x.get("stats") or {}).get("win_rate") or 0.0)),
+                    -(float((x.get("stats") or {}).get("avg_viral_multiple") or 0.0)),
+                    -int(x["id"]),
+                )
+            )
+        elif sort_key == "usage":
+            items.sort(key=lambda x: (-int(x.get("usage_count") or 0), -int(x["id"])))
         return items
+    finally:
+        conn.close()
+
+
+@router.get("/api/story-studio/frameworks/{fw_id}")
+def get_framework_detail(fw_id: int):
+    """获取单条爆款框架的完整拉片报告、结构化元素与跨账号变体对照列表。"""
+    ensure_story_studio_seeded()
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT * FROM story_frameworks WHERE id = ?", (fw_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="框架不存在")
+        stats_map = compute_framework_stats_map(conn)
+        variants = list_framework_variants(conn, fw_id)
+        return {
+            "status": "success",
+            "data": _serialize_framework(
+                row,
+                include_forensic=True,
+                stats=stats_map.get(fw_id, empty_framework_stats()),
+                variants=variants,
+            ),
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/api/story-studio/frameworks/{fw_id}/variants")
+def get_framework_variants(fw_id: int):
+    """获取指定脚本母本下的全部跨账号实拍变体与二创改法对照。"""
+    ensure_story_studio_seeded()
+    conn = get_db_connection()
+    try:
+        if not conn.execute("SELECT id FROM story_frameworks WHERE id = ?", (fw_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="框架不存在")
+        stats_map = compute_framework_stats_map(conn)
+        variants = list_framework_variants(conn, fw_id)
+        return {
+            "status": "success",
+            "data": {
+                "framework_id": fw_id,
+                "stats": stats_map.get(fw_id, empty_framework_stats()),
+                "variants": variants,
+            },
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/api/story-studio/frameworks/scan-notes")
+def start_scan_notes_to_masters(body: ScanMastersBody):
+    """异步批量扫描未归档对标作品（纯文本），自动抽取节拍并归并/新建母本，记录 task_runs。"""
+    ensure_story_studio_seeded()
+    cfg = _load_cfg()
+    resolved_engine = resolve_engine(body.engine, cfg)
+    model_disp = _resolve_model_display(resolved_engine, body.model, cfg)
+    job_id = f"scan_{uuid.uuid4().hex[:10]}"
+    _set_job(job_id, type="scan_masters", status="running", step="正在准备扫描未归档对标作品...", progress=5)
+
+    def _worker():
+        t0 = time.time()
+        run_id = f"run_{uuid.uuid4().hex[:12]}"
+        log_path, log = _make_task_logger(run_id)
+        create_task_run(
+            task_id=run_id,
+            category="ai_gen",
+            task_type="story_scan_masters",
+            task_label="批量扫描对标归档脚本母本",
+            target_name=f"赛道={body.domain} · 近{body.days}天 · 上限{body.limit}条",
+            engine=resolved_engine,
+            model_name=model_disp,
+            status="running",
+            input_data=body.model_dump(),
+            log_path=log_path,
+        )
+        conn = get_db_connection()
+        try:
+            res = scan_benchmark_notes_to_masters(
+                conn,
+                domain=body.domain,
+                days=body.days,
+                min_viral_multiple=body.min_viral_multiple,
+                limit=body.limit,
+                engine=resolved_engine,
+                model=body.model,
+                cfg=cfg,
+                insert_framework_fn=_insert_framework_row,
+                progress_cb=lambda step, pct: _set_job(job_id, step=step, progress=pct),
+                log_cb=log,
+            )
+            _set_job(job_id, status="success", step="批量扫描归档完成", progress=100, result=res)
+            finish_task_run(
+                run_id,
+                status="success",
+                summary=f"扫描 {res.get('scanned', 0)} 条：新建母本 {res.get('created_masters', 0)} / 归并 {res.get('merged_confirmed', 0)} / 待核 {res.get('attached_pending', 0)}",
+                output_data={"nav_tab": "story-studio", **res},
+                log_path=log_path,
+                started_ts=t0,
+            )
+        except Exception as e:
+            _set_job(job_id, status="failed", step=f"扫描失败: {e}", error=str(e))
+            finish_task_run(
+                run_id,
+                status="failed",
+                summary="批量扫描脚本母本失败",
+                error_msg=str(e),
+                log_path=log_path,
+                started_ts=t0,
+            )
+        finally:
+            conn.close()
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"status": "success", "job_id": job_id, "engine": resolved_engine}
+
+
+@router.patch("/api/story-studio/framework-variants/{variant_id}")
+def patch_framework_variant(variant_id: int, body: VariantResolveBody):
+    """人工核对单条疑似变体：confirm 确认同本 / split_new 拆出独立母本 / remove 移出。"""
+    ensure_story_studio_seeded()
+    conn = get_db_connection()
+    try:
+        res = resolve_variant_action(conn, variant_id, body.action, _insert_framework_row)
+        return {"status": "success", "data": res}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@router.post("/api/story-studio/frameworks/merge")
+def merge_story_frameworks(body: MergeFrameworksBody):
+    """手动合并两个脚本母本（把源母本变体迁移去重至目标母本，并补齐缺失拉片报告）。"""
+    ensure_story_studio_seeded()
+    conn = get_db_connection()
+    try:
+        res = merge_frameworks(conn, body.source_fw_id, body.target_fw_id)
+        return {"status": "success", "data": res}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     finally:
         conn.close()
 
@@ -620,6 +892,9 @@ def list_frameworks(
 def _insert_framework_row(conn, body: Dict[str, Any]) -> int:
     tags = _normalize_tags(body.get("use_case_tags"))
     forensic_obj = body.get("forensic_data") if isinstance(body.get("forensic_data"), dict) else {}
+    slots_val = body.get("slots") if isinstance(body.get("slots"), list) else []
+    hook_3s_obj = _normalize_hook_3s(body.get("hook_3s"), forensic_data=forensic_obj, slots=slots_val)
+    ip_memes_obj = _normalize_ip_memes(body.get("ip_memes"))
     domain = (str(body.get("domain") or "story").strip().lower() or "story")
     if domain == "auto":
         domain = "story"
@@ -629,9 +904,10 @@ def _insert_framework_row(conn, body: Dict[str, Any]) -> int:
         """
         INSERT INTO story_frameworks (
             title, domain, drive_tag, use_case_tags_json, core_engine, emotion_arc,
+            hook_3s_json, ip_memes_json,
             slots_json, pov_variants_json, source_type, source_url,
             source_note_id, source_transcript, contact_sheets_json, forensic_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             str(body.get("title") or "未命名框架").strip(),
@@ -640,7 +916,9 @@ def _insert_framework_row(conn, body: Dict[str, Any]) -> int:
             json.dumps(tags, ensure_ascii=False),
             str(body.get("core_engine") or "").strip(),
             str(body.get("emotion_arc") or "").strip(),
-            json.dumps(body.get("slots") or [], ensure_ascii=False),
+            json.dumps(hook_3s_obj, ensure_ascii=False),
+            json.dumps(ip_memes_obj, ensure_ascii=False),
+            json.dumps(slots_val, ensure_ascii=False),
             json.dumps(body.get("pov_variants") or [], ensure_ascii=False),
             str(body.get("source_type") or "manual").strip(),
             str(body.get("source_url") or "").strip(),
@@ -669,16 +947,26 @@ def create_framework(body: FrameworkSaveBody):
 def update_framework(fw_id: int, body: FrameworkSaveBody):
     conn = get_db_connection()
     try:
-        if not conn.execute("SELECT id FROM story_frameworks WHERE id = ?", (fw_id,)).fetchone():
+        existing_row = conn.execute("SELECT * FROM story_frameworks WHERE id = ?", (fw_id,)).fetchone()
+        if not existing_row:
             raise HTTPException(status_code=404, detail="框架不存在")
         tags = _normalize_tags(body.use_case_tags)
         domain = (body.domain or "story").strip().lower() or "story"
         if domain == "auto":
             domain = "story"
+        if body.hook_3s is not None:
+            hook_3s_obj = _normalize_hook_3s(body.hook_3s, slots=body.slots)
+        else:
+            hook_3s_obj = _safe_json_loads(existing_row["hook_3s_json"], {})
+        if body.ip_memes is not None:
+            ip_memes_obj = _normalize_ip_memes(body.ip_memes)
+        else:
+            ip_memes_obj = _safe_json_loads(existing_row["ip_memes_json"], {})
         conn.execute(
             """
             UPDATE story_frameworks
             SET title = ?, domain = ?, drive_tag = ?, use_case_tags_json = ?, core_engine = ?, emotion_arc = ?,
+                hook_3s_json = ?, ip_memes_json = ?,
                 slots_json = ?, pov_variants_json = ?, source_transcript = ?,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
@@ -690,6 +978,8 @@ def update_framework(fw_id: int, body: FrameworkSaveBody):
                 json.dumps(tags, ensure_ascii=False),
                 body.core_engine.strip(),
                 body.emotion_arc.strip(),
+                json.dumps(hook_3s_obj, ensure_ascii=False),
+                json.dumps(ip_memes_obj, ensure_ascii=False),
                 json.dumps(body.slots, ensure_ascii=False),
                 json.dumps(body.pov_variants, ensure_ascii=False),
                 body.source_transcript.strip(),
@@ -707,6 +997,7 @@ def update_framework(fw_id: int, body: FrameworkSaveBody):
 def delete_framework(fw_id: int):
     conn = get_db_connection()
     try:
+        conn.execute("DELETE FROM framework_variants WHERE framework_id = ?", (fw_id,))
         cur = conn.execute("DELETE FROM story_frameworks WHERE id = ?", (fw_id,))
         conn.commit()
         if cur.rowcount == 0:
@@ -1211,8 +1502,8 @@ def run_extract_benchmark_note_sync(
     try:
         row = conn.execute(
             """
-            SELECT n.id, n.title, n.desc, n.type, n.likes, n.published_at,
-                   b.name AS blogger_name, COALESCE(b.platform, 'douyin') AS platform
+            SELECT n.id, n.title, n.desc, n.type, n.likes, n.published_at, n.blogger_id,
+                   b.name AS blogger_name, COALESCE(b.avg_likes, 0) AS avg_likes, COALESCE(b.platform, 'douyin') AS platform
             FROM blogger_notes n
             JOIN bloggers b ON n.blogger_id = b.id
             WHERE n.id = ?
@@ -1354,31 +1645,43 @@ def run_extract_benchmark_note_sync(
         ]
 
         saved_fw = None
+        match_outcome = None
         if auto_save:
             conn_w = get_db_connection()
             try:
-                fw_id = _insert_framework_row(
+                likes_val = int(note_info.get("likes") or 0)
+                avg_val = int(note_info.get("avg_likes") or 0)
+                viral_mult = round(likes_val / max(500, avg_val), 2) if likes_val > 0 else 0.0
+                match_res = match_or_attach_framework_variant(
                     conn_w,
-                    {
-                        "title": extracted["title"],
-                        "domain": extracted.get("domain") or "story",
-                        "drive_tag": extracted.get("drive_tag") or "",
-                        "use_case_tags": extracted["use_case_tags"],
-                        "core_engine": extracted["core_engine"],
-                        "emotion_arc": extracted["emotion_arc"],
-                        "slots": extracted["slots"],
-                        "pov_variants": extracted["pov_variants"],
-                        "source_type": "benchmark_note",
+                    extracted=extracted,
+                    note_meta={
+                        "note_id": nid,
+                        "blogger_id": int(note_info.get("blogger_id") or 0),
+                        "blogger_name": str(note_info.get("blogger_name") or ""),
+                        "note_title": str(note_info.get("title") or extracted["title"]),
                         "source_url": source_url,
-                        "source_note_id": nid,
-                        "source_transcript": extracted.get("cleaned_transcript") or text_for_ai,
-                        "contact_sheets": public_sheets,
-                        "forensic_data": extracted.get("forensic_data") or {},
+                        "source_type": "benchmark_note",
+                        "likes": likes_val,
+                        "viral_multiple": viral_mult,
                     },
+                    engine=resolved_engine,
+                    cfg=cfg,
+                    model_override=model or None,
+                    is_forensic_upgrade=True,
+                    source_mode="forensic",
+                    public_sheets=public_sheets,
+                    transcript_text=extracted.get("cleaned_transcript") or text_for_ai,
+                    insert_framework_fn=_insert_framework_row,
                 )
+                match_outcome = match_res
+                fw_id = int(match_res["framework_id"])
                 fw_row = conn_w.execute("SELECT * FROM story_frameworks WHERE id = ?", (fw_id,)).fetchone()
-                saved_fw = _serialize_framework(fw_row)
-                log(f"[5/5] 已写入框架库 #FW-{fw_id}，关联拼图 {len(public_sheets)} 张")
+                stats_map = compute_framework_stats_map(conn_w)
+                saved_fw = _serialize_framework(fw_row, stats=stats_map.get(fw_id)) if fw_row else None
+                log(
+                    f"[5/5] 母本归档 outcome={match_res['outcome']} -> #FW-{fw_id} (conf={match_res['confidence']}, diff={match_res.get('adaptation_diff', '')})"
+                )
             finally:
                 conn_w.close()
 
@@ -1402,6 +1705,7 @@ def run_extract_benchmark_note_sync(
         result_payload = {
             "extracted": extracted,
             "saved_framework": saved_fw,
+            "match_outcome": match_outcome,
             "saved_material": saved_motif,
             "saved_motif": saved_motif,
             "saved_details_count": len(saved_details),
@@ -1650,6 +1954,8 @@ def start_extract_framework(body: ExtractFrameworkBody):
                             "use_case_tags": extracted["use_case_tags"],
                             "core_engine": extracted["core_engine"],
                             "emotion_arc": extracted["emotion_arc"],
+                            "hook_3s": extracted.get("hook_3s") or {},
+                            "ip_memes": extracted.get("ip_memes") or {},
                             "slots": extracted["slots"],
                             "pov_variants": extracted["pov_variants"],
                             "source_type": source_type,
