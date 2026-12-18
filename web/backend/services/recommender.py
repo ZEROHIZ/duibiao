@@ -1,9 +1,9 @@
 """
 web/backend/services/recommender.py
-核心职责：多源情报（对标博主 / 全网热点 / X 海外情报）统一推荐算法引擎与两级自动化拆母题流水线。
+核心职责：双源情报（对标博主 / X 海外情报）统一推荐算法引擎与两级自动化拆母题流水线（全网热点仅作选题参考，不进入早报推荐）。
 主要功能：
-1. 维护全局与按大类完全隔离的独立配置（每类目独立的 3 源权重、加权/屏蔽词、黑马倍率、新鲜度窗口、时间衰减半衰期、L1/L2 自动拆解配额）。
-2. 在三源打分中统一应用指数时间衰减模型（half_life_days），保证新内容平滑优先且常青对标不被硬截断误杀。
+1. 维护全局与按大类完全隔离的独立配置（每类目独立的对标/X 权重、加权/屏蔽词、黑马倍率、新鲜度窗口、时间衰减半衰期、L1/L2 自动拆解配额）。
+2. 在双源打分中统一应用指数时间衰减模型（half_life_days），保证新内容平滑优先且常青对标不被硬截断误杀。
 3. 基于 content_domain_cache 与 recommendation_feedback 构建偏好画像，输出按类目隔离的推荐流。
 4. 提供单条一键拆解（文本两轮拆母题+细节 / 视频先拉片再连拆母题+细节）及后台低频自动托管守护线程。
 """
@@ -41,9 +41,9 @@ _monitor_started = False
 DEFAULT_DOMAIN_CONFIGS: Dict[str, Dict[str, Any]] = {
     "story": {
         "enabled": True,
-        "weight_benchmark": 70,
-        "weight_trending": 20,
-        "weight_x": 10,
+        "weight_benchmark": 80,
+        "weight_trending": 0,
+        "weight_x": 20,
         "boost_keywords": [],
         "block_keywords": [],
         "min_viral_multiple": 1.2,
@@ -59,9 +59,9 @@ DEFAULT_DOMAIN_CONFIGS: Dict[str, Dict[str, Any]] = {
     },
     "business": {
         "enabled": True,
-        "weight_benchmark": 40,
-        "weight_trending": 35,
-        "weight_x": 25,
+        "weight_benchmark": 60,
+        "weight_trending": 0,
+        "weight_x": 40,
         "boost_keywords": [],
         "block_keywords": [],
         "min_viral_multiple": 1.2,
@@ -77,9 +77,9 @@ DEFAULT_DOMAIN_CONFIGS: Dict[str, Dict[str, Any]] = {
     },
     "knowledge": {
         "enabled": True,
-        "weight_benchmark": 15,
-        "weight_trending": 15,
-        "weight_x": 70,
+        "weight_benchmark": 20,
+        "weight_trending": 0,
+        "weight_x": 80,
         "boost_keywords": [],
         "block_keywords": [],
         "min_viral_multiple": 1.2,
@@ -95,9 +95,9 @@ DEFAULT_DOMAIN_CONFIGS: Dict[str, Dict[str, Any]] = {
     },
     "commentary": {
         "enabled": True,
-        "weight_benchmark": 20,
-        "weight_trending": 50,
-        "weight_x": 30,
+        "weight_benchmark": 40,
+        "weight_trending": 0,
+        "weight_x": 60,
         "boost_keywords": [],
         "block_keywords": [],
         "min_viral_multiple": 1.2,
@@ -122,9 +122,9 @@ def _default_domain_config(domain_id: str, track: str = "talk") -> Dict[str, Any
     if t == "story" or dom == "story":
         return {
             "enabled": True,
-            "weight_benchmark": 70,
-            "weight_trending": 20,
-            "weight_x": 10,
+            "weight_benchmark": 80,
+            "weight_trending": 0,
+            "weight_x": 20,
             "boost_keywords": [],
             "block_keywords": [],
             "min_viral_multiple": 1.2,
@@ -140,9 +140,9 @@ def _default_domain_config(domain_id: str, track: str = "talk") -> Dict[str, Any
         }
     return {
         "enabled": True,
-        "weight_benchmark": 25,
-        "weight_trending": 30,
-        "weight_x": 45,
+        "weight_benchmark": 40,
+        "weight_trending": 0,
+        "weight_x": 60,
         "boost_keywords": [],
         "block_keywords": [],
         "min_viral_multiple": 1.2,
@@ -159,9 +159,9 @@ def _default_domain_config(domain_id: str, track: str = "talk") -> Dict[str, Any
 
 
 DEFAULT_REC_CONFIG: Dict[str, Any] = {
-    "weight_benchmark": 40,
-    "weight_trending": 30,
-    "weight_x": 30,
+    "weight_benchmark": 50,
+    "weight_trending": 0,
+    "weight_x": 50,
     "focus_domains": ["story", "business", "knowledge", "commentary"],
     "boost_keywords": [],
     "block_keywords": [],
@@ -799,8 +799,9 @@ def build_recommendations(
     limit: int = 30,
     domain: str = "",
     story_window_days: int = 0,
+    include_trending: bool = False,
 ) -> Dict[str, Any]:
-    """统一计算三源推荐流与今日可直接开拍组合（支持按大类独立配置 + 故事近7天滚动池 + 指数时间衰减 + 领域缓存复用）。"""
+    """统一计算双源推荐流与今日可直接开拍组合（默认不纳入全网热点，全网热点仅作选题生成参考）。"""
     cfg = get_rec_config(conn)
     domain_filter = (domain or "").strip().lower()
     domain_track = resolve_domain_track(conn, domain_filter) if domain_filter else ""
@@ -1093,7 +1094,7 @@ def build_recommendations(
                 if entry and entry["item_key"] not in recent_story_keys:
                     stories_items.append(entry)
 
-    # 2. 全网热点（过滤极客噪音与低价值条目）
+    # 2. 全网热点（仅在显式 include_trending=True 时读取；默认早报与推荐流不拉入全网热点）
     trend_rows = (
         conn.execute(
             """
@@ -1106,7 +1107,7 @@ def build_recommendations(
             LIMIT 260
             """
         ).fetchall()
-        if raw_wt > 0
+        if (include_trending and raw_wt > 0)
         else []
     )
 

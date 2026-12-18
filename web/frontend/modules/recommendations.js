@@ -41,7 +41,7 @@
             name: "观点锐评",
             track: "talk",
             accent_color: "#3D5B8A",
-            description: "全网热点与高争议观点交锋，快速抓取借势切口与金句。",
+            description: "高争议社会现象、对标锐评与海外观点交锋，快速抓取切口与金句。",
         },
     };
 
@@ -226,7 +226,6 @@
 
         [
             ["rec-w-benchmark", "rec-w-benchmark-val"],
-            ["rec-w-trending", "rec-w-trending-val"],
             ["rec-w-x", "rec-w-x-val"],
         ].forEach(([sliderId, valId]) => {
             const slider = document.getElementById(sliderId);
@@ -398,12 +397,10 @@
         const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ""; };
 
         setChk("rec-dom-enabled", domCfg.enabled !== false);
-        setVal("rec-w-benchmark", domCfg.weight_benchmark ?? 40);
-        setVal("rec-w-trending", domCfg.weight_trending ?? 30);
-        setVal("rec-w-x", domCfg.weight_x ?? 30);
-        const wb = document.getElementById("rec-w-benchmark-val"); if (wb) wb.textContent = `${domCfg.weight_benchmark ?? 40}%`;
-        const wt = document.getElementById("rec-w-trending-val"); if (wt) wt.textContent = `${domCfg.weight_trending ?? 30}%`;
-        const wx = document.getElementById("rec-w-x-val"); if (wx) wx.textContent = `${domCfg.weight_x ?? 30}%`;
+        setVal("rec-w-benchmark", domCfg.weight_benchmark ?? 50);
+        setVal("rec-w-x", domCfg.weight_x ?? 50);
+        const wb = document.getElementById("rec-w-benchmark-val"); if (wb) wb.textContent = `${domCfg.weight_benchmark ?? 50}%`;
+        const wx = document.getElementById("rec-w-x-val"); if (wx) wx.textContent = `${domCfg.weight_x ?? 50}%`;
 
         setVal("rec-boost-keywords", domCfg.boost_keywords || "");
         setVal("rec-block-keywords", domCfg.block_keywords || "");
@@ -1531,9 +1528,9 @@
                 domain: targetDom,
                 domain_config: {
                     enabled: Boolean(document.getElementById("rec-dom-enabled")?.checked),
-                    weight_benchmark: Number(document.getElementById("rec-w-benchmark")?.value || 40),
-                    weight_trending: Number(document.getElementById("rec-w-trending")?.value || 30),
-                    weight_x: Number(document.getElementById("rec-w-x")?.value || 30),
+                    weight_benchmark: Number(document.getElementById("rec-w-benchmark")?.value || 50),
+                    weight_trending: 0,
+                    weight_x: Number(document.getElementById("rec-w-x")?.value || 50),
                     boost_keywords: document.getElementById("rec-boost-keywords")?.value || "",
                     block_keywords: document.getElementById("rec-block-keywords")?.value || "",
                     min_viral_multiple: Number(document.getElementById("rec-min-viral-mult")?.value || 1.2),

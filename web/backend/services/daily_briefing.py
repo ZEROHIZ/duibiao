@@ -328,6 +328,43 @@ def clear_recent_domain_cache(conn: sqlite3.Connection, days: int = 7, only_doma
     return int(cur.rowcount or 0)
 
 
+def _is_trending_card(card: Any) -> bool:
+    if not isinstance(card, dict):
+        return False
+    src = card.get("source")
+    if isinstance(src, dict):
+        st = str(src.get("source_type") or "").strip().lower()
+        if st in ("trending", "trend"):
+            return True
+        if str(src.get("item_key") or "").startswith("trend:"):
+            return True
+    return False
+
+
+def _strip_trending_cards(sections: Dict[str, List[Dict[str, Any]]]) -> Tuple[Dict[str, List[Dict[str, Any]]], int]:
+    """清理历史早报快照中混入的全网热点卡片及子项，确保早报仅保留对标博主与 X 情报。"""
+    removed = 0
+    cleaned: Dict[str, List[Dict[str, Any]]] = {}
+    for sec, cards in (sections or {}).items():
+        if not isinstance(cards, list):
+            cleaned[sec] = []
+            continue
+        out_list: List[Dict[str, Any]] = []
+        for card in cards:
+            if _is_trending_card(card):
+                removed += 1
+                continue
+            plays = card.get("plays")
+            if isinstance(plays, list) and plays:
+                kept_plays = [p for p in plays if not _is_trending_card(p)]
+                if len(kept_plays) != len(plays):
+                    card = dict(card)
+                    card["plays"] = kept_plays
+            out_list.append(card)
+        cleaned[sec] = out_list
+    return cleaned, removed
+
+
 def _build_fallback_domain_briefing(
     clusters: List[Dict[str, Any]],
     target_domain: str,
@@ -993,7 +1030,8 @@ def get_or_create_briefing(
     # 命中当期该大类缓存
     if row and target_domain in domains_payload and not eff_force:
         sec_obj = dict(domains_payload[target_domain] or {})
-        sections = {k: list(sec_obj.get(k) or []) for k in PLAN_B_SECTIONS}
+        raw_sections = {k: list(sec_obj.get(k) or []) for k in PLAN_B_SECTIONS}
+        sections, _ = _strip_trending_cards(raw_sections)
         evergreen_cards = list(sec_obj.get("evergreen_stories") or [])
         sync_bag = {**sections, "evergreen_stories": evergreen_cards}
         _sync_live_db_flags(conn, sync_bag)
@@ -1076,8 +1114,13 @@ def get_or_create_briefing(
             limit=60,
             domain=target_domain,
             story_window_days=story_window_days,
+            include_trending=False,
         )
-        raw_pool = list(feed.get("stories") or [])[:24] + list(feed.get("intel") or [])[:60]
+        raw_pool = [
+            it
+            for it in (list(feed.get("stories") or [])[:24] + list(feed.get("intel") or [])[:60])
+            if str(it.get("source_type") or "").strip().lower() not in ("trending", "trend")
+        ]
 
         if target_track == "story":
             cooled_out_count = 0
@@ -1266,7 +1309,12 @@ def get_all_domains_briefing(
                 missing_domains.append(dom_id)
                 continue
 
-            sections = {k: list(sec_obj.get(k) or []) for k in PLAN_B_SECTIONS}
+            raw_sections = {k: list(sec_obj.get(k) or []) for k in PLAN_B_SECTIONS}
+            sections, stripped_cnt = _strip_trending_cards(raw_sections)
+            total_left = sum(len(sections.get(k) or []) for k in PLAN_B_SECTIONS)
+            if stripped_cnt > 0 and total_left == 0 and target_date == today_str:
+                missing_domains.append(dom_id)
+                continue
             evergreen_cards = list(sec_obj.get("evergreen_stories") or [])
             _sync_live_db_flags(conn, {**sections, "evergreen_stories": evergreen_cards})
             motif_groups = sec_obj.get("motif_groups")

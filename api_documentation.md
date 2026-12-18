@@ -69,7 +69,7 @@ curl "http://192.168.110.30:8899/api/dashboard"
 | `POST` | `/api/recommendations/send-to-topic` | 口播快车道一键送进「中央选题与成稿库」，立即可套博主口吻写终稿 |
 | `GET` | `/api/recommendations/binding-options` | 获取可手动绑定的对标博主、X List 与默认送稿选题池下拉选项 |
 | `POST` | `/api/recommendations/reclassify-cache` | 按需清除近 N 天未锁定 AI 判类缓存，供新增/修改赛道后重新分流 |
-| `GET` | `/api/recommendations/feed` | 底层三源（对标 / 热点 / X 情报）加权与指数时间衰减推荐流 |
+| `GET` | `/api/recommendations/feed` | 底层双源（对标 / X 情报）加权与指数时间衰减推荐流（全网热点仅作选题参考） |
 | `GET` | `/api/recommendations/config` | 读取全局及按赛道隔离的权重、绑定源与 L1/L2 自动拆解配额 |
 | `PUT` | `/api/recommendations/config` | 保存单赛道绑定源、权重与开关（自动同步 story_domains 启用状态） |
 | `POST` | `/api/recommendations/ingest` | 单条一键拆母题（text_split）、轻量存弹药（detail_only）或视频拉片（video_extract） |
