@@ -1,6 +1,6 @@
 """
 Web 看板数据库模块 (database.py)
-核心职责：管理 SQLite 数据库连接、表结构初始化及常用 CRUD 操作。
+核心职责：管理 SQLite 数据库连接、表结构初始化、增量无损迁移、插拔式领域分类预设以及推荐配置、反馈与每日早报快照持久化。
 本模块采用 Python 内置 sqlite3，避免复杂的 SQLAlchemy 依赖，保证轻量级与健壮性。
 """
 
@@ -329,8 +329,13 @@ def init_db():
         cursor.execute("ALTER TABLE story_frameworks ADD COLUMN source_note_id TEXT DEFAULT '';")
     if "forensic_json" not in existing_fw_cols:
         cursor.execute("ALTER TABLE story_frameworks ADD COLUMN forensic_json TEXT DEFAULT '{}';")
+    if "domain" not in existing_fw_cols:
+        cursor.execute("ALTER TABLE story_frameworks ADD COLUMN domain TEXT DEFAULT 'story';")
+    if "drive_tag" not in existing_fw_cols:
+        cursor.execute("ALTER TABLE story_frameworks ADD COLUMN drive_tag TEXT DEFAULT '';")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_frameworks_updated ON story_frameworks(updated_at DESC);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_frameworks_note ON story_frameworks(source_note_id);")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_frameworks_domain ON story_frameworks(domain, updated_at DESC);")
 
     # 13. 故事素材库（一卡双层：完整原文/片段 + 5维AI可提取要素）
     cursor.execute("""
@@ -374,16 +379,60 @@ def init_db():
     """)
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_fusions_updated ON story_fusions(updated_at DESC);")
 
-    # 兼容老表自动迁移：story_materials.elements_json / story_fusions.material_roles_json
+    # 兼容老表自动迁移：story_materials / story_fusions 增量字段
     cursor.execute("PRAGMA table_info(story_materials)")
     mat_cols = [col[1] for col in cursor.fetchall()]
     if "elements_json" not in mat_cols:
         cursor.execute("ALTER TABLE story_materials ADD COLUMN elements_json TEXT DEFAULT '{}';")
+    if "domain" not in mat_cols:
+        cursor.execute("ALTER TABLE story_materials ADD COLUMN domain TEXT DEFAULT 'story';")
+    if "drive_tag" not in mat_cols:
+        cursor.execute("ALTER TABLE story_materials ADD COLUMN drive_tag TEXT DEFAULT '';")
+    if "asset_kind" not in mat_cols:
+        cursor.execute("ALTER TABLE story_materials ADD COLUMN asset_kind TEXT DEFAULT 'seed';")
+    if "motif_id" not in mat_cols:
+        cursor.execute("ALTER TABLE story_materials ADD COLUMN motif_id INTEGER DEFAULT 0;")
+    if "motif_meta_json" not in mat_cols:
+        cursor.execute("ALTER TABLE story_materials ADD COLUMN motif_meta_json TEXT DEFAULT '{}';")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_materials_domain_kind ON story_materials(domain, asset_kind, updated_at DESC);")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_materials_motif_id ON story_materials(motif_id);")
 
     cursor.execute("PRAGMA table_info(story_fusions)")
     fusion_cols = [col[1] for col in cursor.fetchall()]
     if "material_roles_json" not in fusion_cols:
         cursor.execute("ALTER TABLE story_fusions ADD COLUMN material_roles_json TEXT DEFAULT '{}';")
+    if "domain" not in fusion_cols:
+        cursor.execute("ALTER TABLE story_fusions ADD COLUMN domain TEXT DEFAULT 'story';")
+
+    # 14b. 插拔式领域分类与 Schema 注册表
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS story_domains (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT DEFAULT '',
+        sort_order INTEGER DEFAULT 100,
+        enabled INTEGER DEFAULT 1,
+        is_builtin INTEGER DEFAULT 0,
+        track TEXT DEFAULT 'talk',
+        accent_color TEXT DEFAULT '',
+        drive_label TEXT DEFAULT '驱动标签',
+        drive_tags_json TEXT DEFAULT '[]',
+        element_schema_json TEXT DEFAULT '[]',
+        role_labels_json TEXT DEFAULT '{}',
+        motif_schema_json TEXT DEFAULT '{}',
+        ai_guidelines TEXT DEFAULT '',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+
+    cursor.execute("PRAGMA table_info(story_domains);")
+    dom_cols = [col["name"] for col in cursor.fetchall()]
+    if "track" not in dom_cols:
+        cursor.execute("ALTER TABLE story_domains ADD COLUMN track TEXT DEFAULT 'talk';")
+        cursor.execute("UPDATE story_domains SET track = 'story' WHERE id = 'story';")
+    if "accent_color" not in dom_cols:
+        cursor.execute("ALTER TABLE story_domains ADD COLUMN accent_color TEXT DEFAULT '';")
 
     # 15. X (Twitter) List 监控源表
     cursor.execute("""
@@ -458,7 +507,75 @@ def init_db():
     """)
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_x_list_tweets_list ON x_list_tweets(list_id, synced_at DESC);")
 
+    # 18. 推荐算法与自动化流水线配置表（单行 id=1）
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS recommendation_config (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        config_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+
+    # 19. 推荐反馈与偏好学习表（like / adopt / dismiss）
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS recommendation_feedback (
+        item_key TEXT PRIMARY KEY,
+        source_type TEXT NOT NULL DEFAULT '',
+        action TEXT NOT NULL DEFAULT 'like',
+        meta_json TEXT DEFAULT '{}',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    existing_rf_cols = {col[1] for col in cursor.execute("PRAGMA table_info(recommendation_feedback);").fetchall()}
+    if existing_rf_cols and ("meta_json" not in existing_rf_cols or "id" in existing_rf_cols):
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS recommendation_feedback_v2 (
+            item_key TEXT PRIMARY KEY,
+            source_type TEXT NOT NULL DEFAULT '',
+            action TEXT NOT NULL DEFAULT 'like',
+            meta_json TEXT DEFAULT '{}',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+        meta_expr = "COALESCE(meta_json, '{}')" if "meta_json" in existing_rf_cols else ("COALESCE(features_json, '{}')" if "features_json" in existing_rf_cols else "'{}'")
+        cursor.execute(f"""
+        INSERT OR REPLACE INTO recommendation_feedback_v2 (item_key, source_type, action, meta_json, created_at)
+        SELECT item_key, COALESCE(source_type, ''), COALESCE(action, 'like'), {meta_expr}, COALESCE(created_at, CURRENT_TIMESTAMP)
+        FROM recommendation_feedback
+        WHERE item_key IS NOT NULL AND TRIM(item_key) != '';
+        """)
+        cursor.execute("DROP TABLE recommendation_feedback;")
+        cursor.execute("ALTER TABLE recommendation_feedback_v2 RENAME TO recommendation_feedback;")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_rec_feedback_action ON recommendation_feedback(action, created_at DESC);")
+
+    # 20. 每日精选早报快照表（按天存储，避免刷新重算乱跳并支持翻往期）
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS daily_briefings (
+        brief_date TEXT PRIMARY KEY,
+        issue_no INTEGER DEFAULT 1,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        item_states_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+
+    # 21. 条目领域自动判定持久缓存表（一次判类长期复用，无需手动维护博主/List 分类）
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS content_domain_cache (
+        item_key TEXT PRIMARY KEY,
+        domain TEXT NOT NULL DEFAULT 'none',
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_content_domain_cache_domain ON content_domain_cache(domain);")
+
     conn.commit()
+    try:
+        from web.backend.services.studio_taxonomy import ensure_default_domains
+    except ImportError:
+        from services.studio_taxonomy import ensure_default_domains
+    ensure_default_domains(conn)
     conn.close()
     print(f"[DB] SQLite Database initialized successfully: {DB_PATH}")
 

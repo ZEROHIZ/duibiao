@@ -1010,13 +1010,35 @@ def send_tweet_to_story_material(tweet_id: str):
         if media_lines:
             content_body += "\n\n【附带媒体】\n" + "\n".join(media_lines)
 
-        source_info = f"X (@{tw.get('author') or ''}) | {tw.get('url') or ''}"
+        # 确定真实所属大类：优先看该推文所属 List 在推荐配置中的手动绑定，其次查缓存，最后默认 knowledge（严禁污染 story 库）
+        target_domain = ""
+        try:
+            list_rows = conn.execute("SELECT list_id FROM x_list_tweets WHERE tweet_id = ?", (tweet_id,)).fetchall()
+            tweet_list_ids = {str(r["list_id"]) for r in list_rows}
+            rc_row = conn.execute("SELECT config_json FROM recommendation_config WHERE id = 1").fetchone()
+            if rc_row and tweet_list_ids:
+                rc = json.loads(rc_row["config_json"] or "{}")
+                for dom_k, dv in (rc.get("domain_configs") or {}).items():
+                    bound_x = {str(x) for x in (dv.get("bound_x_list_ids") or [])}
+                    if tweet_list_ids & bound_x:
+                        target_domain = dom_k
+                        break
+            if not target_domain:
+                c_row = conn.execute("SELECT domain FROM content_domain_cache WHERE item_key = ?", (f"x:{tweet_id}",)).fetchone()
+                if c_row and c_row["domain"] and c_row["domain"] != "none":
+                    target_domain = str(c_row["domain"])
+        except Exception:
+            pass
+        if not target_domain:
+            target_domain = "knowledge"
+
+        source_info = f"X (@{tw.get('author') or ''}) | {tw.get('url') or ''} (#X-{tweet_id})"
         cur = conn.execute(
             """
-            INSERT INTO story_materials (title, material_type, tags_json, summary, content, elements_json, emotion_tone, source_info)
-            VALUES (?, 'fragment', ?, ?, ?, '{}', '', ?)
+            INSERT INTO story_materials (title, domain, asset_kind, material_type, tags_json, summary, content, elements_json, emotion_tone, source_info)
+            VALUES (?, ?, 'detail', 'snippet', ?, ?, ?, '{}', '', ?)
             """,
-            (title, json.dumps(tags, ensure_ascii=False), summary, content_body, source_info),
+            (title, target_domain, json.dumps(tags, ensure_ascii=False), summary, content_body, source_info),
         )
         material_id = cur.lastrowid
         conn.execute(

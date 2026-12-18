@@ -12,6 +12,7 @@ web/backend/services/content_producer.py
 from datetime import datetime
 import json
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -211,6 +212,72 @@ def _extract_editorial_brief(
     return result
 
 
+def _retrieve_relevant_ammo_for_topic(
+    conn: sqlite3.Connection,
+    topic: Dict[str, Any],
+    acc: Dict[str, Any],
+    limit: int = 4,
+) -> List[Dict[str, Any]]:
+    """根据选题方向与内容自动从 story_materials 检索最相关的弹药（细节/步骤/金句/案例），仅作写作参考不强制使用。"""
+    def _bigrams(text: str) -> set:
+        clean = re.sub(r"[\s\W_]+", "", str(text or "").lower())
+        if len(clean) < 2:
+            return set(clean)
+        return {clean[i : i + 2] for i in range(len(clean) - 1)}
+
+    def _ascii_tokens(text: str) -> set:
+        return {w for w in re.findall(r"[a-z0-9]{3,}", str(text or "").lower())}
+
+    brief_raw = topic.get("editorial_brief_json") or "{}"
+    try:
+        brief_obj = json.loads(brief_raw) if isinstance(brief_raw, str) else (brief_raw if isinstance(brief_raw, dict) else {})
+    except Exception:
+        brief_obj = {}
+
+    query_parts = [
+        str(topic.get("title") or ""),
+        str(topic.get("hook") or ""),
+        str(topic.get("why_it_works") or ""),
+        str(acc.get("category") or ""),
+        str(acc.get("name") or ""),
+        " ".join(str(v or "") for v in brief_obj.values()),
+    ]
+    query_text = " ".join(query_parts).strip()
+    if not query_text:
+        return []
+
+    q_bg = _bigrams(query_text[:500])
+    q_tok = _ascii_tokens(query_text)
+    if not q_bg and not q_tok:
+        return []
+
+    rows = conn.execute(
+        """
+        SELECT id, title, domain, asset_kind, tags_json, content, source_info
+        FROM story_materials
+        WHERE COALESCE(asset_kind, 'seed') IN ('detail', 'seed')
+        ORDER BY updated_at DESC, id DESC
+        LIMIT 120
+        """
+    ).fetchall()
+
+    scored: List[tuple[float, Dict[str, Any]]] = []
+    for r in rows:
+        d = dict(r)
+        cand_text = f"{d.get('title', '')} {d.get('tags_json', '')} {str(d.get('content') or '')[:320]}"
+        c_bg = _bigrams(cand_text)
+        c_tok = _ascii_tokens(cand_text)
+
+        bg_sim = (len(q_bg & c_bg) / max(1, min(len(q_bg), len(c_bg)))) if (q_bg and c_bg) else 0.0
+        shared_tok = len(q_tok & c_tok)
+        score = bg_sim + shared_tok * 0.08
+        if bg_sim >= 0.14 or shared_tok >= 2:
+            scored.append((score, d))
+
+    scored.sort(key=lambda x: -x[0])
+    return [d for _, d in scored[:limit]]
+
+
 def _format_editorial_brief_block(topic: Dict[str, Any]) -> str:
     """将选题 6 维立项卡格式化为多行 Markdown，用于喂给成稿与延伸 Prompt。"""
     raw_brief = topic.get("editorial_brief")
@@ -326,7 +393,22 @@ def produce_topic_script(
             ).fetchone()
 
             if not n_row:
-                note_blocks.append(f"### 参考样本 {idx}：《{nid}》（未匹配到本地完整笔记正文）")
+                src_type = str(rn.get("source_type") or "").strip().lower() if isinstance(rn, dict) else ""
+                inline_body = str((rn.get("full_content") or rn.get("content") or "") if isinstance(rn, dict) else "").strip()
+                if src_type == "x" and not inline_body and nid:
+                    x_row = conn.execute("SELECT author, author_name, url, text, text_zh, ai_summary FROM x_tweets WHERE tweet_id = ?", (nid,)).fetchone()
+                    if x_row:
+                        inline_body = "\n\n".join(x for x in [x_row["ai_summary"], x_row["text_zh"], x_row["text"]] if x and str(x).strip())
+                if inline_body:
+                    ref_title = str(rn.get("title") or nid) if isinstance(rn, dict) else nid
+                    ref_url = str(rn.get("url") or "") if isinstance(rn, dict) else ""
+                    note_blocks.append(
+                        f"### 参考样本 {idx}：《{ref_title}》（来自 {bname_fallback} · 角色：{role}）\n"
+                        + (f"- 原链接：{ref_url}\n" if ref_url else "")
+                        + f"- 完整参考正文（请提炼核心逻辑与真实数字/步骤，用口播语言重构，不得生搬原文结构）：\n{inline_body}"
+                    )
+                else:
+                    note_blocks.append(f"### 参考样本 {idx}：《{nid}》（未匹配到本地完整笔记正文）")
                 continue
 
             n_dict = dict(n_row)
@@ -383,6 +465,17 @@ def produce_topic_script(
                 )
             else:
                 hotspot_block = f"- 关联热点标题：{topic.get('ref_hotspot_title')}"
+
+        matched_ammo = _retrieve_relevant_ammo_for_topic(conn, topic, acc, limit=4)
+        if matched_ammo:
+            ammo_lines = []
+            for a_idx, am in enumerate(matched_ammo, 1):
+                ammo_lines.append(
+                    f"- **[弹药{a_idx}] {am.get('title', '')}**（{am.get('source_info') or '素材库'}）：\n  {str(am.get('content') or '')[:350]}"
+                )
+            ammo_block = "\n".join(ammo_lines)
+        else:
+            ammo_block = "（当前弹药库暂无高贴合补充数据，无需强行引用。）"
     finally:
         conn.close()
 
@@ -473,6 +566,10 @@ def produce_topic_script(
 
 ## 四、对标创作指南（SKILL.md）
 {chr(10).join(gene_blocks) if gene_blocks else '暂无独立 SKILL.md，请直接依据样本逐字稿节奏撰写。'}
+
+## 四-B、自动召回的弹药库参考（非强制使用）
+> **使用原则**：以下为系统按当前选题自动匹配出来的已有实操步骤 / 硬数字 / 金句弹药，仅供增加论证说服力参考。**贴题就顺手融进去，不贴题请直接忽略，严禁生硬拼凑。**
+{ammo_block}
 
 ## 五、激活模式写作与质检指令
 {archetype.get('prompt_markdown') or ''}

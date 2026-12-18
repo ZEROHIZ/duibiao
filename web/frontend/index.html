@@ -18,7 +18,7 @@
         rel="stylesheet">
 
     <!-- Custom Style Sheet -->
-    <link rel="stylesheet" href="style.css?v=20261209_3">
+    <link rel="stylesheet" href="style.css?v=20261217_3">
 
     <!-- GSAP for Smooth Stagger Animations -->
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.2/dist/gsap.min.js"></script>
@@ -53,7 +53,7 @@
 
             <nav class="main-nav">
                 <div class="nav-group-label">核心工作台</div>
-                <button class="nav-tab active" data-tab="dashboard">仪表盘</button>
+                <button class="nav-tab active" data-tab="dashboard">仪表盘 · 推荐</button>
                 <button class="nav-tab" data-tab="my-accounts">选题与成稿库</button>
                 <button class="nav-tab" data-tab="bloggers">对标灵感</button>
                 <button class="nav-tab" data-tab="trending">全网热点</button>
@@ -86,67 +86,288 @@
             <!-- Main Content Area -->
             <main class="main-content">
 
-                <!-- PAGE 1: DASHBOARD -->
+                <!-- PAGE 1: DASHBOARD -> 每日精选早报（按类目隔离 + 右侧独立配置抽屉） -->
                 <section id="page-dashboard" class="page-section active">
-                    <div class="editorial-grid">
-                        <div class="editorial-main">
-                            <span class="section-label">OVERVIEW</span>
-                            <h2 class="page-header-title">灵感数据总览</h2>
-                            <p class="lead-text">汇集理论深度、对标数据与即时资讯。通过多渠道信息的交叉融合，构建起创作者独立且富有深度的“第二大脑”。</p>
+                    <div id="rec-brief-layout" class="editorial-grid rec-brief-layout">
+                        <div class="editorial-main rec-main-col">
+                            <header class="rec-header">
+                                <div class="rec-header-main">
+                                    <span class="section-label">DAILY BRIEFING · 每日精选</span>
+                                    <h2 class="page-header-title">今日精选早报</h2>
+                                    <p class="lead-text">按内容赛道彻底隔离，自动识别归属并结合指数时间衰减筛选——每天清完这几条就能直接开工。</p>
+                                </div>
+                                <div class="rec-kpi-strip">
+                                    <div class="stat-card rec-kpi-card" data-tab-link="story-studio" title="打开故事框架与素材工坊">
+                                        <span class="stat-num" id="stat-k-count">—</span>
+                                        <span class="stat-label">故事框架 / 素材</span>
+                                    </div>
+                                    <div class="stat-card rec-kpi-card" data-tab-link="bloggers" title="管理对标监控博主">
+                                        <span class="stat-num" id="stat-b-count">—</span>
+                                        <span class="stat-label">对标账号数</span>
+                                    </div>
+                                    <div class="stat-card rec-kpi-card" data-tab-link="explore" title="浏览已探索赛道">
+                                        <span class="stat-num" id="stat-n-count">—</span>
+                                        <span class="stat-label">已探索赛道数</span>
+                                    </div>
+                                    <div class="stat-card rec-kpi-card" data-tab-link="trending" title="查看全网热词趋势">
+                                        <span class="stat-num" id="stat-t-count">—</span>
+                                        <span class="stat-label">今日流量热词</span>
+                                    </div>
+                                </div>
+                            </header>
 
-                            <div class="dashboard-stats-grid">
-                                <div class="stat-card" data-tab-link="story-studio">
-                                    <span class="stat-num" id="stat-k-count">—</span>
-                                    <span class="stat-label">故事框架 / 素材</span>
+                            <div class="rec-issue-bar">
+                                <div class="rec-issue-meta">
+                                    <span id="rec-issue-label" class="rec-issue-label">加载今日精选早报中...</span>
                                 </div>
-                                <div class="stat-card" data-tab-link="bloggers">
-                                    <span class="stat-num" id="stat-b-count">—</span>
-                                    <span class="stat-label">对标账号数</span>
+                                <div class="rec-issue-nav">
+                                    <button type="button" id="rec-btn-prev-issue" class="btn-text rec-btn-outline" disabled>‹ 上一期</button>
+                                    <button type="button" id="rec-btn-next-issue" class="btn-text rec-btn-outline" disabled>下一期 ›</button>
+                                    <button type="button" id="rec-btn-regenerate" class="btn-primary rec-btn-refresh">↻ 重刷当前</button>
+                                    <button type="button" id="rec-btn-toggle-aside" class="btn-text rec-btn-outline" aria-expanded="false">⚙ 绑定与配置</button>
                                 </div>
-                                <div class="stat-card" data-tab-link="explore">
-                                    <span class="stat-num" id="stat-n-count">—</span>
-                                    <span class="stat-label">已探索赛道数</span>
+                            </div>
+
+                            <!-- 顶部 1+4 焦点 Bento -->
+                            <section id="rec-hero-bento" class="rec-hero-bento" aria-label="今日焦点精选"></section>
+
+                            <!-- 吸顶赛道导航胶囊 + 搜索/待拍/赛道管理 -->
+                            <div id="rec-sticky-nav" class="rec-sticky-nav">
+                                <div id="rec-domain-tabs" class="rec-domain-tabs" role="tablist"></div>
+                                <div class="rec-nav-tools">
+                                    <button type="button" id="rec-btn-starred-only" class="btn-text rec-btn-outline">★ 待拍 (0)</button>
+                                    <input type="search" id="rec-search-input" class="rec-search-input" placeholder="搜标题、博主、关键词..." aria-label="搜索早报条目">
+                                    <button type="button" id="rec-btn-manage-domains" class="btn-text rec-btn-outline" title="新增、编辑、排序或停用内容赛道">⚙ 管理赛道</button>
                                 </div>
-                                <div class="stat-card" data-tab-link="trending">
-                                    <span class="stat-num" id="stat-t-count">—</span>
-                                    <span class="stat-label">今日流量热词</span>
-                                </div>
+                            </div>
+
+                            <!-- 一页流式全赛道板块容器（左导语 + 右 4 列图文卡 + 以前→这样对比行） -->
+                            <div id="rec-stream-root" class="rec-stream-root">
+                                <div class="empty-state-box">⏳ 正在读取全部赛道早报总览...</div>
+                            </div>
+
+                            <div class="rec-footer-hint">
+                                <span>想翻看全部几百条原始数据？请直接从左侧栏进入：</span>
+                                <button type="button" class="btn-text rec-inline-jump" data-tab-link="bloggers">对标灵感</button>
+                                <span>·</span>
+                                <button type="button" class="btn-text rec-inline-jump" data-tab-link="trending">全网热点</button>
+                                <span>·</span>
+                                <button type="button" class="btn-text rec-inline-jump" data-tab-link="x-lists">X 海外情报</button>
                             </div>
                         </div>
 
-                        <div class="editorial-aside">
-                            <div class="aside-box">
-                                <h4 class="aside-title">快速投喂故事素材</h4>
-                                <form id="quick-material-form" class="editorial-form">
-                                    <div class="form-group">
-                                        <label for="quick-mat-title">素材标题</label>
-                                        <input type="text" id="quick-mat-title" placeholder="例如：雨夜写字楼外的烤红薯" required>
+                        <aside id="rec-brief-aside" class="editorial-aside rec-brief-aside">
+                            <div class="aside-box rec-aside-box">
+                                <h4 class="rec-aside-heading">当前类目配置 · <span id="rec-cfg-domain-name">故事剧情</span></h4>
+                                <label class="rec-switch-line rec-aside-enable-row">
+                                    <input type="checkbox" id="rec-dom-enabled" checked>
+                                    <span>启用本类目早报与自动拆解</span>
+                                </label>
+
+                                <div class="rec-aside-field">
+                                    <label for="rec-default-topic-account">送进选题库的默认选题池（图 1）</label>
+                                    <select id="rec-default-topic-account"></select>
+                                </div>
+
+                                <div class="rec-aside-block">
+                                    <div class="rec-aside-sublabel">绑定对标账号（勾后强制归本类 · 不走 AI 猜类）</div>
+                                    <div id="rec-bound-bloggers" class="rec-bind-list"></div>
+                                </div>
+
+                                <div class="rec-aside-block">
+                                    <div class="rec-aside-sublabel">绑定 X List（勾后强制归本类 · AI 只做形态分栏）</div>
+                                    <div id="rec-bound-x-lists" class="rec-bind-list"></div>
+                                </div>
+
+                                <div class="rec-aside-block">
+                                    <div class="rec-aside-sublabel">三源推荐权重（仅作用于本类目）</div>
+                                    <div class="rec-slider-row">
+                                        <label for="rec-w-benchmark">对标作品</label>
+                                        <input type="range" id="rec-w-benchmark" min="0" max="100" step="5" value="70">
+                                        <span id="rec-w-benchmark-val" class="rec-slider-val">70</span>
                                     </div>
-                                    <div class="form-group">
-                                        <label for="quick-mat-type">素材类型</label>
-                                        <select id="quick-mat-type">
-                                            <option value="story_prototype">故事原型（完整事件/新闻）</option>
-                                            <option value="character_setup">反差人设</option>
-                                            <option value="prop_symbol">信物道具</option>
-                                            <option value="conflict_beat">冲突桥段</option>
-                                            <option value="golden_line">情绪金句</option>
-                                        </select>
+                                    <div class="rec-slider-row">
+                                        <label for="rec-w-trending">全网热点</label>
+                                        <input type="range" id="rec-w-trending" min="0" max="100" step="5" value="20">
+                                        <span id="rec-w-trending-val" class="rec-slider-val">20</span>
                                     </div>
-                                    <div class="form-group">
-                                        <label for="quick-mat-tags">适用场景标签（逗号或顿号分隔）</label>
-                                        <input type="text" id="quick-mat-tags" placeholder="例如：情感故事、亲情治愈、AI漫剧" required>
+                                    <div class="rec-slider-row">
+                                        <label for="rec-w-x">X 情报</label>
+                                        <input type="range" id="rec-w-x" min="0" max="100" step="5" value="10">
+                                        <span id="rec-w-x-val" class="rec-slider-val">10</span>
                                     </div>
-                                    <div class="form-group">
-                                        <label for="quick-mat-content">素材正文 / 核心细节</label>
-                                        <textarea id="quick-mat-content" rows="4" placeholder="粘贴听到的好故事、社会新闻、反差人物或一句触动你的台词..."
-                                            required></textarea>
+                                </div>
+
+                                <div class="rec-aside-field">
+                                    <label for="rec-boost-keywords">加权关键词（逗号分隔）</label>
+                                    <input type="text" id="rec-boost-keywords" placeholder="婆媳, 家庭反转">
+                                </div>
+                                <div class="rec-aside-field">
+                                    <label for="rec-block-keywords">屏蔽关键词（逗号分隔）</label>
+                                    <input type="text" id="rec-block-keywords" placeholder="广告, 抽奖, 明星八卦">
+                                </div>
+
+                                <div class="rec-aside-grid-3">
+                                    <div class="rec-aside-field">
+                                        <label for="rec-min-viral-mult">黑马倍率</label>
+                                        <input type="number" id="rec-min-viral-mult" min="0.1" max="10" step="0.1" value="1.2">
                                     </div>
-                                    <button type="submit" class="btn-primary">保存至故事素材库</button>
+                                    <div class="rec-aside-field">
+                                        <label for="rec-freshness-days">过滤窗口(天)</label>
+                                        <input type="number" id="rec-freshness-days" min="0" max="365" step="1" value="60">
+                                    </div>
+                                    <div class="rec-aside-field" title="每经过半衰期天数，时间权重乘以0.5，保证新内容平滑优先">
+                                        <label for="rec-half-life-days">半衰期(天)</label>
+                                        <input type="number" id="rec-half-life-days" min="1" max="180" step="1" value="21">
+                                    </div>
+                                </div>
+                                <p class="rec-auto-hint">时间衰减半衰期：每过 N 天时效权重减半，避免旧内容长期霸榜。</p>
+
+                                <div class="rec-auto-card rec-aside-auto-card">
+                                    <label class="rec-switch-line">
+                                        <input type="checkbox" id="rec-auto-text-enabled" checked>
+                                        <span><strong>L1 文本自动拆母题</strong></span>
+                                    </label>
+                                    <div class="rec-quota-inline">
+                                        <label for="rec-auto-text-limit">本类目每日上限（条）</label>
+                                        <input type="number" id="rec-auto-text-limit" min="0" max="30" step="1" value="3">
+                                    </div>
+                                </div>
+
+                                <div class="rec-auto-card rec-aside-auto-card">
+                                    <label class="rec-switch-line">
+                                        <input type="checkbox" id="rec-auto-video-enabled">
+                                        <span><strong>L2 黑马视频全自动拉片</strong></span>
+                                    </label>
+                                    <div class="rec-quota-inline">
+                                        <label for="rec-auto-video-limit">本类目每日上限（部）</label>
+                                        <input type="number" id="rec-auto-video-limit" min="0" max="15" step="1" value="2">
+                                    </div>
+                                </div>
+
+                                <button type="button" id="rec-btn-save-config" class="btn-primary rec-aside-save-btn">保存本类目配置</button>
+                            </div>
+
+                            <details class="aside-box rec-aside-box rec-global-details">
+                                <summary class="rec-global-summary">全局 AI 引擎与自动调度</summary>
+                                <div class="rec-global-body">
+                                    <div id="rec-auto-status-line" class="rec-status-line">正在读取全局调度状态...</div>
+                                    <div class="rec-aside-field">
+                                        <label for="rec-auto-engine">默认执行 AI 引擎</label>
+                                        <select id="rec-auto-engine"></select>
+                                    </div>
+                                    <div class="rec-aside-field">
+                                        <label for="rec-auto-model">默认指定模型</label>
+                                        <select id="rec-auto-model"></select>
+                                    </div>
+                                    <div class="rec-global-actions">
+                                        <button type="button" id="rec-btn-auto-run" class="btn-text rec-btn-outline">⚡ 立即跑一轮自动拆解</button>
+                                        <button type="button" id="rec-btn-clear-feedback" class="btn-text rec-btn-clear">清空偏好记忆</button>
+                                    </div>
+                                </div>
+                            </details>
+                        </aside>
+                    </div>
+
+                    <!-- 原地查看完整原文 / 中文译文抽屉弹窗 -->
+                    <div id="rec-fulltext-modal" class="rec-modal-backdrop" style="display:none;" role="dialog" aria-modal="true">
+                        <div class="rec-modal-card">
+                            <div class="rec-modal-head">
+                                <div>
+                                    <div id="rec-ft-meta" class="rec-modal-meta"></div>
+                                    <h3 id="rec-ft-title" class="rec-modal-title"></h3>
+                                </div>
+                                <button type="button" id="rec-ft-close" class="btn-text rec-btn-outline">✕ 关闭</button>
+                            </div>
+                            <div id="rec-ft-contrast" class="rec-modal-contrast"></div>
+                            <div id="rec-ft-media" class="rec-modal-media" style="display:none;"></div>
+                            <pre id="rec-ft-body" class="rec-modal-pre"></pre>
+                            <div id="rec-ft-actions" class="rec-modal-foot"></div>
+                        </div>
+                    </div>
+
+                    <!-- 可插拔赛道管理弹窗 -->
+                    <div id="rec-domain-mgr-modal" class="rec-modal-backdrop" style="display:none;" role="dialog" aria-modal="true">
+                        <div class="rec-modal-card rec-dm-modal-card">
+                            <div class="rec-modal-head">
+                                <div>
+                                    <div class="rec-modal-meta">PLUGGABLE TRACKS · 赛道与工作流轨道解耦配置</div>
+                                    <h3 class="rec-modal-title">可插拔赛道管理</h3>
+                                </div>
+                                <button type="button" id="rec-dm-close" class="btn-text rec-btn-outline">✕ 关闭</button>
+                            </div>
+                            <div class="rec-dm-grid">
+                                <div class="rec-dm-left">
+                                    <div class="rec-dm-list-head">
+                                        <span>全部赛道（含停用）</span>
+                                        <button type="button" id="rec-dm-btn-new" class="btn-primary rec-btn-sm">+ 新增赛道</button>
+                                    </div>
+                                    <div id="rec-dm-list" class="rec-dm-list"></div>
+                                    <div id="rec-dm-warn" class="rec-dm-warn" style="display:none;"></div>
+                                    <div class="rec-dm-left-foot">
+                                        <button type="button" id="rec-dm-btn-reclassify" class="btn-text rec-btn-outline" title="清除近7天未手动锁定的 AI 判类缓存，下一次刷新将按新赛道重新分流">↻ 重判近7天分类缓存</button>
+                                        <p class="rec-dm-tip">建议同时启用 3～6 个赛道，AI 判类最稳、生成速度最快；细分子主题建议放到选题库或关键词加权中。</p>
+                                    </div>
+                                </div>
+                                <form id="rec-dm-form" class="rec-dm-right">
+                                    <input type="hidden" id="rec-dm-editing-id" value="">
+                                    <div class="rec-dm-form-head">
+                                        <strong id="rec-dm-form-mode">新增赛道</strong>
+                                        <span id="rec-dm-id-badge" class="rec-dm-id-badge">自动分配 ID</span>
+                                    </div>
+
+                                    <div class="rec-aside-field">
+                                        <label for="rec-dm-name">赛道名称 *</label>
+                                        <input type="text" id="rec-dm-name" required maxlength="30" placeholder="例如：带货短剧、AI 实战、出海副业">
+                                    </div>
+
+                                    <div class="rec-aside-field">
+                                        <label for="rec-dm-desc">一句话归类标准 &amp; 左侧导语 *</label>
+                                        <textarea id="rec-dm-desc" rows="3" placeholder="既会显示在板块左侧，也会直接告诉 AI 什么内容才分进这里（如：家庭纠纷或剧情带货故事，重点看钩子反转与带货切入）"></textarea>
+                                    </div>
+
+                                    <div class="rec-dm-field-group">
+                                        <div class="rec-dm-label">工作流轨道（决定页面展示与后台处理方式）</div>
+                                        <label class="rec-dm-track-opt">
+                                            <input type="radio" name="rec-dm-track" id="rec-dm-track-story" value="story">
+                                            <div>
+                                                <strong>故事拉片轨</strong>
+                                                <span>近 7 天滚动池、跨天不冷却、标注转录状态、支持抽帧拉片与母题聚类（适合故事、短剧、剧情带货）。</span>
+                                            </div>
+                                        </label>
+                                        <label class="rec-dm-track-opt">
+                                            <input type="radio" name="rec-dm-track" id="rec-dm-track-talk" value="talk" checked>
+                                            <div>
+                                                <strong>口播快车道</strong>
+                                                <span>Top4 图文卡 + 「以前→这样」对比行，一键送选题库出终稿或存弹药（适合干货、AI、财经、观点）。</span>
+                                            </div>
+                                        </label>
+                                    </div>
+
+                                    <div class="rec-dm-field-group">
+                                        <div class="rec-dm-label">杂志色标（胶囊圆点与板块色条）</div>
+                                        <div id="rec-dm-colors" class="rec-dm-colors"></div>
+                                    </div>
+
+                                    <label class="rec-switch-line rec-dm-enable-chk">
+                                        <input type="checkbox" id="rec-dm-enabled" checked>
+                                        <span>启用此赛道（停用后在早报中隐藏并停止自动生成，历史素材完整保留）</span>
+                                    </label>
+
+                                    <div id="rec-dm-delete-box" class="rec-dm-delete-box" style="display:none;">
+                                        <div class="rec-dm-del-row">
+                                            <label for="rec-dm-migrate-to">删除前将名下历史素材归并至：</label>
+                                            <select id="rec-dm-migrate-to"></select>
+                                        </div>
+                                        <button type="button" id="rec-dm-delete" class="btn-text rec-btn-outline rec-dm-del-btn">🗑 删除自定义赛道</button>
+                                    </div>
+
+                                    <div class="rec-dm-form-foot">
+                                        <button type="submit" id="rec-dm-save" class="btn-primary">保存赛道配置</button>
+                                    </div>
                                 </form>
                             </div>
                         </div>
-
-                        <!-- 已移至独立 Tab: AI 探索发散 -->
                     </div>
                 </section>
 
@@ -154,9 +375,9 @@
                 <section id="page-story-studio" class="page-section">
                     <div class="ss-header-row">
                         <div>
-                            <span class="section-label">STORY STUDIO</span>
-                            <h2 class="page-header-title">故事框架与素材工坊</h2>
-                            <p class="lead-text">将「怎么讲（爆款骨架槽位）」与「讲什么（故事原型与细节）」彻底解耦，支持抖音视频每秒 1 帧 6 合 1 识图拆解、素材归档与融合改编为纯对白或 AI 漫剧分镜剧本。</p>
+                            <span class="section-label">CONTENT STUDIO · PLUGGABLE TAXONOMY</span>
+                            <h2 class="page-header-title">爆款框架与母题素材工坊</h2>
+                            <p class="lead-text">将「怎么讲（爆款骨架槽位）」与「底层发动机（跨题材母题）」「零件弹药（细节/数据/金句）」彻底解耦；大类插件可自由插拔，覆盖故事剧情、商业财经、知识干货与观点锐评。</p>
                         </div>
                         <div class="ss-mini-kpis">
                             <div class="ss-kpi-box">
@@ -165,19 +386,20 @@
                             </div>
                             <div class="ss-kpi-box">
                                 <span class="ss-kpi-num" id="ss-stat-mat">—</span>
-                                <span class="ss-kpi-label">故事素材</span>
+                                <span class="ss-kpi-label">母题/素材</span>
                             </div>
                             <div class="ss-kpi-box">
                                 <span class="ss-kpi-num" id="ss-stat-fus">—</span>
                                 <span class="ss-kpi-label">改编剧本</span>
                             </div>
+                            <button type="button" id="ss-btn-open-domain-manager" class="btn-text ss-domain-mgr-trigger" title="管理可插拔大类、二级驱动标签与5维要素定义">⚙ 分类插件</button>
                         </div>
                     </div>
 
                     <div class="detail-inner-tabs" style="margin-bottom: 1.5rem;">
                         <button type="button" class="inner-tab active" data-ss-subtab="works">01 · 作品信息</button>
                         <button type="button" class="inner-tab" data-ss-subtab="frameworks">02 · 爆款框架</button>
-                        <button type="button" class="inner-tab" data-ss-subtab="materials">03 · 故事素材库</button>
+                        <button type="button" class="inner-tab" data-ss-subtab="materials">03 · 母题与素材库</button>
                         <button type="button" class="inner-tab" data-ss-subtab="fusion">04 · 融合改编工坊</button>
                     </div>
 
@@ -247,15 +469,25 @@
 
                             <!-- 显式拉片拆解引擎与模型配置条 -->
                             <div class="ss-engine-bar">
-                                <div class="ss-filter-field" style="min-width:230px;">
+                                <div class="ss-filter-field" style="min-width:170px;">
+                                    <label for="ss-extract-domain">拆解归属大类</label>
+                                    <select id="ss-extract-domain">
+                                        <option value="auto">自动识别大类</option>
+                                    </select>
+                                </div>
+                                <div class="ss-filter-field" style="min-width:210px;">
                                     <label for="ss-extract-engine">拉片拆解执行引擎</label>
                                     <select id="ss-extract-engine"></select>
                                 </div>
-                                <div class="ss-filter-field" style="min-width:230px;">
+                                <div class="ss-filter-field" style="min-width:210px;">
                                     <label for="ss-extract-model">指定模型</label>
                                     <select id="ss-extract-model"></select>
                                 </div>
                                 <div class="ss-engine-hint-wrap">
+                                    <label style="display:inline-flex; align-items:center; gap:0.35rem; font-size:0.8rem; cursor:pointer; margin-right:0.75rem; color:var(--ink-primary); font-weight:600;">
+                                        <input type="checkbox" id="ss-extract-auto-split" checked>
+                                        <span>拉片后自动拆出母题 + 画面细节</span>
+                                    </label>
                                     <span id="ss-extract-engine-hint" class="ss-bench-subhint">正在检测可用 CLI / API 引擎...</span>
                                     <button type="button" id="ss-btn-refresh-engines" class="btn-text" style="border:1px solid var(--border-primary); padding:0.2rem 0.55rem; font-size:0.74rem; margin-left:0.5rem;">刷新模型</button>
                                 </div>
@@ -296,10 +528,20 @@
                                 <span class="ss-bench-subhint">点击任意框架卡片进入完整 4 列槽位拆解与拉片报告详情</span>
                             </div>
 
-                            <div class="filter-bar" style="margin-top:1rem;">
-                                <input type="text" id="ss-fw-search" placeholder="搜索已拆解框架名称、底层引擎或槽位关键词..." class="input-search">
-                                <div class="filter-tags" id="ss-fw-tag-filters">
-                                    <button type="button" class="filter-tag active" data-fw-tag="all">全部场景</button>
+                            <div class="ss-taxonomy-filter-wrap" style="margin-top:1rem;">
+                                <div class="ss-taxonomy-row">
+                                    <span class="ss-tax-label">一级大类</span>
+                                    <div class="filter-tags" id="ss-fw-domain-filters"></div>
+                                </div>
+                                <div class="ss-taxonomy-row" id="ss-fw-drive-row" style="display:none;">
+                                    <span class="ss-tax-label" id="ss-fw-drive-label">二级驱动</span>
+                                    <div class="filter-tags" id="ss-fw-drive-filters"></div>
+                                </div>
+                                <div class="filter-bar" style="margin-top:0.55rem;">
+                                    <input type="text" id="ss-fw-search" placeholder="搜索已拆解框架名称、底层引擎、驱动标签或槽位关键词..." class="input-search">
+                                    <div class="filter-tags" id="ss-fw-tag-filters">
+                                        <button type="button" class="filter-tag active" data-fw-tag="all">全部场景</button>
+                                    </div>
                                 </div>
                             </div>
 
@@ -315,68 +557,33 @@
                         </div>
                     </div>
 
-                    <!-- SUBVIEW 2: 故事种子库（150~300字最小因果事件卡 + AI 批量发散） -->
+                    <!-- SUBVIEW 3: 母题与素材库（母题模具 × 细节零件 × 完整种子，插拔式大类体系） -->
                     <div id="ss-subview-materials" class="ss-subview">
                         <div class="ss-toolbar-row" style="gap:0.6rem; flex-wrap:wrap;">
-                            <button type="button" id="ss-btn-toggle-brainstorm" class="btn-primary" style="width:auto; padding:0.45rem 1.05rem;">✨ AI 批量出故事种子</button>
-                            <button type="button" id="ss-btn-toggle-mat-form" class="btn-text" style="border:1px solid var(--ink-primary); padding:0.42rem 0.95rem;">+ 投喂外部语料 / 手工录入</button>
-                            <span class="ss-bench-subhint">每张种子保持 150~300 字完整因果链（人物反差 + 起压转 + 核心道具 + 原声金句）</span>
-                        </div>
-
-                        <div id="ss-seed-brainstorm-panel" class="ss-extract-panel" style="display:none;">
-                            <h4 class="aside-title" style="margin-bottom:0.75rem;">✨ AI 反向批量生成原创故事种子（只借框架情绪曲线，严禁复刻原片）</h4>
-                            <div class="ss-bench-filter-bar">
-                                <div class="ss-filter-field" style="min-width:220px; flex:1;">
-                                    <label for="ss-bs-fw-select">参照爆款框架（可选）</label>
-                                    <select id="ss-bs-fw-select">
-                                        <option value="0">不限定框架（自由反差构思）</option>
-                                    </select>
-                                </div>
-                                <div class="ss-filter-field" style="min-width:190px;">
-                                    <label for="ss-bs-account-select">目标账号定位（可选）</label>
-                                    <select id="ss-bs-account-select">
-                                        <option value="0">不限定账号</option>
-                                    </select>
-                                </div>
-                                <div class="ss-filter-field" style="min-width:95px;">
-                                    <label for="ss-bs-count">生成数量</label>
-                                    <select id="ss-bs-count">
-                                        <option value="3">3 个</option>
-                                        <option value="5" selected>5 个</option>
-                                    </select>
-                                </div>
-                                <div class="ss-filter-field" style="min-width:180px;">
-                                    <label for="ss-bs-engine">AI 引擎</label>
-                                    <select id="ss-bs-engine"></select>
-                                </div>
-                                <div class="ss-filter-field" style="min-width:200px;">
-                                    <label for="ss-bs-model">指定模型</label>
-                                    <select id="ss-bs-model"></select>
-                                </div>
-                            </div>
-                            <div class="ss-bench-filter-bar" style="margin-top:0.5rem; align-items:center;">
-                                <div class="ss-filter-field ss-filter-field-grow">
-                                    <label for="ss-bs-direction">题材方向 / 关键词（可选）</label>
-                                    <input type="text" id="ss-bs-direction" placeholder="例如：底层亲情 / 职场尊严 / 反向治愈（留空则由 AI 跨行业自由发散）">
-                                </div>
-                                <label style="display:inline-flex; align-items:center; gap:0.4rem; font-size:0.84rem; cursor:pointer; padding-top:1.1rem;">
-                                    <input type="checkbox" id="ss-bs-use-hotspots">
-                                    <span>结合近期全网热点寻找灵感</span>
-                                </label>
-                                <div class="ss-filter-field ss-filter-btn-wrap" style="padding-top:1rem;">
-                                    <button type="button" id="ss-btn-run-brainstorm" class="btn-primary" style="width:auto; padding:0.46rem 1.1rem;">⚡ 生成候选种子</button>
-                                </div>
-                            </div>
-                            <div id="ss-brainstorm-results" style="margin-top:0.9rem;"></div>
+                            <button type="button" id="ss-btn-toggle-mat-form" class="btn-primary" style="width:auto; padding:0.45rem 1.05rem;">+ 投喂语料拆母题 / 手工录入</button>
+                            <span class="ss-bench-subhint">把真实新闻、热评、对标故事拆成「1条底层冲突母题 + N条画面/数据细节」，跨题材反复复用</span>
                         </div>
 
                         <div id="ss-mat-create-panel" class="ss-extract-panel" style="display:none;">
                             <div class="ss-mat-dual-forms">
                                 <div class="ss-mat-form-col">
-                                    <h4 class="aside-title" style="margin-bottom:0.65rem;">✨ 外部语料浓缩为 200 字因果种子</h4>
+                                    <h4 class="aside-title" style="margin-bottom:0.65rem;">✨ 外部语料智能提炼（可拆母题+细节 / 或单条种子）</h4>
+                                    <div class="ss-extract-grid" style="margin-bottom:0.5rem;">
+                                        <div class="form-group">
+                                            <label for="ss-mat-ai-domain">所属大类</label>
+                                            <select id="ss-mat-ai-domain"></select>
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="ss-mat-ai-mode">拆解模式</label>
+                                            <select id="ss-mat-ai-mode">
+                                                <option value="split_motif_details" selected>拆为「1 条母题 + N 条关联细节」（推荐）</option>
+                                                <option value="seed">浓缩为「1 条 200 字完整种子」</option>
+                                            </select>
+                                        </div>
+                                    </div>
                                     <div class="form-group">
-                                        <label for="ss-mat-ai-raw">粘贴社会新闻、热评、长篇文章或聊天经历</label>
-                                        <textarea id="ss-mat-ai-raw" rows="6" placeholder="不管多长或多散，AI 都会去掉口水废话，浓缩成【150~300字完整前因后果 + 核心道具 + 1句真实台词】的因果故事种子..."></textarea>
+                                        <label for="ss-mat-ai-raw">粘贴评论区细节、新闻案例、财报拆解、干货长文或对话切片</label>
+                                        <textarea id="ss-mat-ai-raw" rows="5" placeholder="粘贴任意原始语料后，AI 会按所选大类的 5 维字段与规范自动提取母题引擎、硬数字/物件细节与原声金句..."></textarea>
                                     </div>
                                     <div class="ss-extract-grid" style="margin-top:0.5rem;">
                                         <div class="form-group">
@@ -388,44 +595,80 @@
                                             <select id="ss-mat-ai-model"></select>
                                         </div>
                                     </div>
-                                    <button type="button" id="ss-btn-ai-organize-mat" class="btn-primary" style="margin-top:0.65rem;">✨ 浓缩提炼并入种子库</button>
+                                    <button type="button" id="ss-btn-ai-organize-mat" class="btn-primary" style="margin-top:0.65rem;">✨ AI 提炼并入库</button>
                                 </div>
 
                                 <form id="ss-mat-manual-form" class="ss-mat-form-col editorial-form">
-                                    <h4 class="aside-title" style="margin-bottom:0.65rem;">手工精准录入种子</h4>
+                                    <h4 class="aside-title" style="margin-bottom:0.65rem;">手工精准录入母题 / 细节 / 种子</h4>
                                     <div class="form-group">
-                                        <label for="ss-mat-form-title">种子标题</label>
-                                        <input type="text" id="ss-mat-form-title" placeholder="例如：大厂门口分吃烤红薯的保洁父子" required>
+                                        <label for="ss-mat-form-title">标题</label>
+                                        <input type="text" id="ss-mat-form-title" placeholder="例如：表面敷衍实则重礼的银包金反转 / 差两天满三年的酸奶" required>
                                     </div>
                                     <div class="ss-extract-grid">
                                         <div class="form-group">
-                                            <label for="ss-mat-form-type">类型</label>
-                                            <select id="ss-mat-form-type">
-                                                <option value="story_seed" selected>故事种子（150~300字因果卡）</option>
-                                                <option value="full_story">完整故事</option>
-                                                <option value="snippet">局部片段</option>
-                                            </select>
+                                            <label for="ss-mat-form-domain">所属大类</label>
+                                            <select id="ss-mat-form-domain"></select>
                                         </div>
                                         <div class="form-group">
-                                            <label for="ss-mat-form-tone">情绪基调</label>
-                                            <input type="text" id="ss-mat-form-tone" placeholder="如：先酸后暖・治愈">
+                                            <label for="ss-mat-form-drive">二级驱动</label>
+                                            <select id="ss-mat-form-drive">
+                                                <option value="">自动 / 不指定</option>
+                                            </select>
                                         </div>
                                     </div>
-                                    <div class="form-group">
-                                        <label for="ss-mat-form-tags">适用标签（顿号或逗号分隔）</label>
-                                        <input type="text" id="ss-mat-form-tags" placeholder="情感故事、亲情治愈、AI漫剧">
+                                    <div class="ss-extract-grid" style="margin-top:0.45rem;">
+                                        <div class="form-group">
+                                            <label for="ss-mat-form-kind">资产形态</label>
+                                            <select id="ss-mat-form-kind">
+                                                <option value="seed" selected>完整种子（待拍选题）</option>
+                                                <option value="motif">母题模具（跨题材引擎）</option>
+                                                <option value="detail">细节零件（物件/数字/金句）</option>
+                                            </select>
+                                        </div>
+                                        <div class="form-group" id="ss-mat-form-motif-wrap">
+                                            <label for="ss-mat-form-motif">挂载到母题（可选）</label>
+                                            <select id="ss-mat-form-motif">
+                                                <option value="0">独立素材（不挂载）</option>
+                                            </select>
+                                        </div>
                                     </div>
-                                    <div class="form-group">
-                                        <label for="ss-mat-form-content">因果正文（起因 → 阻碍 → 触发反转 + 原声台词）</label>
-                                        <textarea id="ss-mat-form-content" rows="3" placeholder="建议 150~300 字写清前因后果，入库后可点进卡片提炼 5 维要素" required></textarea>
+                                    <div class="ss-extract-grid" style="margin-top:0.45rem;">
+                                        <div class="form-group">
+                                            <label for="ss-mat-form-tags">自由标签（如：婆媳、AI漫剧、餐饮）</label>
+                                            <input type="text" id="ss-mat-form-tags" placeholder="婆媳、温情、单场景">
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="ss-mat-form-tone">情绪 / 表达基调</label>
+                                            <input type="text" id="ss-mat-form-tone" placeholder="如：先酸后暖・物证反转">
+                                        </div>
                                     </div>
-                                    <button type="submit" class="btn-primary">保存种子</button>
+                                    <div id="ss-mat-form-motif-meta" style="display:none; margin-top:0.45rem;">
+                                        <div class="ss-extract-grid">
+                                            <div class="form-group">
+                                                <label for="ss-mat-form-side-a" id="ss-mat-form-side-a-label">A方立场</label>
+                                                <input type="text" id="ss-mat-form-side-a" placeholder="表面认知 / A方合理点">
+                                            </div>
+                                            <div class="form-group">
+                                                <label for="ss-mat-form-side-b" id="ss-mat-form-side-b-label">B方立场</label>
+                                                <input type="text" id="ss-mat-form-side-b" placeholder="隐情立场 / B方合理点">
+                                            </div>
+                                        </div>
+                                        <div class="form-group" style="margin-top:0.35rem;">
+                                            <label for="ss-mat-form-engine" id="ss-mat-form-engine-label">反转 / 认知引擎</label>
+                                            <input type="text" id="ss-mat-form-engine" placeholder="核心信息差或认知落差机制">
+                                        </div>
+                                    </div>
+                                    <div class="form-group" style="margin-top:0.45rem;">
+                                        <label for="ss-mat-form-content">正文 / 核心细节（入库后可一键提炼对应大类的 5 维要素）</label>
+                                        <textarea id="ss-mat-form-content" rows="3" placeholder="写清核心冲突、精确数字/物件、原话或完整因果线..." required></textarea>
+                                    </div>
+                                    <button type="submit" class="btn-primary">保存入库</button>
                                 </form>
                             </div>
                         </div>
 
                         <div id="ss-mat-selection-bar" class="ss-selection-bar" style="display:none;">
-                            <span>已勾选 <strong id="ss-mat-selected-count">0</strong> 条种子用于融合改编</span>
+                            <span>已勾选 <strong id="ss-mat-selected-count">0</strong> 条资产用于融合改编</span>
                             <div style="display:flex; gap:0.6rem;">
                                 <button type="button" id="ss-btn-go-fusion-with-mats" class="btn-primary" style="width:auto; padding:0.35rem 0.9rem;">⚡ 带入融合改编工坊 →</button>
                                 <button type="button" id="ss-btn-clear-selected-mats" class="btn-text" style="border:1px solid var(--border-primary); padding:0.3rem 0.7rem;">清空勾选</button>
@@ -433,22 +676,44 @@
                         </div>
 
                         <div id="ss-mat-grid-view">
-                            <div class="filter-bar" style="margin-top:1.25rem;">
-                                <input type="text" id="ss-mat-search" placeholder="搜索种子标题、标签、因果正文或 5 维要素..." class="input-search">
-                                <div class="filter-tags">
-                                    <button type="button" class="filter-tag active" data-ss-mat-origin="all">全部种子</button>
-                                    <button type="button" class="filter-tag" data-ss-mat-origin="ai_seed">AI 原创种子</button>
-                                    <button type="button" class="filter-tag" data-ss-mat-origin="external">外部语料提炼</button>
-                                    <button type="button" class="filter-tag" data-ss-mat-origin="manual">手工录入</button>
+                            <div class="ss-taxonomy-filter-wrap" style="margin-top:1.15rem;">
+                                <div class="ss-taxonomy-row ss-taxonomy-row-split">
+                                    <div class="ss-taxonomy-group">
+                                        <span class="ss-tax-label">一级大类</span>
+                                        <div class="filter-tags" id="ss-mat-domain-filters"></div>
+                                    </div>
+                                    <div class="ss-taxonomy-group">
+                                        <span class="ss-tax-label">资产形态</span>
+                                        <div class="filter-tags" id="ss-mat-kind-filters">
+                                            <button type="button" class="filter-tag active" data-ss-mat-kind="all">全部形态</button>
+                                            <button type="button" class="filter-tag" data-ss-mat-kind="motif">母题模具</button>
+                                            <button type="button" class="filter-tag" data-ss-mat-kind="detail">细节零件</button>
+                                            <button type="button" class="filter-tag" data-ss-mat-kind="seed">完整种子</button>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="ss-taxonomy-row" id="ss-mat-drive-row" style="display:none;">
+                                    <span class="ss-tax-label" id="ss-mat-drive-label">二级驱动</span>
+                                    <div class="filter-tags" id="ss-mat-drive-filters"></div>
+                                </div>
+                                <div class="filter-bar ss-mat-search-row" style="margin-top:0.55rem;">
+                                    <input type="text" id="ss-mat-search" placeholder="搜索母题/细节/种子标题、标签、硬数字、原声金句..." class="input-search">
+                                    <div id="ss-mat-motif-filter-pill" class="ss-motif-active-pill" style="display:none;"></div>
+                                    <select id="ss-mat-origin-select" class="ss-compact-select" title="按录入来源过滤">
+                                        <option value="all">全部来源</option>
+                                        <option value="ai_seed">AI 原创生成</option>
+                                        <option value="external">外部语料拆解</option>
+                                        <option value="manual">手工录入</option>
+                                    </select>
                                 </div>
                             </div>
 
-                            <div id="ss-materials-list" class="ss-materials-grid"></div>
+                            <div id="ss-materials-list" class="table-container"></div>
                         </div>
 
                         <div id="ss-mat-detail-view" style="display:none;">
                             <div class="ss-mat-detail-bar">
-                                <button type="button" id="ss-btn-back-mat-grid" class="btn-text" style="border:1px solid var(--border-primary); padding:0.35rem 0.85rem;">← 返回种子库列表</button>
+                                <button type="button" id="ss-btn-back-mat-grid" class="btn-text" style="border:1px solid var(--border-primary); padding:0.35rem 0.85rem;">← 返回母题与素材库</button>
                                 <div style="display:flex; gap:0.55rem; align-items:center;">
                                     <button type="button" id="ss-btn-mat-detail-to-fusion" class="btn-primary" style="width:auto; padding:0.35rem 0.9rem;">⚡ 加入配方并去融合</button>
                                     <button type="button" id="ss-btn-del-mat-detail" class="btn-text" style="border:1px solid var(--border-primary); padding:0.35rem 0.75rem; color:var(--accent-primary);">删除</button>
@@ -458,14 +723,21 @@
                         </div>
                     </div>
 
-                    <!-- SUBVIEW 3: 融合改编工坊 -->
+                    <!-- SUBVIEW 4: 融合改编工坊 -->
                     <div id="ss-subview-fusion" class="ss-subview">
                         <div class="ss-fusion-layout">
                             <aside class="ss-fusion-left">
                                 <div class="aside-box" style="margin:0;">
-                                    <h4 class="aside-title" style="margin-bottom:0.85rem;">1. 可组合配方台（可选框架 × 多素材角色）</h4>
+                                    <h4 class="aside-title" style="margin-bottom:0.85rem;">1. 可组合配方台（框架 × 母题 × 细节零件）</h4>
 
                                     <div class="form-group">
+                                        <label for="ss-fusion-domain-filter">按大类过滤可选框架与素材</label>
+                                        <select id="ss-fusion-domain-filter">
+                                            <option value="all">全部大类（跨领域混搭）</option>
+                                        </select>
+                                    </div>
+
+                                    <div class="form-group" style="margin-top:0.65rem;">
                                         <label for="ss-fusion-fw-select">选择爆款框架（可选 · 选「自由重组」则不套固定框架）</label>
                                         <select id="ss-fusion-fw-select"></select>
                                         <div id="ss-fusion-fw-hint" class="ss-fw-mini-hint"></div>
@@ -477,18 +749,26 @@
                                     </div>
 
                                     <div class="form-group" style="margin-top:0.75rem;">
-                                        <label>已选素材配方（可独立指定每条素材的取材角色）</label>
+                                        <label>已选配方清单（可为母题/细节/种子独立指定取材角色）</label>
                                         <div id="ss-fusion-recipe-list" class="ss-recipe-list"></div>
                                     </div>
 
                                     <div class="form-group" style="margin-top:0.75rem;">
-                                        <label>增减故事素材（勾选后即进入上方配方台）</label>
+                                        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.35rem;">
+                                            <label style="margin:0;">挑选母题 / 细节 / 种子</label>
+                                            <div class="filter-tags" id="ss-fusion-mat-kind-filters">
+                                                <button type="button" class="filter-tag active" data-fus-kind="all">全部</button>
+                                                <button type="button" class="filter-tag" data-fus-kind="motif">母题</button>
+                                                <button type="button" class="filter-tag" data-fus-kind="detail">细节</button>
+                                                <button type="button" class="filter-tag" data-fus-kind="seed">种子</button>
+                                            </div>
+                                        </div>
                                         <div id="ss-fusion-mats-picker" class="ss-fusion-mats-picker"></div>
                                     </div>
 
                                     <div class="form-group" style="margin-top:0.75rem;">
-                                        <label for="ss-fusion-custom-idea">补充新选题 / 改编方向（可直接一句话起新题材）</label>
-                                        <textarea id="ss-fusion-custom-idea" rows="3" placeholder="例如：把职业换成凌晨收摊的烤冷面摊主父女，结尾在名校校门口交接..."></textarea>
+                                        <label for="ss-fusion-custom-idea">补充新选题 / 改编方向（例如：套进婆媳或新行业壳子）</label>
+                                        <textarea id="ss-fusion-custom-idea" rows="3" placeholder="例如：把「银包金」母题换壳成婆媳满月酒场景，借用过期腊肉的时间差细节，单场景客厅对话..."></textarea>
                                     </div>
 
                                     <div class="form-group" style="margin-top:0.75rem;">
@@ -502,6 +782,7 @@
                                             <select id="ss-fusion-format-select">
                                                 <option value="comic_storyboard">AI 漫剧分镜剧本</option>
                                                 <option value="dialogue">纯对白 / 旁白故事剧本</option>
+                                                <option value="talking_head">口播干货 / 商业拆解逐字稿</option>
                                             </select>
                                         </div>
                                         <div class="form-group">
@@ -2005,6 +2286,55 @@
                                     </select>
                                 </div>
 
+                                <div class="settings-field-item"
+                                    style="border: 1px dashed var(--border-primary); padding: 0.85rem 1rem; background: var(--bg-secondary);">
+                                    <div style="margin-bottom: 0.55rem;">
+                                        <strong style="font-size: 0.84rem; color: var(--ink-primary);">📰 每日精选早报自动预生成与跨天去重</strong>
+                                    </div>
+                                    <div class="settings-field-item" style="margin-bottom: 0.65rem;">
+                                        <label for="setting-enable-auto-briefing">每日自动预生成全部已启用类目早报</label>
+                                        <select id="setting-enable-auto-briefing">
+                                            <option value="true">开启（默认：每天到点后台自动为已启用类目生成早报，打开即秒看）</option>
+                                            <option value="false">关闭（仅打开页面或手动点重刷时按需生成）</option>
+                                        </select>
+                                    </div>
+                                    <div class="settings-two-col">
+                                        <div class="settings-field-item">
+                                            <label for="setting-briefing-auto-time">每日预生成起始时间</label>
+                                            <select id="setting-briefing-auto-time">
+                                                <option value="00:00">00:00</option>
+                                                <option value="01:00">01:00</option>
+                                                <option value="02:00">02:00</option>
+                                                <option value="03:00">03:00</option>
+                                                <option value="04:00">04:00</option>
+                                                <option value="05:00">05:00</option>
+                                                <option value="06:00">06:00</option>
+                                                <option value="07:00" selected>07:00 (推荐时间)</option>
+                                                <option value="08:00">08:00</option>
+                                                <option value="09:00">09:00</option>
+                                                <option value="10:00">10:00</option>
+                                                <option value="11:00">11:00</option>
+                                                <option value="12:00">12:00</option>
+                                                <option value="13:00">13:00</option>
+                                                <option value="14:00">14:00</option>
+                                                <option value="15:00">15:00</option>
+                                                <option value="16:00">16:00</option>
+                                                <option value="17:00">17:00</option>
+                                                <option value="18:00">18:00</option>
+                                                <option value="19:00">19:00</option>
+                                                <option value="20:00">20:00</option>
+                                                <option value="21:00">21:00</option>
+                                                <option value="22:00">22:00</option>
+                                                <option value="23:00">23:00</option>
+                                            </select>
+                                        </div>
+                                        <div class="settings-field-item">
+                                            <label for="setting-briefing-cooldown-days">跨天防重复冷却天数（0 为不限）</label>
+                                            <input type="number" id="setting-briefing-cooldown-days" min="0" max="30" step="1" value="7">
+                                        </div>
+                                    </div>
+                                </div>
+
                                 <div class="settings-two-col">
                                     <div class="settings-field-item">
                                         <label for="setting-google-login-cmd">GOOGLE CLI 登录指令</label>
@@ -2627,9 +2957,8 @@
                     <div class="section-header-flex">
                         <div>
                             <span class="section-label">API REFERENCE</span>
-                            <h2 class="page-header-title">系统对外接口文档</h2>
-                            <p class="lead-text" style="margin-bottom: 0;">展示核心蒸馏自动化流、博主对标数据、思维模型与热点趋势的 HTTP
-                                接口规约，支持一键复制调用地址与请求示例。</p>
+                            <h2 class="page-header-title">系统对外与工作台 API 文档</h2>
+                            <p class="lead-text" style="margin-bottom: 0;">涵盖每日精选早报、可插拔赛道、素材工坊、中央选题库、X 海外情报、对标博主、核心蒸馏流与任务运维全部最新接口规约，支持按关键字检索与一键复制调用地址。</p>
                         </div>
                     </div>
 
@@ -2642,6 +2971,7 @@
                                 type="button">复制地址</button>
                         </div>
                         <div class="api-docs-actions">
+                            <input type="search" id="api-docs-search" class="api-docs-search-input" placeholder="搜索接口路径、模块或参数..." aria-label="搜索 API 接口">
                             <button id="btn-reload-api-docs" class="btn-text api-docs-mini-btn" type="button">↻
                                 刷新文档</button>
                             <a href="/docs" target="_blank" class="btn-text api-docs-mini-btn api-docs-link-accent">↗
@@ -2650,17 +2980,17 @@
                         </div>
                     </div>
 
-                    <!-- 双栏杂志排版：左侧目录 + 右侧文档正文 -->
+                    <!-- Flow2API 卡片式双栏杂志排版：左吸顶目录 + 右独立卡片章节流 -->
                     <div class="api-docs-layout">
                         <aside class="api-docs-sidebar">
-                            <div class="api-docs-toc-header">接口目录 / CONTENTS</div>
+                            <div class="api-docs-toc-header">目录导航</div>
                             <nav id="api-docs-toc" class="api-docs-toc">
                                 <div class="api-docs-loading">正在生成目录...</div>
                             </nav>
                         </aside>
-                        <article id="api-docs-content" class="api-docs-markdown">
+                        <div id="api-docs-content" class="api-docs-stream">
                             <div class="api-docs-loading">正在加载 API 文档...</div>
-                        </article>
+                        </div>
                     </div>
                 </section>
 
@@ -3007,11 +3337,23 @@
                 </div>
                 <div class="ss-extract-grid" style="margin-top:0.65rem;">
                     <div class="form-group">
-                        <label for="ss-fw-edit-engine">底层情绪引擎</label>
+                        <label for="ss-fw-edit-domain">所属大类</label>
+                        <select id="ss-fw-edit-domain"></select>
+                    </div>
+                    <div class="form-group">
+                        <label for="ss-fw-edit-drive">二级驱动</label>
+                        <select id="ss-fw-edit-drive">
+                            <option value="">不指定</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="ss-extract-grid" style="margin-top:0.65rem;">
+                    <div class="form-group">
+                        <label for="ss-fw-edit-engine">底层引擎</label>
                         <input type="text" id="ss-fw-edit-engine">
                     </div>
                     <div class="form-group">
-                        <label for="ss-fw-edit-arc">情绪曲线</label>
+                        <label for="ss-fw-edit-arc">情绪 / 节奏曲线</label>
                         <input type="text" id="ss-fw-edit-arc" placeholder="好奇 → 压抑 → 爆发 → 闭环">
                     </div>
                 </div>
@@ -3052,17 +3394,105 @@
         <img id="ss-image-lightbox-img" src="" alt="拼图放大预览" style="max-width:92vw; max-height:90vh; border:2px solid var(--ink-primary); background:var(--bg-primary);">
     </div>
 
+    <!-- 插拔式分类插件管理器弹窗 -->
+    <div id="ss-domain-manager-modal" class="ss-modal-backdrop" style="display:none;">
+        <div class="ss-modal-card ss-domain-modal-card">
+            <div class="ss-modal-head">
+                <div>
+                    <span class="section-label" style="margin:0;">PLUGGABLE DOMAIN REGISTRY</span>
+                    <h3 class="aside-title" style="margin:0.15rem 0 0 0;">插拔式内容大类与结构定义管理器</h3>
+                </div>
+                <div style="display:flex; gap:0.5rem; align-items:center;">
+                    <button type="button" id="ss-btn-reset-domains" class="btn-text" style="border:1px solid var(--border-primary); padding:0.25rem 0.65rem; font-size:0.78rem;">恢复内置默认</button>
+                    <button type="button" id="ss-domain-modal-close" class="btn-text" style="font-size:1.15rem; border:none;">✕</button>
+                </div>
+            </div>
+            <div class="ss-domain-mgr-grid">
+                <aside class="ss-domain-mgr-sidebar">
+                    <button type="button" id="ss-btn-new-domain" class="btn-primary" style="width:100%; margin-bottom:0.75rem;">+ 新增自定义大类</button>
+                    <div id="ss-domain-mgr-list" class="ss-domain-mgr-list"></div>
+                </aside>
+                <form id="ss-domain-mgr-form" class="ss-domain-mgr-form editorial-form">
+                    <div class="ss-extract-grid">
+                        <div class="form-group">
+                            <label for="ss-dom-id">插件标识 (英文 slug)</label>
+                            <input type="text" id="ss-dom-id" placeholder="例如：parenting / tech_eval" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="ss-dom-name">大类显示名称</label>
+                            <input type="text" id="ss-dom-name" placeholder="例如：亲子育儿 / 商业财经" required>
+                        </div>
+                    </div>
+                    <div class="ss-extract-grid" style="margin-top:0.55rem;">
+                        <div class="form-group">
+                            <label for="ss-dom-sort">排序权重 (越小越靠前)</label>
+                            <input type="number" id="ss-dom-sort" value="100">
+                        </div>
+                        <div class="form-group" style="display:flex; align-items:flex-end; padding-bottom:0.35rem;">
+                            <label style="display:inline-flex; align-items:center; gap:0.45rem; cursor:pointer; font-size:0.86rem;">
+                                <input type="checkbox" id="ss-dom-enabled" checked>
+                                <span>启用此大类插件（取消勾选则在工作区隐藏）</span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="form-group" style="margin-top:0.55rem;">
+                        <label for="ss-dom-desc">大类定位说明</label>
+                        <input type="text" id="ss-dom-desc" placeholder="一句话描述该大类的核心驱动力...">
+                    </div>
+                    <div class="ss-extract-grid" style="margin-top:0.55rem;">
+                        <div class="form-group">
+                            <label for="ss-dom-drive-label">二级维度名称</label>
+                            <input type="text" id="ss-dom-drive-label" placeholder="如：主打情绪 / 爆点角度">
+                        </div>
+                        <div class="form-group">
+                            <label for="ss-dom-drive-tags">二级直白标签（逗号或顿号分隔）</label>
+                            <input type="text" id="ss-dom-drive-tags" placeholder="解气打脸、看哭破防、气人憋屈">
+                        </div>
+                    </div>
+                    <div class="ss-extract-grid-3" style="margin-top:0.55rem;">
+                        <div class="form-group">
+                            <label for="ss-dom-motif-a">母题字段 A 名</label>
+                            <input type="text" id="ss-dom-motif-a" placeholder="A方立场 / 大众常识">
+                        </div>
+                        <div class="form-group">
+                            <label for="ss-dom-motif-b">母题字段 B 名</label>
+                            <input type="text" id="ss-dom-motif-b" placeholder="B方立场 / 底层真相">
+                        </div>
+                        <div class="form-group">
+                            <label for="ss-dom-motif-eng">母题引擎字段名</label>
+                            <input type="text" id="ss-dom-motif-eng" placeholder="信息差 / 反转引擎">
+                        </div>
+                    </div>
+                    <div class="form-group" style="margin-top:0.65rem;">
+                        <label class="k-label">5 维要素语义映射（不改底层存储结构，按大类自动切换显示与 AI 提取要求）</label>
+                        <div id="ss-dom-elem-schema-list" class="ss-dom-elem-schema-list"></div>
+                    </div>
+                    <div class="form-group" style="margin-top:0.6rem;">
+                        <label for="ss-dom-guidelines">AI 提炼与生成专属规范（注入所有相关 Prompt）</label>
+                        <textarea id="ss-dom-guidelines" rows="3" placeholder="告诉 AI 在该大类下必须保留什么细节、禁止什么空话..."></textarea>
+                    </div>
+                    <div style="margin-top:0.9rem; display:flex; justify-content:space-between; align-items:center; gap:0.6rem;">
+                        <button type="button" id="ss-btn-del-domain" class="btn-text" style="border:1px solid var(--border-primary); color:var(--accent-primary); padding:0.38rem 0.8rem; display:none;">删除此自定义大类</button>
+                        <button type="submit" class="btn-primary" style="width:auto; padding:0.45rem 1.35rem; margin-left:auto;">保存大类插件</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
     <!-- Modular UI Logic Scripts -->
     <script src="modules/explore.js?v=20261126_2"></script>
     <script src="modules/settings_ui.js?v=20261126_2"></script>
-    <script src="modules/trending.js?v=20261126_2"></script>
-    <script src="modules/my_accounts.js?v=20261209_1"></script>
+    <script src="modules/trending.js?v=20261215_2"></script>
+    <script src="modules/my_accounts.js?v=20261215_2"></script>
     <script src="modules/task_logs.js?v=20261126_2"></script>
-    <script src="modules/note_works.js?v=20261126_2"></script>
-    <script src="modules/story_studio.js?v=20261201_1"></script>
+    <script src="modules/note_works.js?v=20261214_6"></script>
+    <script src="modules/story_studio.js?v=20261214_8"></script>
     <script src="modules/prompts_ui.js?v=20261201_1"></script>
     <script src="modules/x_lists.js?v=20261209_3"></script>
-    <script src="app.js?v=20261210_1"></script>
+    <script src="modules/recommendations.js?v=20261217_2"></script>
+    <script src="modules/api_docs.js?v=20261217_1"></script>
+    <script src="app.js?v=20261217_1"></script>
 </body>
 
 </html>

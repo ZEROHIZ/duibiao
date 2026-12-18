@@ -1199,3 +1199,16 @@
   1. 在 `_select_candidate_x_tweets()` 返回字典补充 `"blogger_id": None`，并在 `_generate_topics_internal()` 中使用 `cand.get(...)` 安全读取；
   2. 修正 `_build_topic_material_checks()` 的 `x_tweet:` 分支，使用 `transcripts_ready`、`skills_ready`、`ready_items` 与 `notes_detail`，并跳过对 `x_tweet:` 的 `blogger_notes` SQL 查询；
   3. 为 `_generate_topics_internal()` 的数据库入库与结果组装区块补充 `try ... except` 异常捕获，失败时执行 `conn.rollback()` 并调用 `finish_task_run(..., status="failed")`。
+
+---
+
+## Bug: `story_domains` 迁移 `track` 列后内置 `story` 被默认值覆写为 `talk`
+
+* **发生时间**：2026-12-17
+* **问题现象**：为旧库 `story_domains` 表动态追加 `track TEXT DEFAULT 'talk'` 与 `accent_color TEXT DEFAULT ''` 后，执行 `ensure_default_domains()` 时内置 `id='story'` 的 `track` 仍停留在 `'talk'`，导致故事剧情轨道错退为口播轨。
+* **主要根源**：
+  1. `ALTER TABLE story_domains ADD COLUMN track TEXT DEFAULT 'talk'` 会将表内所有存量行（包含 `id='story'`）的 `track` 统一填充为 `'talk'`；
+  2. `ensure_default_domains()` 在 `cur_track not in VALID_TRACKS or not cur_color` 分支中保留了 `cur_track if cur_track in VALID_TRACKS else item["track"]`，由于 `'talk'` 属于 `VALID_TRACKS`，旧行虽 `accent_color` 为空（未曾配置过轨道与色标），却仍保留了 `'talk'`。
+* **解决方案**：
+  1. 在 [database.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/database.py) 新增 `track` 列时紧接着执行 `UPDATE story_domains SET track = 'story' WHERE id = 'story';`；
+  2. 在 [studio_taxonomy.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/studio_taxonomy.py) 的 `ensure_default_domains()` 中，当 `not cur_color`（未完成过新字段初始化的历史行）时强制按 `item["track"]` 补齐 `track`。

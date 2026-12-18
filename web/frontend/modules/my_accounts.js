@@ -1550,3 +1550,27 @@ function _closePromptPackModal() {
     const modal = document.getElementById("modal-prompt-pack");
     if (modal) modal.style.display = "none";
 }
+
+window.openMyAccountTopic = async function (accountId, topicId) {
+    const navBtn = document.querySelector('.nav-tab[data-tab="my-accounts"]');
+    if (navBtn) navBtn.click();
+    if (typeof _activeTopicStatus !== "undefined") {
+        _activeTopicStatus = "pending";
+        document.querySelectorAll("[data-my-acc-topic-status]").forEach((btn) => {
+            btn.classList.toggle("active", btn.getAttribute("data-my-acc-topic-status") === "pending");
+        });
+    }
+    await loadMyAccountsPageData();
+    if (accountId) {
+        await _selectAccountPool(Number(accountId));
+    }
+    if (topicId && _currentTopicsMap.has(Number(topicId))) {
+        _selectedTopicId = Number(topicId);
+        _selectedScriptId = null;
+        _isComposingNewScript = false;
+        _renderTopicCards(Array.from(_currentTopicsMap.values()));
+        const topic = _currentTopicsMap.get(Number(topicId));
+        _renderScriptStage(topic);
+        document.getElementById("my-acc-script-stage")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+};

@@ -1284,6 +1284,9 @@ function loadTabData(tabId) {
 
     switch (tabId) {
         case "dashboard":
+            if (window.RecommendationsBoard && typeof window.RecommendationsBoard.initOrRefresh === "function") {
+                window.RecommendationsBoard.initOrRefresh();
+            }
             break;
         case "story-studio":
             if (window.StoryStudio && typeof window.StoryStudio.initOrRefresh === "function") {
@@ -2605,6 +2608,20 @@ async function loadBloggerDetail(bloggerName) {
     }
 }
 
+// 从今日早报等外部入口一键跳到对应对标博主的「全部作品」抽屉并展开原文
+window.openBenchmarkNoteOriginal = async function (bloggerName, noteId) {
+    if (!bloggerName) return;
+    switchTab("bloggers");
+    await loadBloggerDetail(bloggerName);
+    switchBloggerDetailTab("works");
+    if (typeof loadBloggerAllWorks === "function") {
+        await loadBloggerAllWorks(bloggerName);
+    }
+    if (noteId && typeof window.focusBloggerWorkNote === "function") {
+        window.focusBloggerWorkNote(noteId);
+    }
+};
+
 // 从数据库与规范归档目录加载并渲染博主创作指南 (SKILL.md)
 async function loadMarkdownFile(bloggerName, fileType, mode) {
     if (fileType !== "skill") return;
@@ -3404,6 +3421,12 @@ async function loadSettingsPageData() {
         document.getElementById("setting-headless").value = settings.headless !== false ? "true" : "false";
         document.getElementById("setting-enable-transcribe").value = settings.enable_transcribe !== false ? "true" : "false";
         document.getElementById("setting-enable-auto-agent").value = settings.enable_auto_agent !== false ? "true" : "false";
+        const autoBriefEl = document.getElementById("setting-enable-auto-briefing");
+        if (autoBriefEl) autoBriefEl.value = settings.enable_auto_briefing !== false ? "true" : "false";
+        const briefTimeEl = document.getElementById("setting-briefing-auto-time");
+        if (briefTimeEl) briefTimeEl.value = settings.briefing_auto_time || "07:00";
+        const briefCooldownEl = document.getElementById("setting-briefing-cooldown-days");
+        if (briefCooldownEl) briefCooldownEl.value = String(settings.briefing_cooldown_days !== undefined ? settings.briefing_cooldown_days : 7);
         
         document.getElementById("setting-enable-auto-crawl").value = settings.enable_auto_crawl !== false ? "true" : "false";
         document.getElementById("setting-crawl-time").value = settings.crawl_time || "03:00";
@@ -3480,6 +3503,9 @@ async function handleSystemSettingsSubmit(e) {
     const headless = document.getElementById("setting-headless").value === "true";
     const enable_transcribe = document.getElementById("setting-enable-transcribe").value === "true";
     const enable_auto_agent = document.getElementById("setting-enable-auto-agent").value === "true";
+    const enable_auto_briefing = (document.getElementById("setting-enable-auto-briefing")?.value ?? "true") === "true";
+    const briefing_auto_time = (document.getElementById("setting-briefing-auto-time")?.value || "07:00").trim();
+    const briefing_cooldown_days = parseInt(document.getElementById("setting-briefing-cooldown-days")?.value ?? "7", 10);
     
     const enable_auto_crawl = document.getElementById("setting-enable-auto-crawl").value === "true";
     const crawl_time = document.getElementById("setting-crawl-time").value.trim();
@@ -3525,6 +3551,9 @@ async function handleSystemSettingsSubmit(e) {
             headless, 
             enable_transcribe,
             enable_auto_agent,
+            enable_auto_briefing,
+            briefing_auto_time,
+            briefing_cooldown_days: Number.isNaN(briefing_cooldown_days) ? 7 : briefing_cooldown_days,
             enable_auto_crawl,
             crawl_time,
             enable_feishu,
@@ -4363,6 +4392,10 @@ document.addEventListener("DOMContentLoaded", () => {
 let apiDocsLoaded = false;
 
 async function loadApiDocsPageData(forceReload = false) {
+    if (window.ApiDocsUI && typeof window.ApiDocsUI.initOrRefresh === "function") {
+        await window.ApiDocsUI.initOrRefresh(forceReload);
+        return;
+    }
     const baseUrlEl = document.getElementById("api-docs-base-url");
     const contentEl = document.getElementById("api-docs-content");
     const tocEl = document.getElementById("api-docs-toc");

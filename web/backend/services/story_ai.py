@@ -1,11 +1,11 @@
 """
 web/backend/services/story_ai.py
-核心职责：故事框架与素材工坊的双引擎（OpenAI 兼容接口 / 本地智能体 CLI）多模态分析与剧本生成服务。
+核心职责：爆款框架与母题素材工坊的双引擎（OpenAI 兼容接口 / 本地智能体 CLI）多模态分析与剧本生成服务。
 主要功能：
-1. extract_framework_pipeline()：支持纯文本、多图或 6 合 1 关键帧拼图（单批最多 10 张，超 10 张自动分批看图后汇总），完成去噪、槽位骨架抽离与适用场景打标。
-2. organize_material_with_ai()：将零散原始故事/素材自动分类整理并提炼标签与情绪基调。
-3. fuse_outline_with_ai()：将选定爆款框架 × 多条故事素材 × 视角变体融合为新的 4 列槽位填空大纲。
-4. generate_script_with_ai()：根据大纲扩写成「纯对白/旁白故事剧本」或「AI 漫剧分镜剧本」。
+1. extract_framework_pipeline()：支持纯文本、多图或 6 合 1 关键帧拼图（单批最多 10 张，超 10 张自动分批看图后汇总），完成去噪、槽位骨架抽离与大类/驱动自动归类。
+2. organize_material_with_ai()：支持将外部语料按指定大类（故事/商业/知识/锐评/自定义）浓缩为因果种子，或拆解为「1 条抽象母题 + N 条可复用细节」。
+3. brainstorm_story_seeds_with_ai()：结合大类规范、驱动标签与框架结构，批量生成原创种子或抽象母题模具。
+4. fuse_outline_with_ai() & generate_script_with_ai()：融合母题/细节/种子大纲，并扩写为「纯对白故事剧本」「AI 漫剧分镜剧本」或「口播干货逐字稿」。
 """
 
 import base64
@@ -30,7 +30,16 @@ try:
         resolve_codex_bin,
         select_cli_agent,
     )
-    from web.backend.services.prompt_store import get_prompt
+    from web.backend.services.prompt_store import (
+        DEFAULT_CLASSIFY_MOTIF_ROUTE_PROMPT,
+        DEFAULT_EXTRACT_DETAILS_GATE_PROMPT,
+        get_prompt,
+    )
+    from web.backend.services.studio_taxonomy import (
+        BUILTIN_DOMAINS,
+        build_domain_prompt_context,
+        normalize_motif_schema,
+    )
 except ImportError:
     from services.cli_runtime import (
         build_cli_env,
@@ -41,7 +50,16 @@ except ImportError:
         resolve_codex_bin,
         select_cli_agent,
     )
-    from services.prompt_store import get_prompt
+    from services.prompt_store import (
+        DEFAULT_CLASSIFY_MOTIF_ROUTE_PROMPT,
+        DEFAULT_EXTRACT_DETAILS_GATE_PROMPT,
+        get_prompt,
+    )
+    from services.studio_taxonomy import (
+        BUILTIN_DOMAINS,
+        build_domain_prompt_context,
+        normalize_motif_schema,
+    )
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 TMP_DIR = os.path.join(ROOT_DIR, "data", "tmp")
@@ -640,13 +658,49 @@ def run_forensic_analysis(
 ELEMENT_KEYS = ("characters", "settings", "props", "conflicts", "quotes")
 
 MATERIAL_ROLE_DESCRIPTIONS = {
-    "auto_blend": "自由混融（统筹吸收该素材的人物、道具、冲突与金句）",
-    "main_story": "主故事底本（以该素材的核心事件主线与叙事脉络为底本）",
-    "characters": "只取人物与关系（仅借用该素材的人物设定、身份反差与关系张力）",
-    "props": "只取信物道具（仅借用该素材中的关键信物、道具及其隐喻作用）",
-    "conflicts": "只取冲突桥段（仅借用该素材的矛盾冲突点、窘迫遭遇或反转事件）",
-    "quotes": "只取高光金句（仅借用该素材的金句、口语化台词风格或情绪表达）",
+    "auto_blend": "自由混融（统筹吸收该素材的 5 维核心要素）",
+    "motif_engine": "核心母题模具（只借底层冲突/认知引擎与反转逻辑，彻底替换具体人设与物件壳子）",
+    "main_story": "主底本（以该素材的核心脉络与推进主线为底本）",
+    "characters": "只取主体/人物（仅借用人物关系、玩家定位或目标人群设定）",
+    "props": "只取核心物件/硬数据（仅借用关键信物、账本数字、工具或实锤细节）",
+    "conflicts": "只取冲突/机制（仅借用矛盾冲突点、时间差、隐藏利益链或误区对比）",
+    "quotes": "只取金句/表达（仅借用原声金句、神类比或口语化台词风格）",
 }
+
+
+def _resolve_prompt_domain_ctx(domain_pack: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    pack = domain_pack if isinstance(domain_pack, dict) and domain_pack.get("id") else BUILTIN_DOMAINS[0]
+    return build_domain_prompt_context(pack)
+
+
+def _normalize_motif_meta(raw: Any) -> Dict[str, str]:
+    src = raw if isinstance(raw, dict) else {}
+    return {
+        "side_a": str(src.get("side_a") or "").strip(),
+        "side_b": str(src.get("side_b") or "").strip(),
+        "engine": str(src.get("engine") or "").strip(),
+    }
+
+
+def _build_domain_classification_hint(
+    available_domains: Optional[List[Dict[str, Any]]] = None,
+    domain_override: str = "",
+) -> str:
+    doms = available_domains or BUILTIN_DOMAINS
+    ovr = (domain_override or "").strip().lower()
+    if ovr and ovr != "auto":
+        matched = next((d for d in doms if d.get("id") == ovr), None)
+        if matched:
+            tags_str = " / ".join(matched.get("drive_tags") or [])
+            return (
+                f"【分类归属（已指定）】domain 固定填 \"{matched['id']}\"（{matched['name']}），"
+                f"并从该大类的{matched.get('drive_label', '驱动标签')}中选择最贴切的 drive_tag（候选：{tags_str}）。"
+            )
+    lines = ["【分类归属（自动识别）】请从下列可用大类中选出最匹配的一个填入 domain，并从对应驱动标签中选一个填入 drive_tag："]
+    for d in doms:
+        tags_str = " / ".join(d.get("drive_tags") or [])
+        lines.append(f"- domain=\"{d['id']}\"（{d['name']}）：{d.get('drive_label', '驱动标签')}候选 [{tags_str}]")
+    return "\n".join(lines)
 
 
 def _normalize_elements(raw: Any) -> Dict[str, List[str]]:
@@ -841,12 +895,35 @@ def _build_auto_material(
 def _normalize_framework_payload(
     fw_parsed: Dict[str, Any],
     forensic_data: Dict[str, Any],
+    domain_override: str = "",
+    drive_tag_override: str = "",
+    available_domains: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """统一组装框架拆解返回体（含 slots / pov_variants / suggested_materials / forensic_data）"""
+    """统一组装框架拆解返回体（含 domain / drive_tag / slots / pov_variants / suggested_materials / forensic_data）"""
     tags = fw_parsed.get("use_case_tags") or []
     if isinstance(tags, str):
         tags = [t.strip() for t in re.split(r"[,，、/|\s]+", tags) if t.strip()]
     tags = [str(t).strip() for t in tags if str(t).strip()] or ["情感故事", "AI漫剧"]
+
+    doms = available_domains or BUILTIN_DOMAINS
+    valid_ids = {d.get("id") for d in doms if d.get("id")}
+    ovr_dom = (domain_override or "").strip().lower()
+    raw_dom = str(fw_parsed.get("domain") or "").strip().lower()
+    if ovr_dom and ovr_dom != "auto" and ovr_dom in valid_ids:
+        final_domain = ovr_dom
+    elif raw_dom and raw_dom in valid_ids:
+        final_domain = raw_dom
+    else:
+        final_domain = "story" if "story" in valid_ids else (doms[0]["id"] if doms else "story")
+
+    final_drive_tag = (drive_tag_override or "").strip() or str(fw_parsed.get("drive_tag") or "").strip()
+    if not final_drive_tag:
+        matched_dom = next((d for d in doms if d.get("id") == final_domain), None)
+        if matched_dom and matched_dom.get("drive_tags"):
+            for t in tags:
+                if t in matched_dom["drive_tags"]:
+                    final_drive_tag = t
+                    break
 
     title = str(fw_parsed.get("title") or "未命名爆款框架").strip()
     cleaned_tx = str(fw_parsed.get("cleaned_transcript") or forensic_data.get("故事还原") or "").strip()
@@ -872,6 +949,8 @@ def _normalize_framework_payload(
 
     return {
         "title": title,
+        "domain": final_domain,
+        "drive_tag": final_drive_tag,
         "use_case_tags": tags,
         "core_engine": str(fw_parsed.get("core_engine") or "").strip(),
         "emotion_arc": str(fw_parsed.get("emotion_arc") or "").strip(),
@@ -910,10 +989,13 @@ def extract_framework_from_forensic(
     cfg: dict,
     progress_cb: Optional[Callable[[str, int], None]] = None,
     model_override: Optional[str] = None,
+    domain_override: str = "auto",
+    drive_tag_override: str = "",
+    available_domains: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     第二阶段：基于第一阶段产出的拉片 JSON（报告、脚本公式提炼、故事还原、时间线、关系图谱），
-    用大白话抽离可跨题材复用的变量槽骨架、适用场景标签与视角变体。
+    用大白话抽离可跨题材复用的变量槽骨架、所属大类、二级驱动、适用场景标签与视角变体。
     """
     if progress_cb:
         progress_cb("第二步：正在用大白话抽离可复用变量槽位骨架...", 86)
@@ -926,7 +1008,7 @@ def extract_framework_from_forensic(
             "1. 结合时间线和故事还原，清理掉原始语音里的同音错别字、歌词或系统杂音；\n"
             "2. 按时间顺序抽离 4~8 个可跨题材复用的槽位（4 列：槽位名 / 抽象套路（不可动） / 原片填入的元素（可替换） / 画面与AI漫剧要点），"
             "用大白话大括号占位符替代原片人物和物品（如 `{重要场合}`、`{被看轻的人}`、`{寒酸细节}`、`{势利路人}`、`{撑腰的人}`）；\n"
-            "3. 打上精准适用场景标签（use_case_tags，如：情感故事、亲情治愈、职场逆袭、悬疑反转、AI漫剧、口播教程）；\n"
+            "3. 识别或按指定归类填入 `domain` 与 `drive_tag`，并打上精准适用场景标签（use_case_tags）；\n"
             "4. 给出 2~3 个换个视角就能重拍的方案。\n"
             "必须严格返回合法 JSON，不要输出任何额外解释。"
         ),
@@ -942,8 +1024,11 @@ def extract_framework_from_forensic(
         "关系图谱": forensic_data.get("关系图谱", {}),
     }
     raw_snippet = (raw_text or "").strip()[:3000]
+    domain_hint = _build_domain_classification_hint(available_domains, domain_override)
 
     user_prompt = f"""请基于以下【拉片分析结果】和【原始文本】，用大白话输出可直接套拍的爆款框架：
+
+{domain_hint}
 
 【第一阶段拉片结果 JSON】
 {json.dumps(forensic_compact, ensure_ascii=False)}
@@ -954,6 +1039,8 @@ def extract_framework_from_forensic(
 请严格按以下 JSON Schema 输出（所有中文描述都必须是大白话，严禁学术黑话）：
 {{
   "title": "直白顺口的框架名称（10~20字，不要用‘XX式XX骨架’）",
+  "domain": "所属大类id（如 story / business / knowledge / commentary）",
+  "drive_tag": "最匹配该大类的二级驱动标签",
   "use_case_tags": ["适用场景标签1", "适用场景标签2"],
   "core_engine": "一句大白话讲透这片凭什么让人看下去（别写‘认知引擎/伦理反杀’）",
   "emotion_arc": "观众从头到尾的情绪变化（用 → 连接，如：看不过眼生气 → 替主角憋屈 → 忍不住急眼 → 一句话翻盘解气 → 看哭）",
@@ -978,7 +1065,13 @@ def extract_framework_from_forensic(
 
     raw_resp = _run_llm(engine, cfg, system_prompt, user_prompt, expect_json=True, model_override=model_override)
     parsed = _extract_json_block(raw_resp)
-    return _normalize_framework_payload(parsed, forensic_data)
+    return _normalize_framework_payload(
+        parsed,
+        forensic_data,
+        domain_override=domain_override,
+        drive_tag_override=drive_tag_override,
+        available_domains=available_domains,
+    )
 
 
 def run_cli_combined_pipeline(
@@ -988,12 +1081,15 @@ def run_cli_combined_pipeline(
     cfg: dict,
     progress_cb: Optional[Callable[[str, int], None]] = None,
     model_override: Optional[str] = None,
+    domain_override: str = "auto",
+    drive_tag_override: str = "",
+    available_domains: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     本地 CLI 单次会话合并管线（agy / codex）：
     在同一次 CLI 会话中连续读取全部拼图与文案，一次性用大白话输出：
     1) forensic_data（报告 / 视频分析 / 故事还原 / 时间线 / 关系图谱）
-    2) framework（大白话变量槽骨架 + 适用标签 + 视角变体）
+    2) framework（大白话变量槽骨架 + 大类归属 + 二级驱动 + 适用标签 + 视角变体）
     """
     valid_imgs = [p for p in (image_paths or []) if p and os.path.isfile(p)]
     if progress_cb:
@@ -1011,13 +1107,16 @@ def run_cli_combined_pipeline(
 
     forensic_sys = get_prompt("story_forensic_system", FORENSIC_JUBEN_SYSTEM_PROMPT)
     plain_rules = get_prompt("story_plain_speech_rules", PLAIN_SPEECH_FRAMEWORK_RULES)
+    domain_hint = _build_domain_classification_hint(available_domains, domain_override)
     combined_prompt = f"""{forensic_sys}
 
 {plain_rules}
 
 你现在作为本地多模态智能体，将在同一次会话中一步到位完成以下两项任务，减少重复启动开销：
 - 任务 A（`forensic_data`）：完成逐秒拉片分析，严格输出 "报告"、"视频分析"、"故事还原"、"时间线"、"关系图谱" 五个键；
-- 任务 B（`framework`）：基于任务 A 的时间线、视角、色调与转折点，用大白话抽离 4~8 个可跨题材复用的变量槽位（用 `{{重要场合}}`、`{{被看轻的人}}`、`{{寒酸细节}}` 等大白话占位符替代具体职业/人物/道具）、适用场景标签与 2~3 个视角变体。
+- 任务 B（`framework`）：基于任务 A 的时间线、视角、色调与转折点，用大白话抽离 4~8 个可跨题材复用的变量槽位（用 `{{重要场合}}`、`{{被看轻的人}}`、`{{寒酸细节}}` 等大白话占位符替代具体职业/人物/道具）、大类归属与二级驱动、适用场景标签与 2~3 个视角变体。
+
+{domain_hint}
 
 {story_input}
 
@@ -1026,6 +1125,8 @@ def run_cli_combined_pipeline(
   "forensic_data": {FORENSIC_JUBEN_JSON_SCHEMA},
   "framework": {{
     "title": "直白顺口的框架名称（10~20字，不要用‘XX式XX骨架’）",
+    "domain": "所属大类id（如 story / business / knowledge / commentary）",
+    "drive_tag": "最匹配的二级驱动标签",
     "use_case_tags": ["情感故事", "AI漫剧"],
     "core_engine": "一句大白话点透这片凭什么让人看下去（别写‘认知引擎/伦理反杀’）",
     "emotion_arc": "观众情绪变化（用 → 连接，如：看不过眼生气 → 替弱者憋屈 → 一句话翻盘解气 → 看哭）",
@@ -1062,7 +1163,13 @@ def run_cli_combined_pipeline(
     parsed = _extract_json_block(raw_resp)
     forensic_data = _extract_forensic_dict(parsed)
     fw_node = parsed.get("framework") if isinstance(parsed.get("framework"), dict) else parsed
-    return _normalize_framework_payload(fw_node, forensic_data)
+    return _normalize_framework_payload(
+        fw_node,
+        forensic_data,
+        domain_override=domain_override,
+        drive_tag_override=drive_tag_override,
+        available_domains=available_domains,
+    )
 
 
 def extract_framework_pipeline(
@@ -1072,11 +1179,14 @@ def extract_framework_pipeline(
     cfg: dict,
     progress_cb: Optional[Callable[[str, int], None]] = None,
     model_override: Optional[str] = None,
+    domain_override: str = "auto",
+    drive_tag_override: str = "",
+    available_domains: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
-    爆款拉片拆解总管线（同步产出法证报告 + 槽位骨架 + 一卡双层素材）：
-    - 本地 CLI (agy / codex / cli)：单次会话合并执行，内部读取全部拼图一次输出 3 大产物；
-    - OpenAI API：稳定分批识图（<=10张/批）法证拉片 -> 抽离骨架与一卡双层素材（两段式）。
+    爆款拉片拆解总管线（同步产出法证报告 + 槽位骨架 + 大类归属）：
+    - 本地 CLI (agy / codex / cli)：单次会话合并执行，内部读取全部拼图一次输出；
+    - OpenAI API：稳定分批识图（<=10张/批）法证拉片 -> 抽离骨架（两段式）。
     """
     if engine in ("agy", "codex", "cli"):
         return run_cli_combined_pipeline(
@@ -1086,6 +1196,9 @@ def extract_framework_pipeline(
             cfg=cfg,
             progress_cb=progress_cb,
             model_override=model_override,
+            domain_override=domain_override,
+            drive_tag_override=drive_tag_override,
+            available_domains=available_domains,
         )
 
     forensic_data = run_forensic_analysis(
@@ -1103,7 +1216,18 @@ def extract_framework_pipeline(
         cfg=cfg,
         progress_cb=progress_cb,
         model_override=model_override,
+        domain_override=domain_override,
+        drive_tag_override=drive_tag_override,
+        available_domains=available_domains,
     )
+
+
+def _pick_drive_tag(raw_tag: Any, explicit_tag: str, ctx: Dict[str, Any]) -> str:
+    val = (explicit_tag or "").strip() or str(raw_tag or "").strip()
+    if val:
+        return val
+    tags = ctx.get("drive_tags") or []
+    return str(tags[0]) if tags else ""
 
 
 def organize_material_with_ai(
@@ -1111,36 +1235,416 @@ def organize_material_with_ai(
     engine: str,
     cfg: dict,
     model_override: Optional[str] = None,
+    domain_pack: Optional[Dict[str, Any]] = None,
+    drive_tag: str = "",
+    mode: str = "seed",
+    existing_motifs: Optional[List[Dict[str, Any]]] = None,
+    available_domains: Optional[List[Dict[str, Any]]] = None,
+    allowed_domains: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """将用户投喂的任意外部语料（长文/新闻/热评/经历）浓缩为 150~300 字【最小因果故事种子】+ 5 维要素"""
+    """
+    将用户投喂的任意外部语料按指定大类（故事/商业/知识/锐评/自定义）进行 AI 提炼：
+    - mode="detail_only"：轻量单轮模式（专用于口播快车道），只抽 1~2 条步骤/提示词/硬数字/金句弹药（asset_kind="detail"），不跑母题脱壳；
+    - mode="split_motif_details"：两轮独立 LLM 拆解——第 1 轮只做守门判定 + 实操细节抽离（不通过直接 skip 省第 2 轮）；
+      第 2 轮基于第 1 轮细节与同大类已有母题，严格做母题脱壳抽象与分流（detail_only / attach_existing / new_motif）。
+    - mode="seed"：浓缩为 1 条 100~220 字大白话成品种子（seed）+ 要素
+    """
+    ctx = _resolve_prompt_domain_ctx(domain_pack)
+    dom_id = ctx["id"]
+    dom_name = ctx["name"]
+    drive_label = ctx["drive_label"]
+    drive_hint = (drive_tag or "").strip() or ctx["drive_tags_str"]
+    guidelines_block = f"\n【{dom_name}领域专属提炼规范】\n{ctx['ai_guidelines']}" if ctx["ai_guidelines"] else ""
+    mode_norm = (mode or "seed").strip().lower()
+
+    if mode_norm == "detail_only":
+        clean_raw = (raw_text or "").strip()
+        if not clean_raw:
+            return {
+                "mode": "detail_only",
+                "decision": "skip",
+                "skip_reason": "输入正文为空",
+                "detected_domain": dom_id,
+                "existing_motif_id": 0,
+                "motif": None,
+                "details": [],
+                "rounds_executed": 1,
+            }
+        sys_p = get_prompt("story_extract_details_gate", DEFAULT_EXTRACT_DETAILS_GATE_PROMPT)
+        user_p = f"""当前任务：口播干货/商业/观点轻量化「存实操弹药」（单轮直出，不总结母题、不因缺少3年母题而拒绝收录）。
+所属大类：【{dom_name}】（{dom_id}）{guidelines_block}
+
+请从下列语料里提炼 1~2 条以后写口播稿能直接拿来当论据、步骤或对比数据的实操弹药（如具体操作步骤、提示词配方、真实成本/收益数字、踩坑事实、神比喻原话）：
+- 标题用微信聊天白话（6~20字），`summary` 留空 `""`；
+- 禁止 PPT 黑话，忠于原文数字和原话。
+
+原文语料：
+{clean_raw}
+
+严格返回如下 JSON：
+{{
+  "detected_domain": "{dom_id}",
+  "details": [
+    {{
+      "title": "6~20字大白话点明这个实操步骤 / 硬数字 / 原话金句",
+      "drive_tag": "从【{ctx['drive_tags_str']}】选1个最贴切的",
+      "summary": "",
+      "content": "25~120字大白话：完整保留原文操作步骤、工具名/参数、成本收益数字或一字不改原话",
+      "tags": ["1~2个短标签"],
+      "elements": {{
+        "characters": [],
+        "settings": [],
+        "props": ["只填原文真实存在的工具/物件/数字，没有留[]"],
+        "conflicts": [],
+        "quotes": ["只填原文原话，没有留[]"]
+      }}
+    }}
+  ]
+}}"""
+        raw_resp = _run_llm(engine, cfg, sys_p, user_p, expect_json=True, model_override=model_override)
+        parsed = _extract_json_block(raw_resp) if isinstance(raw_resp, str) else {}
+        if not isinstance(parsed, dict):
+            parsed = {}
+
+        doms_for_prompt = available_domains or BUILTIN_DOMAINS
+        dom_pack_map = {d["id"]: d for d in doms_for_prompt if d.get("id")}
+        detected_dom = str(parsed.get("detected_domain") or dom_id).strip().lower()
+        effective_dom_pack = dom_pack_map.get(detected_dom) or domain_pack
+        eff_ctx = _resolve_prompt_domain_ctx(effective_dom_pack)
+        eff_dom_id = eff_ctx["id"] or dom_id
+        eff_dom_name = eff_ctx["name"] or dom_name
+
+        default_det_drive = _pick_drive_tag("", drive_tag, eff_ctx)
+        details_out: List[Dict[str, Any]] = []
+        for det in (parsed.get("details") or [])[:2]:
+            if not isinstance(det, dict):
+                continue
+            d_title = str(det.get("title") or "").strip()
+            d_content = str(det.get("content") or "").strip()
+            if not d_title and not d_content:
+                continue
+            d_tags = det.get("tags") or []
+            if isinstance(d_tags, str):
+                d_tags = [x.strip() for x in re.split(r"[,，、/\s]+", d_tags) if x.strip()]
+            details_out.append(
+                {
+                    "title": d_title or d_content[:20],
+                    "domain": eff_dom_id,
+                    "drive_tag": _pick_drive_tag(det.get("drive_tag"), default_det_drive, eff_ctx),
+                    "asset_kind": "detail",
+                    "material_type": "snippet",
+                    "granularity": "snippet",
+                    "tags": [str(x).strip() for x in d_tags if str(x).strip()][:2] or [eff_dom_name],
+                    "summary": "",
+                    "content": d_content or d_title,
+                    "emotion_tone": "",
+                    "motif_meta": {},
+                    "elements": _normalize_elements(det.get("elements")),
+                }
+            )
+
+        if not details_out:
+            first_line = next((ln.strip() for ln in clean_raw.splitlines() if ln.strip()), clean_raw)[:24]
+            details_out.append(
+                {
+                    "title": first_line,
+                    "domain": eff_dom_id,
+                    "drive_tag": default_det_drive,
+                    "asset_kind": "detail",
+                    "material_type": "snippet",
+                    "granularity": "snippet",
+                    "tags": [eff_dom_name],
+                    "summary": "",
+                    "content": clean_raw[:240],
+                    "emotion_tone": "",
+                    "motif_meta": {},
+                    "elements": {k: [] for k in ELEMENT_KEYS},
+                }
+            )
+
+        return {
+            "mode": "detail_only",
+            "decision": "detail_only",
+            "skip_reason": "",
+            "detected_domain": eff_dom_id,
+            "existing_motif_id": 0,
+            "motif": None,
+            "details": details_out,
+            "rounds_executed": 1,
+        }
+
+    if mode_norm == "split_motif_details":
+        doms_for_prompt = available_domains or BUILTIN_DOMAINS
+        dom_pack_map = {d["id"]: d for d in doms_for_prompt if d.get("id")}
+        dom_lines = "\n".join(
+            f"- {d['id']}（{d['name']}）：{d.get('drive_label', '驱动标签')}候选 [{' / '.join(d.get('drive_tags') or [])}]"
+            for d in doms_for_prompt
+        )
+        allowed_set = [str(x).strip().lower() for x in (allowed_domains or []) if str(x).strip()]
+        allowed_block = (
+            f"\n【允许自动入库的关注大类白名单】{', '.join(allowed_set)}（若语料真实内容不属于这些大类，必须直接返回 keep=false，严禁硬塞进其他大类）"
+            if allowed_set
+            else ""
+        )
+
+        # ---------- 第 1 轮：守门员 + 真实细节抽离（不总结母题） ----------
+        round1_sys = get_prompt("story_extract_details_gate", DEFAULT_EXTRACT_DETAILS_GATE_PROMPT)
+        round1_user = f"""当前预设大类：【{dom_name}】（{dom_id}）｜ 如语料实际属于其他大类，请按真实内容如实填入 detected_domain{allowed_block}
+
+可选大类与驱动标签参考：
+{dom_lines}{guidelines_block}
+
+正反示例参考（第1轮只抽具体细节，不总结母题）：
+- ❌ 原文只有“离开地球前必看20部电影”没实质内容 -> keep=false, skip_reason="纯引流标题党，没有具体片单和可用干货", details=[]
+- ❌ 原文只是“某某公司发布了XX新模型支持抠图” -> keep=false, skip_reason="纯产品发版快讯，既无故事也无具体实操步骤或数字对比", details=[]
+- ✅ 故事细节反梗概：不拆“开头/中段/结局三段剧透”，只抽：1) 动作巧思：菜店老板收下画纸还认真找真钱，把施舍变体面交易；2) 给台阶原话：“你给我的可以在我这儿买；我找你的，外面也能用”；3) 格局金句：“你不是他儿子，我也不是他爹，他花的钱是他自己花的”。
+- ✅ 细节去术语 ❌ 1091元克价破千的心理锚点 -> ✅ 金饰涨到1091元一克，买三金贵出几千块
+
+待评估与抽细节的完整语料：
+{raw_text.strip()}
+
+严格返回如下合法 JSON：
+{{
+  "keep": true,
+  "skip_reason": "若 keep=false，用15~30字写清淘汰原因（否则留空）",
+  "detected_domain": "该内容实际最匹配的大类 id（如 story / business / knowledge / commentary）",
+  "core_gist": "20~50字微信聊天大白话：用一句话说清这段内容到底讲了什么事实/事迹/做法（供下一轮母题判定）",
+  "details": [
+    {{
+      "title": "6~20字大白话点明这个巧思动作 / 原话金句 / 硬数字 / 实操步骤 / 误会引信（禁止开头/中段/结局分段剧透）",
+      "drive_tag": "从所属大类驱动标签选1个最贴切的",
+      "summary": "",
+      "content": "25~100字大白话：原文里的动作设计、一字不改原话、真实数字或具体操作步骤，不编造、不凑数",
+      "tags": ["1个短标签"],
+      "elements": {{
+        "characters": [],
+        "settings": [],
+        "props": ["只填原文里真的有的物件/工具/数字，没有就留[]"],
+        "conflicts": [],
+        "quotes": ["只填原文原话，没有就留[]"]
+      }}
+    }}
+  ]
+}}"""
+
+        raw_r1 = _run_llm(engine, cfg, round1_sys, round1_user, expect_json=True, model_override=model_override)
+        parsed_r1 = _extract_json_block(raw_r1) if isinstance(raw_r1, str) else {}
+        if not isinstance(parsed_r1, dict):
+            parsed_r1 = {}
+
+        keep_flag = parsed_r1.get("keep")
+        if keep_flag is None:
+            keep_flag = bool(parsed_r1.get("details"))
+        skip_reason = str(parsed_r1.get("skip_reason") or "").strip()
+
+        detected_dom = str(parsed_r1.get("detected_domain") or "").strip().lower()
+        effective_dom_pack = dom_pack_map.get(detected_dom) or domain_pack
+        eff_ctx = _resolve_prompt_domain_ctx(effective_dom_pack)
+        eff_dom_id = eff_ctx["id"]
+        eff_dom_name = eff_ctx["name"]
+        eff_ms = eff_ctx["motif_schema"]
+
+        if allowed_set and eff_dom_id not in allowed_set:
+            keep_flag = False
+            if not skip_reason:
+                skip_reason = f"实际属于「{eff_dom_name}」，不在当前关注大类内"
+
+        raw_details = parsed_r1.get("details") if isinstance(parsed_r1.get("details"), list) else []
+        default_det_drive = _pick_drive_tag("", drive_tag, eff_ctx)
+        details_out: List[Dict[str, Any]] = []
+        for det in raw_details[:3]:
+            if not isinstance(det, dict):
+                continue
+            d_title = str(det.get("title") or "").strip()
+            d_content = str(det.get("content") or "").strip()
+            if not d_title and not d_content:
+                continue
+            d_tags = det.get("tags") or []
+            if isinstance(d_tags, str):
+                d_tags = [x.strip() for x in re.split(r"[,，、/\s]+", d_tags) if x.strip()]
+            d_drive = _pick_drive_tag(det.get("drive_tag"), default_det_drive, eff_ctx)
+            details_out.append(
+                {
+                    "title": d_title or d_content[:20],
+                    "domain": eff_dom_id,
+                    "drive_tag": d_drive,
+                    "asset_kind": "detail",
+                    "material_type": "snippet",
+                    "granularity": "snippet",
+                    "tags": [str(x).strip() for x in d_tags if str(x).strip()][:2] or [eff_dom_name],
+                    "summary": "",
+                    "content": d_content or d_title,
+                    "emotion_tone": "",
+                    "motif_meta": {},
+                    "elements": _normalize_elements(det.get("elements")),
+                }
+            )
+
+        if not keep_flag or not details_out:
+            return {
+                "mode": "split_motif_details",
+                "decision": "skip",
+                "skip_reason": skip_reason or "内容缺少可复用套路与具体可用细节，第1轮守门已跳过",
+                "detected_domain": eff_dom_id,
+                "existing_motif_id": 0,
+                "motif": None,
+                "details": [],
+                "rounds_executed": 1,
+            }
+
+        # ---------- 第 2 轮：母题脱壳判定与归属分流（不抽细节） ----------
+        motif_list = existing_motifs or []
+        same_dom_motifs = [m for m in motif_list if (m.get("domain") or "story") == eff_dom_id]
+        other_motifs = [m for m in motif_list if (m.get("domain") or "story") != eff_dom_id]
+        prioritized_motifs = (same_dom_motifs + other_motifs)[:45]
+        if prioritized_motifs:
+            motif_lines = "\n".join(
+                f"- ID={m['id']} [{m.get('domain', 'story')}] {m.get('title', '')}"
+                + (f"（{m['summary'][:36]}）" if m.get("summary") else "")
+                for m in prioritized_motifs
+            )
+        else:
+            motif_lines = "（当前库里暂无已有母题）"
+
+        details_brief = "\n".join(
+            f"- {idx}. {d['title']}：{d['content']}" for idx, d in enumerate(details_out, 1)
+        )
+        core_gist = str(parsed_r1.get("core_gist") or "").strip() or details_out[0]["content"]
+        eff_guidelines = (
+            f"\n【{eff_dom_name}领域母题规范】\n{eff_ctx['ai_guidelines']}"
+            if eff_ctx.get("ai_guidelines")
+            else ""
+        )
+
+        round2_sys = get_prompt("story_classify_motif_route", DEFAULT_CLASSIFY_MOTIF_ROUTE_PROMPT)
+        round2_user = f"""已判定所属大类：【{eff_dom_name}】（{eff_dom_id}）
+可选驱动标签：[{' / '.join(eff_ctx.get('drive_tags') or [])}]{eff_guidelines}
+
+【第 1 轮提炼结果】
+- 原文核心：{core_gist}
+- 已抽取细节：
+{details_brief}
+
+【原文本参考片段】
+{raw_text.strip()[:1500]}
+
+【库里已有母题清单（同类套路优先挂进已有 ID，不要重复建母题）】
+{motif_lines}
+
+母题脱壳与分流示例：
+- ✅ 仅具体工具版本参数 / 当天行情价（会过期，不建母题） -> decision="detail_only", existing_motif_id=0, motif=null
+- ✅ 库里已有等价套路 -> decision="attach_existing", existing_motif_id=<已有ID>, motif=null
+- ✅ 故事母题彻底脱壳（含对立/温暖）：title="善意串通：把施舍伪装成体面交易"，side_a="坚持按体面规矩办事、绝不肯白拿施舍的执念方"，side_b="看穿真相但不戳破，暗中配合把假戏演成真交易的好心人"，engine="第三者不知情跳出来质疑占便宜，反手揭开对方已默默配合很久"，content="适合养老记忆衰退、贫困助学、职场护短等3个以上题材，靠一个合理动作替弱者守住尊严。"
+- ✅ 无对立治愈/蜕变型母题：title="快撑不住时，被身边平常小事悄悄接住"，side_a="主角独自硬扛压力快崩溃，忍着不开口求助"，side_b="亲友/陌生人没讲大道理，顺手用一顿饭或留一把椅子替他撑腰"，engine="全程无需坏人，靠不声张的体贴让观众看哭"，content="适合独居打工人、跨代际温情、邻里互助题材，不靠吵架照样催泪。"
+
+请严格返回合法 JSON：
+{{
+  "decision": "detail_only | attach_existing | new_motif",
+  "existing_motif_id": 0,
+  "motif": {{
+    "title": "8~18字彻底脱壳、3年不过期的大白话通用套路名（绝不出现具体人名/职业/道具/软件版本号）",
+    "drive_tag": "从【{eff_ctx['drive_tags_str']}】选1个最贴切的",
+    "summary": "25字以内脱壳版一句话核心（同样严禁出现具体人名道具版本号）",
+    "content": "80字以内，用大白话写清起手、变化和能直接套写哪 3 个别的新场景（支持治愈/蜕变/揭秘/对立任一，严禁复述原片剧情）",
+    "tags": ["1~2个短标签"],
+    "motif_meta": {{
+      "side_a": "{eff_ms['side_a_label']}（25字以内脱壳版通用描述，严禁原片人名道具）",
+      "side_b": "{eff_ms['side_b_label']}（25字以内脱壳版通用描述，严禁原片人名道具）",
+      "engine": "{eff_ms['engine_label']}（25字以内脱壳版情感或价值落点，严禁硬编反派）"
+    }}
+  }}
+}}"""
+
+        raw_r2 = _run_llm(engine, cfg, round2_sys, round2_user, expect_json=True, model_override=model_override)
+        parsed_r2 = _extract_json_block(raw_r2) if isinstance(raw_r2, str) else {}
+        if not isinstance(parsed_r2, dict):
+            parsed_r2 = {}
+
+        raw_decision = str(parsed_r2.get("decision") or "").strip().lower()
+        existing_motif_id = 0
+        try:
+            existing_motif_id = int(parsed_r2.get("existing_motif_id") or 0)
+        except Exception:
+            existing_motif_id = 0
+        valid_motif_ids = {int(m["id"]) for m in motif_list if m.get("id")}
+
+        raw_motif = parsed_r2.get("motif") if isinstance(parsed_r2.get("motif"), dict) else None
+        if raw_decision not in ("detail_only", "attach_existing", "new_motif"):
+            if existing_motif_id > 0:
+                raw_decision = "attach_existing"
+            elif raw_motif and str(raw_motif.get("title") or "").strip():
+                raw_decision = "new_motif"
+            else:
+                raw_decision = "detail_only"
+
+        motif_obj: Optional[Dict[str, Any]] = None
+        if raw_decision == "new_motif" and raw_motif and str(raw_motif.get("title") or "").strip():
+            m_tags = raw_motif.get("tags") or []
+            if isinstance(m_tags, str):
+                m_tags = [x.strip() for x in re.split(r"[,，、/\s]+", m_tags) if x.strip()]
+            motif_drive = _pick_drive_tag(raw_motif.get("drive_tag"), drive_tag, eff_ctx)
+            motif_obj = {
+                "title": str(raw_motif.get("title") or "").strip(),
+                "domain": eff_dom_id,
+                "drive_tag": motif_drive,
+                "asset_kind": "motif",
+                "material_type": "story_seed",
+                "granularity": "story_seed",
+                "tags": [str(x).strip() for x in m_tags if str(x).strip()][:2] or [eff_dom_name],
+                "summary": str(raw_motif.get("summary") or "").strip(),
+                "content": str(raw_motif.get("content") or "").strip() or str(raw_motif.get("summary") or "").strip(),
+                "emotion_tone": "",
+                "motif_meta": _normalize_motif_meta(raw_motif.get("motif_meta")),
+                "elements": {k: [] for k in ELEMENT_KEYS},
+            }
+
+        if raw_decision == "attach_existing":
+            if existing_motif_id <= 0 or (valid_motif_ids and existing_motif_id not in valid_motif_ids):
+                existing_motif_id = 0
+                raw_decision = "new_motif" if motif_obj else "detail_only"
+        elif raw_decision == "new_motif" and not motif_obj:
+            raw_decision = "detail_only"
+
+        result_payload: Dict[str, Any] = {
+            "mode": "split_motif_details",
+            "decision": raw_decision,
+            "skip_reason": "",
+            "detected_domain": eff_dom_id,
+            "existing_motif_id": existing_motif_id if raw_decision == "attach_existing" else 0,
+            "motif": motif_obj,
+            "details": details_out,
+            "rounds_executed": 2,
+        }
+        if motif_obj:
+            result_payload.update(motif_obj)
+        return result_payload
+
     system_prompt = get_prompt(
         "story_organize_seed",
         (
-            "你是短视频故事编辑与故事种子提炼专家。我们采用【最小因果故事种子（Story Seed）】管理素材：\n"
-            "不管输入是几千字长文、社会新闻、评论区真实故事还是简短灵感，严禁拆成没有前因后果的零散碎片，也不要保留冗余口水话。\n"
-            "请将其浓缩成 150~300 字带完整因果链的事件卡（`content`），结构必须包含：\n"
-            "1) 人物关系与反差处境；2) 完整【起→压→转】3 步因果线；3) 1 个具象触发物/动作；4) 1~2 句有血肉的原声口语台词。\n"
-            "material_type 统一输出 \"story_seed\"。必须严格输出合法 JSON。"
+            "你是短视频实战编剧。不管输入是长文、新闻还是评论，请去掉水话，用大白话整理成 100~220 字能直接拿来拍/讲的素材种子。\n"
+            "严禁“错配、滤镜、赋能、底层逻辑、认知落差、情绪闭环”等 PPT 公文词和作文点评腔。\n"
+            "只保留原文真实的精确数字、具体物件、场景细节和原话金句。严格输出合法 JSON。"
         ),
     )
-    user_prompt = f"""请将以下原始语料浓缩为 150~300 字的【最小因果故事种子】：
+    user_prompt = f"""所属大类：【{dom_name}】（{dom_id}）
+可选{drive_label}：{drive_hint}{guidelines_block}
+
+请将以下语料用大白话整理成 100~220 字直接可用的素材种子：
 
 {raw_text.strip()}
 
-严格返回如下 JSON 格式：
+严格返回如下 JSON 格式（elements 中原文没有的项留 []，不要硬凑）：
 {{
-  "title": "故事种子标题（10~22字，概括人物反差与核心事件）",
+  "title": "10~20字直白标题（一眼看懂反差）",
+  "drive_tag": "从【{ctx['drive_tags_str']}】选1个最贴切的",
   "material_type": "story_seed",
-  "tags": ["适用标签1", "适用标签2", "适用标签3"],
-  "summary": "一句话反差钩子（35字以内）",
-  "content": "150~300字完整因果故事种子：写清【起因与人物关系】→【隐情/尴尬阻碍】→【触发道具/动作与破局反转】→【情绪落点与原声台词】",
-  "emotion_tone": "情绪基调（如：酸楚逆袭 / 温暖治愈 / 反转爽感）",
+  "tags": ["1~2个短标签"],
+  "summary": "25字以内大白话一句话看点",
+  "content": "100~220字大白话完整叙事/干货脉络（保留具体数字、物件与原话，不写公文套话）",
+  "emotion_tone": "",
   "elements": {{
-    "characters": ["人物1（身份/处境）", "人物2与人物1的关系张力"],
-    "settings": ["核心场景与氛围"],
-    "props": ["具象触发物/信物道具"],
-    "conflicts": ["因果冲突节点（起因→压抑→反转）"],
-    "quotes": ["1~2句自然口语台词/金句"]
+{ctx['elem_lines']}
   }}
 }}"""
     raw_resp = _run_llm(engine, cfg, system_prompt, user_prompt, expect_json=True, model_override=model_override)
@@ -1149,14 +1653,20 @@ def organize_material_with_ai(
     tags = parsed.get("tags") or []
     if isinstance(tags, str):
         tags = [x.strip() for x in re.split(r"[,，、/\s]+", tags) if x.strip()]
+    final_drive = _pick_drive_tag(parsed.get("drive_tag"), drive_tag, ctx)
     return {
-        "title": str(parsed.get("title") or raw_text.strip()[:24]).strip(),
+        "mode": "seed",
+        "title": str(parsed.get("title") or raw_text.strip()[:22]).strip(),
+        "domain": dom_id,
+        "drive_tag": final_drive,
+        "asset_kind": "seed",
         "material_type": mtype,
         "granularity": mtype,
-        "tags": [str(x).strip() for x in tags if str(x).strip()],
+        "tags": [str(x).strip() for x in tags if str(x).strip()][:2] or [dom_name],
         "summary": str(parsed.get("summary") or "").strip(),
         "content": str(parsed.get("content") or raw_text.strip()).strip(),
         "emotion_tone": str(parsed.get("emotion_tone") or "").strip(),
+        "motif_meta": {},
         "elements": _normalize_elements(parsed.get("elements")),
     }
 
@@ -1170,14 +1680,24 @@ def brainstorm_story_seeds_with_ai(
     engine: str,
     cfg: dict,
     model_override: Optional[str] = None,
+    domain_pack: Optional[Dict[str, Any]] = None,
+    drive_tag: str = "",
+    asset_kind: str = "seed",
 ) -> List[Dict[str, Any]]:
     """
-    AI 反向批量生成原创故事种子（150~300 字最小因果事件卡）：
-    可结合选定爆款框架的情绪结构（仅结构，严禁抄原片职业道具）、账号定位与近期全网热点。
+    AI 反向批量生成原创素材（支持生成完整因果种子 `seed` 或可复用抽象母题 `motif`）：
+    可结合选定大类规范、驱动标签、爆款框架情绪曲线、账号定位与近期全网热点。
     """
     target_n = max(1, min(8, int(count or 5)))
+    ctx = _resolve_prompt_domain_ctx(domain_pack)
+    dom_id = ctx["id"]
+    dom_name = ctx["name"]
+    kind_norm = "motif" if (asset_kind or "").strip().lower() == "motif" else "seed"
+    ms = ctx["motif_schema"]
+    drive_hint = (drive_tag or "").strip() or ctx["drive_tags_str"]
+    guidelines_block = f"\n【{dom_name}领域生成规范】\n{ctx['ai_guidelines']}" if ctx["ai_guidelines"] else ""
 
-    fw_block = "（未限定框架，请自由选择最易爆款的短剧反差结构）"
+    fw_block = "（未限定框架，请自由选择该领域最易出爆款的认知/情绪反差结构）"
     if framework:
         abstract_slots = [
             f"- {s.get('slot_name', '')}: {s.get('abstract_structure', '')}"
@@ -1185,7 +1705,7 @@ def brainstorm_story_seeds_with_ai(
         ]
         fw_block = (
             f"参照爆款框架：《{framework.get('title')}》\n"
-            f"底层情绪引擎：{framework.get('core_engine')}\n"
+            f"底层引擎：{framework.get('core_engine')}\n"
             f"情绪曲线：{framework.get('emotion_arc')}\n"
             f"抽象结构槽位：\n" + "\n".join(abstract_slots)
         )
@@ -1206,45 +1726,80 @@ def brainstorm_story_seeds_with_ai(
         ]
         hot_block = "\n【可借势的近期全网热点灵感】\n" + "\n".join(hot_lines)
 
-    system_prompt = get_prompt(
-        "story_brainstorm_seeds",
-        (
-            "你是顶级短视频与 AI 漫剧原创策划总监。你的任务是批量产出【150~300 字最小因果故事种子（Story Seeds）】。\n"
-            "严格遵守：\n"
-            "1. 每个种子必须具备完整前因后果（人物关系反差 + 起因/隐情阻碍 + 具体道具/动作触发 + 反转落点 + 1~2句真实口语台词），拒绝空洞口号或零散词句；\n"
-            "2. 如果参考了爆款框架，只能借用其情绪曲线和抽象关系结构，严禁复刻原片职业、具体物品与原台词；\n"
-            "3. 生成的多个种子之间必须跨越不同行业、家庭/职场/校园/街头关系与矛盾切口，绝不雷同；\n"
-            "4. 必须严格输出合法 JSON 对象。"
-        ),
-    )
+    if kind_norm == "motif":
+        system_prompt = get_prompt(
+            "story_brainstorm_motifs",
+            (
+                "你是顶级内容策略总监与母题库架构师。你的任务是批量设计【可反复复用的抽象母题模具（Motifs）】。\n"
+                "严格遵守：\n"
+                "1. 母题不是一次性故事，不要写死具体姓名或单一品牌，要写清可迁移的矛盾结构、双方立场与反转引擎；\n"
+                "2. 每个母题必须给出清晰的 side_a / side_b / engine 以及配套 5 维元素模板；\n"
+                "3. 生成的多条母题之间切口必须差异化，严禁同义重复；\n"
+                "4. 必须严格输出合法 JSON 对象。"
+            ),
+        )
+        schema_block = f"""{{
+  "seeds": [
+    {{
+      "title": "抽象母题名称（10~22字，去人名/品牌名）",
+      "drive_tag": "从【{ctx['drive_tags_str']}】选一或按指定驱动",
+      "summary": "一句话看点与可复用价值（35字以内）",
+      "content": "120~240字母题拆解说明：如何起局、制造信息差或认知落差、如何换壳套拍到不同垂直场景",
+      "emotion_tone": "基调标签",
+      "tags": ["适用子场景1", "适用子场景2"],
+      "motif_meta": {{
+        "side_a": "{ms['side_a_label']}",
+        "side_b": "{ms['side_b_label']}",
+        "engine": "{ms['engine_label']}"
+      }},
+      "elements": {{
+{ctx['elem_lines']}
+      }}
+    }}
+  ]
+}}"""
+    else:
+        system_prompt = get_prompt(
+            "story_brainstorm_seeds",
+            (
+                "你是顶级短视频内容策划总监。你的任务是批量产出【150~300 字高密度原创种子（Seeds）】。\n"
+                "严格遵守：\n"
+                "1. 每个种子必须具备完整前因后果或严谨论证链（含具象物件/硬数字/误区对比/原声金句），拒绝空洞口号；\n"
+                "2. 如果参考了爆款框架，只能借用其结构与情绪/认知曲线，严禁复刻原片具体案例；\n"
+                "3. 多个种子之间必须跨越不同行业、关系与切口，绝不雷同；\n"
+                "4. 必须严格输出合法 JSON 对象。"
+            ),
+        )
+        schema_block = f"""{{
+  "seeds": [
+    {{
+      "title": "种子标题（10~22字，一眼看懂反差与核心看点）",
+      "drive_tag": "从【{ctx['drive_tags_str']}】选一或按指定驱动",
+      "summary": "一句话看点钩子（35字以内）",
+      "content": "150~300字高密度完整正文：包含起因/切口、关键细节（物件/数字/数据）、反转或破局点、自然口语金句",
+      "emotion_tone": "情绪或表达基调",
+      "tags": ["适用标签1", "适用标签2"],
+      "elements": {{
+{ctx['elem_lines']}
+      }}
+    }}
+  ]
+}}"""
 
-    user_prompt = f"""请一次原创构思 {target_n} 个差异化的故事种子：
+    user_prompt = f"""请一次原创构思 {target_n} 个差异化的【{dom_name}】{'抽象母题模具' if kind_norm == 'motif' else '高密度素材种子'}：
+
+【目标大类与二级驱动】
+大类：{dom_name}（{dom_id}）
+{ctx['drive_label']}方向：{drive_hint}{guidelines_block}
 
 【结构参照】
 {fw_block}{acc_block}{hot_block}
 
 【用户指定题材方向 / 关键词】
-{direction.strip() or '无特定限制，请跨行业、跨人群高反差自由发散（贴近普通人真实生活痛点与尊严/情感共鸣）'}
+{direction.strip() or '无特定限制，请在该大类下跨细分场景自由发散，贴近真实痛点与强反差'}
 
 严格返回如下 JSON：
-{{
-  "seeds": [
-    {{
-      "title": "种子标题（10~22字，一眼看懂人物反差）",
-      "summary": "一句话看点钩子（35字以内）",
-      "content": "150~300字完整因果故事种子：写清起因、阻碍/隐情、触发物与反转落点，含1~2句像真人在说话的口语台词",
-      "emotion_tone": "情绪基调（如：酸楚逆袭 / 暖心破防 / 悬疑反转）",
-      "tags": ["适用标签1", "适用标签2"],
-      "elements": {{
-        "characters": ["主角与关系方（身份+反差设定）"],
-        "settings": ["具体可拍的场景与光影"],
-        "props": ["触发反转的核心道具或动作"],
-        "conflicts": ["前因后果矛盾链"],
-        "quotes": ["1~2句自然口语金句"]
-      }}
-    }}
-  ]
-}}"""
+{schema_block}"""
 
     raw_resp = _run_llm(engine, cfg, system_prompt, user_prompt, expect_json=True, model_override=model_override)
     parsed = _extract_json_block(raw_resp)
@@ -1261,15 +1816,20 @@ def brainstorm_story_seeds_with_ai(
         tags = item.get("tags") or []
         if isinstance(tags, str):
             tags = [x.strip() for x in re.split(r"[,，、/\s]+", tags) if x.strip()]
+        item_drive = _pick_drive_tag(item.get("drive_tag"), drive_tag, ctx)
         out.append(
             {
                 "title": title or content[:22],
+                "domain": dom_id,
+                "drive_tag": item_drive,
+                "asset_kind": kind_norm,
                 "material_type": "story_seed",
                 "granularity": "story_seed",
-                "tags": [str(x).strip() for x in tags if str(x).strip()] or ["原创种子"],
+                "tags": [str(x).strip() for x in tags if str(x).strip()] or [dom_name, "原创"],
                 "summary": str(item.get("summary") or content[:60]).strip(),
                 "content": content,
-                "emotion_tone": str(item.get("emotion_tone") or "").strip(),
+                "emotion_tone": str(item.get("emotion_tone") or item_drive).strip(),
+                "motif_meta": _normalize_motif_meta(item.get("motif_meta")) if kind_norm == "motif" else {},
                 "elements": _normalize_elements(item.get("elements")),
             }
         )
@@ -1282,17 +1842,20 @@ def extract_material_elements_with_ai(
     engine: str,
     cfg: dict,
     model_override: Optional[str] = None,
+    domain_pack: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """仅基于已有素材标题与正文，提炼/刷新 5 维 AI 要素与一句话亮点（不覆盖原正文）"""
+    """仅基于已有素材标题与正文，按所属大类语义提炼/刷新 5 维 AI 要素、二级驱动与一句话亮点"""
+    ctx = _resolve_prompt_domain_ctx(domain_pack)
     system_prompt = get_prompt(
         "story_extract_elements",
         (
-            "你是故事要素提炼专家。请从给定素材正文中精准抽离 5 维可复用要素，并严格输出合法 JSON。\n"
-            "注意保持忠于原文事实与原金句表达，不要凭空捏造原文没有的关键情节。"
+            "你是内容要素提炼专家。请从给定素材正文中按所属大类的 5 维字段精准抽离可复用要素，并严格输出合法 JSON。\n"
+            "注意保持忠于原文事实与原金句/硬数据表达，不要凭空捏造原文没有的关键情节。"
         ),
     )
-    user_prompt = f"""请提炼以下素材的 5 维结构化要素：
+    user_prompt = f"""请按【{ctx['name']}】领域维度提炼以下素材的 5 维结构化要素：
 
+【所属大类】{ctx['name']}（{ctx['drive_label']}候选：{ctx['drive_tags_str']}）
 【标题】{title.strip()}
 【正文】
 {content.strip()}
@@ -1300,14 +1863,11 @@ def extract_material_elements_with_ai(
 严格返回 JSON：
 {{
   "summary": "一句话概括核心看点/反差感（35字以内）",
-  "emotion_tone": "情绪基调（2~8字）",
+  "drive_tag": "从【{ctx['drive_tags_str']}】中选择最贴切的一个",
+  "emotion_tone": "基调（2~8字）",
   "tags": ["适用标签1", "适用标签2"],
   "elements": {{
-    "characters": ["人物及关系要点"],
-    "settings": ["核心场景与氛围"],
-    "props": ["关键信物与道具"],
-    "conflicts": ["冲突与转折桥段"],
-    "quotes": ["原文高光台词或金句"]
+{ctx['elem_lines']}
   }}
 }}"""
     raw_resp = _run_llm(engine, cfg, system_prompt, user_prompt, expect_json=True, model_override=model_override)
@@ -1317,22 +1877,46 @@ def extract_material_elements_with_ai(
         tags = [x.strip() for x in re.split(r"[,，、/\s]+", tags) if x.strip()]
     return {
         "summary": str(parsed.get("summary") or "").strip(),
+        "drive_tag": _pick_drive_tag(parsed.get("drive_tag"), "", ctx),
         "emotion_tone": str(parsed.get("emotion_tone") or "").strip(),
         "tags": [str(x).strip() for x in tags if str(x).strip()],
         "elements": _normalize_elements(parsed.get("elements")),
     }
 
 
-def _format_material_for_fusion(material: Dict[str, Any], role: str) -> str:
-    """按用户为每条素材指定的取材角色，组装喂给 AI 的精准上下文"""
+def _format_material_for_fusion(
+    material: Dict[str, Any],
+    role: str,
+    domain_pack: Optional[Dict[str, Any]] = None,
+) -> str:
+    """按用户为每条素材指定的取材角色与大类语义，组装喂给 AI 的精准上下文"""
+    ctx = _resolve_prompt_domain_ctx(domain_pack)
+    elem_labels = ctx["elem_label_map"]
+    ms = ctx["motif_schema"]
     role_key = role if role in MATERIAL_ROLE_DESCRIPTIONS else "auto_blend"
-    role_desc = MATERIAL_ROLE_DESCRIPTIONS[role_key]
+    role_labels_custom = (domain_pack or {}).get("role_labels") if isinstance(domain_pack, dict) else {}
+    role_desc = (
+        (role_labels_custom.get(role_key) if isinstance(role_labels_custom, dict) else "")
+        or MATERIAL_ROLE_DESCRIPTIONS[role_key]
+    )
+
+    asset_kind = str(material.get("asset_kind") or "seed").strip().lower()
+    kind_cn = {"motif": "母题模具", "detail": "细节零件", "seed": "完整种子"}.get(asset_kind, "素材")
     elems = _normalize_elements(material.get("elements"))
     lines = [
-        f"- 素材《{material.get('title', '')}》 | 粒度: {material.get('material_type', 'full_story')} | 指定用途: 【{role_desc}】"
+        f"- [{kind_cn}]《{material.get('title', '')}》 | 驱动: {material.get('drive_tag') or '-'} | 指定用途: 【{role_desc}】"
     ]
     if material.get("summary"):
         lines.append(f"  核心看点: {material.get('summary')}")
+
+    motif_meta = _normalize_motif_meta(material.get("motif_meta"))
+    if asset_kind == "motif" or any(motif_meta.values()):
+        lines.append(
+            "  母题结构引擎:\n"
+            f"    - {ms['side_a_label']}: {motif_meta.get('side_a') or '—'}\n"
+            f"    - {ms['side_b_label']}: {motif_meta.get('side_b') or '—'}\n"
+            f"    - {ms['engine_label']}: {motif_meta.get('engine') or '—'}"
+        )
 
     role_to_elem_keys = {
         "characters": ["characters", "settings"],
@@ -1345,13 +1929,13 @@ def _format_material_for_fusion(material: Dict[str, Any], role: str) -> str:
         picked = []
         for k in focus_keys:
             if elems.get(k):
-                picked.append(f"{k}: {'; '.join(elems[k])}")
+                picked.append(f"{elem_labels.get(k, k)}: {'; '.join(elems[k])}")
         if picked:
             lines.append("  优先提取维度:\n    " + "\n    ".join(picked))
         if material.get("content"):
             lines.append(f"  原文参考（仅作语境理解，严禁越界照搬其他维度）: {material.get('content')}")
     else:
-        populated = [f"{k}: {'; '.join(elems[k])}" for k in ELEMENT_KEYS if elems.get(k)]
+        populated = [f"{elem_labels.get(k, k)}: {'; '.join(elems[k])}" for k in ELEMENT_KEYS if elems.get(k)]
         if populated:
             lines.append("  结构化要素:\n    " + "\n    ".join(populated))
         if material.get("content"):
@@ -1370,14 +1954,17 @@ def fuse_outline_with_ai(
     cfg: dict,
     model_override: Optional[str] = None,
     material_roles: Optional[Dict[str, str]] = None,
+    domain_pack: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """将可选爆款框架与多条指定了取材角色的素材融合，生成槽位填空原创改编大纲"""
+    """将可选爆款框架与多条指定了取材角色的母题/细节/种子融合，生成槽位填空原创改编大纲"""
+    ctx = _resolve_prompt_domain_ctx(domain_pack)
     roles_map = material_roles or {}
     mats_text = (
         "\n\n".join(
             _format_material_for_fusion(
                 m,
                 str(roles_map.get(str(m.get("id")), roles_map.get(m.get("id"), "auto_blend")) or "auto_blend"),
+                domain_pack=domain_pack,
             )
             for m in materials
         )
@@ -1389,14 +1976,15 @@ def fuse_outline_with_ai(
         if account_info
         else ""
     )
+    dom_guidelines = f"\n【{ctx['name']}领域创作约束】\n{ctx['ai_guidelines']}" if ctx["ai_guidelines"] else ""
 
     if framework:
         system_prompt = get_prompt(
             "story_fuse_with_framework",
             (
-                "你是顶级短视频与 AI 漫剧编剧。你的任务是【套壳原创 + 多素材按角色拆解重组】：\n"
-                "1. 严格保持指定框架的抽象结构、节奏与情绪转折不动，把原片职业/人物/道具彻底替换成用户选定的新素材与新选题，严禁抄袭原片具体名词与原台词；\n"
-                "2. 严格遵守每条素材指定的【用途角色】（如只取道具、只取冲突、主故事底本等），做到精准嫁接而不生硬拼贴。\n"
+                "你是顶级短视频全品类编剧与策划。你的任务是【套壳原创 + 母题/细节按角色精准组装】：\n"
+                "1. 严格保持指定框架的抽象结构、节奏与转折不动，把原片案例彻底替换成用户选定的母题引擎、细节零件与新选题，严禁抄袭原片具体名词与原台词；\n"
+                "2. 严格遵守每条素材指定的【用途角色】（如核心母题模具只借冲突机制、细节只取硬数字/物件/金句等），做到精准嫁接而不生硬拼贴。\n"
                 "请严格返回合法 JSON。"
             ),
         )
@@ -1404,7 +1992,7 @@ def fuse_outline_with_ai(
         fw_block = f"""【选定爆款框架】
 名称：{framework.get('title')}
 底层引擎：{framework.get('core_engine')}
-情绪曲线：{framework.get('emotion_arc')}
+情绪/节奏曲线：{framework.get('emotion_arc')}
 叙事视角选择：{pov_variant or '原版视角'}
 
 【框架抽象槽位清单】
@@ -1415,37 +2003,41 @@ def fuse_outline_with_ai(
         system_prompt = get_prompt(
             "story_fuse_free_mode",
             (
-                "你是顶级短视频与 AI 漫剧编剧。当前为【自由重组模式】（不套用固定框架）：\n"
-                "请结合用户为每条素材指定的【用途角色】与新选题构想，自主设计 5~7 个兼具黄金前3秒钩子、情绪递进、反差转折与闭环余韵的爆款结构槽位，完成原创融合大纲。\n"
+                "你是顶级短视频全品类编剧与策划。当前为【自由重组模式】（不套用固定框架）：\n"
+                "请结合用户为每条素材（母题/细节/种子）指定的【用途角色】与新选题构想，自主设计 5~7 个兼具黄金前3秒钩子、张力递进、反差转折与闭环余韵的爆款结构槽位，完成原创融合大纲。\n"
                 "请严格返回合法 JSON。"
             ),
         )
         fw_block = f"""【重组模式】
-自由重组（不套用固定框架，由 AI 根据素材化学反应自主规划 5~7 个节奏槽位）
+自由重组（不套用固定框架，由 AI 根据母题与细节化学反应自主规划 5~7 个节奏槽位）
 叙事视角要求：{pov_variant or '由 AI 自动选择最有张力的视角'}"""
         slot_req = "（filled_slots 请自主规划 5~7 个高完播率节奏槽位）"
         fallback_title = "自由重组·原创剧本"
 
     user_prompt = f"""请进行融合改编（第一步：槽位大纲设计）：
 
+【所属内容大类】{ctx['name']}（{ctx['id']}）{dom_guidelines}
+
 {fw_block}
 
-【选定故事素材及各自取材角色】
+【选定母题与细节素材及各自取材角色】
 {mats_text}
 
 【用户补充新选题 / 改编要求】
-{custom_idea.strip() or '无额外补充，请充分发挥素材之间的化学反应完成原创融合'}{acc_block}
+{custom_idea.strip() or '无额外补充，请充分发挥母题与细节之间的化学反应完成原创融合'}{acc_block}
+
+【去 AI 味硬要求】若上述母题或素材原文里带有生硬书面腔或 PPT 公文词（如“错配/滤镜/闭环/底层机制”），填充大纲时必须全部转写为日常大白话和真实口语，禁止照抄进大纲。
 
 请输出 JSON 格式{slot_req}：
 {{
   "title": "原创剧本标题（具有点击欲，12~25字）",
-  "outline_summary": "100字以内的故事一句话梗概与核心看点",
+  "outline_summary": "100字以内的一句话梗概与核心看点",
   "filled_slots": [
     {{
       "slot_name": "槽位名称（如 槽1：开局反差钩子）",
       "abstract_structure": "该槽位的抽象功能结构（保留大括号变量）",
-      "new_element": "本次新故事填入的具体人物、事件、道具与金句设计",
-      "visual_notes": "适配 AI 漫剧的画面构图、色调对比与镜头提示"
+      "new_element": "本次填入的具体人物/玩家、核心物件/硬数字、事件/机制与金句设计",
+      "visual_notes": "画面构图、景别节奏或口播图表/提词提示"
     }}
   ]
 }}"""
@@ -1481,8 +2073,10 @@ def generate_script_with_ai(
     engine: str,
     cfg: dict,
     model_override: Optional[str] = None,
+    domain_pack: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """根据已生成的槽位大纲，扩写成纯对白/旁白剧本 或 AI 漫剧分镜剧本（Markdown）"""
+    """根据已生成的槽位大纲，扩写成纯对白故事剧本 / AI 漫剧分镜剧本 / 口播干货逐字稿（Markdown）"""
+    ctx = _resolve_prompt_domain_ctx(domain_pack)
     fmt = (output_format or "comic_storyboard").strip().lower()
     slots_text = json.dumps(fusion.get("filled_slots") or [], ensure_ascii=False, indent=2)
     acc_hint = (
@@ -1501,6 +2095,17 @@ def generate_script_with_ai(
 4. 禁止使用“在这个物欲横流的社会”“然而命运却”等 AI 书面八股腔；
 5. 高光情绪台词必须有层次递进与留白停顿标记（如 `（停顿1秒）`）。""",
         )
+    elif fmt == "talking_head":
+        format_spec = get_prompt(
+            "story_script_format_talking_head",
+            """输出格式要求：【口播干货 / 商业拆解逐字稿（Markdown）】
+1. 顶部给出【主标题】、【推荐封面标题备选 3 个（带数字/反差）】、【预估口播时长】；
+2. 黄金前 3 秒开篇钩子：必须直接抛出反常识认知冲突或硬数字，禁止“大家好今天聊聊”；
+3. 正文按节拍分段标注（如 `### 01 认知反转`、`### 02 账本/机制拆解`、`### 03 神类比点题`），每段附：
+   - **口播逐字稿**：短句为主、节奏紧凑、带重音加粗与呼吸换气停顿 `（停顿）`，保留大白话类比与硬数字；
+   - `[B-roll / 花字贴片提示]`：标明此时屏幕上弹出的关键数据卡片、对比图表或实拍切片；
+4. 结尾给出**不尬的行动收口 + 评论区低门槛站队提问**（撬动自然互动）。""",
+        )
     else:
         format_spec = get_prompt(
             "story_script_format_comic",
@@ -1518,14 +2123,16 @@ def generate_script_with_ai(
     system_prompt = get_prompt(
         "story_script_system",
         (
-            "你是实战派爆款短剧与 AI 漫剧主笔编剧，文风自然、接地气、情绪冲击力强，拒绝说教味和 AI 八股文。"
+            "你是实战派全品类短视频主笔编剧与内容总监，文风自然、接地气、信息密度与情绪冲击力兼备，拒绝说教味、PPT 公文词和 AI 八股文。"
+            "即使大纲或素材里有生硬总结词，写台词与旁白时也必须彻底翻译成普通人聊天的口语和实在例子。"
         ),
     )
-    user_prompt = f"""请将以下已完成槽位填空的原创故事大纲扩写为完整可用成稿：
+    user_prompt = f"""请将以下已完成槽位填空的原创大纲扩写为完整可用成稿：
 
+【所属大类】{ctx['name']}
 【剧本标题】{fusion.get('title')}
-【故事梗概】{fusion.get('outline_summary')}
-【引用框架】{framework.get('title')}（情绪曲线：{framework.get('emotion_arc')}，视角：{fusion.get('pov_variant') or '原版视角'}）
+【核心梗概】{fusion.get('outline_summary')}
+【引用框架】{framework.get('title')}（情绪/节奏曲线：{framework.get('emotion_arc')}，视角：{fusion.get('pov_variant') or '原版视角'}）
 【槽位大纲详情】
 {slots_text}
 {acc_hint}

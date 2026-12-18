@@ -1,129 +1,736 @@
-# 完整的后台外部对接 API 文档
+# 博主蒸馏器 · 系统对外与工作台 API 文档
 
-本文档旨在详尽说明博主蒸馏器系统（FastAPI 后端）暴露出的所有可用 API。此文档既包含用于自动化对接 Codex/定时任务的**底层蒸馏引擎接口**，也包含外部系统用于查询 SQLite 数据库中**对标数据、爆款笔记、思维模型及热搜热点**的查询接口。
+本文档由 `api_docs_catalog.py` 单一数据源生成，覆盖每日精选早报、可插拔赛道、素材工坊、中央选题库、X 海外情报、对标博主、核心蒸馏流、全网热点与任务运维全部最新接口。
 
 默认服务调用地址（Base URL）：`http://192.168.110.30:8899`
 
 ---
 
-## 模块一：核心蒸馏自动化流对接 (Core Distillation Integration)
+## 1. 基础信息与响应规范
 
-此部分接口用于实现 **获取待办 -> 拉取底稿 -> 提交报告/基因库** 的自动化流。
+当前服务地址 `http://192.168.110.30:8899` · 数据格式 `application/json` · 字符编码 `UTF-8`
 
-### 1. 获取待蒸馏博主列表
-扫描并列出所有已经生成了分析底稿、但尚未落盘最终诊断或需要重新诊断的博主任务。
+> [!TIP]
+> 本系统当前主要服务于局域网 / 本机 Docker 与 DSH Desktop 客户端联调，所有 `/api/*` 接口默认免额外 Token 鉴权，直接请求即可。
+
+### 全局约定一览
+
+| 约定项 | 取值 / 格式 | 说明 |
+|---|---|---|
+| 服务基准地址 | http://192.168.110.30:8899 | Web 看板读取当前访问域名，外部默认 http://192.168.110.30:8899 |
+| 请求头 | Content-Type: application/json | POST / PUT / PATCH 提交 JSON 时需携带 |
+| 标准成功包装 | {"status": "success", "data": ...} | 模块路由（早报 / 赛道 / 素材工坊 / X 情报 / 任务日志）统一返回此包装 |
+| 直出业务结构 | [...] 或 {"items": [...], "total": N} | 对标大盘、思维模型及部分兼容接口直接返回数组或对象 |
+| 错误响应格式 | {"detail": "错误原因说明"} | HTTP 400 / 404 / 422 / 500 均返回 FastAPI 标准 detail 描述 |
+| 异步任务模式 | job_id + /api/story-studio/jobs/{job_id} | 视频拉片、蒸馏、热点同步等耗时任务异步返回任务 ID 并写入 task_runs |
+
+### 看板概览与通用返回格式
+
 * **HTTP 方法**：`GET`
-* **接口路径**：`/api/distill/pending_tasks`
-* **响应**：
-```json
-[
-  {
-    "blogger": "小A",
-    "filename": "小A_AI蒸馏任务.md",
-    "filepath": "output/_过程文件/原始素材/小A_AI蒸馏任务.md"
-  }
-]
+* **接口路径**：`/api/dashboard`
+* **接口说明**：快速探测服务存活状态并获取首页核心统计数字（框架数、博主数、已探索赛道数、今日热词数）。
+
+**请求示例：**
+```bash
+curl "http://192.168.110.30:8899/api/dashboard"
 ```
 
-### 2. 获取博主分析底稿正文
-用于拉取指定博主蒸馏任务底稿的完整 Markdown 文本。此内容通常作为大模型分析的 Context（上下文输入）。
-* **HTTP 方法**：`GET`
-* **接口路径**：`/api/distill/pending_tasks/{blogger}/content`
-* **路径参数**：`blogger` (如：`小A`)
-* **响应**：
+**响应格式：**
 ```json
 {
-  "blogger": "小A",
-  "content": "# 小A AI蒸馏底稿\n\n## 爆款笔记列表..."
+  "total_bloggers": 3,
+  "total_notes": 163,
+  "total_knowledge": 41,
+  "total_niches": 5,
+  "today_hotspots": 1730
 }
 ```
 
-### 3. 上传 AI 蒸馏/诊断结果
-大模型提炼完成后，调用此接口将生成的文本数据回传给后端，后端会自动存入 SQLite 主表 `blogger_distilled` 并同步写入规范目录 `output/bloggers/{id}_{safe_name}/`。
-* **HTTP 方法**：`POST`
-* **接口路径**：`/api/distill/upload`
-* **请求头**：`Content-Type: application/json`
-* **请求体 (Body)**：
-  - `blogger` (string, 必填): 博主昵称（如 `小A学财经`，支持规范前缀匹配 `小A`）
-  - `mode` (string, 选填, 默认 `"A"`): `"A"` 为对标模式，`"B"` 为诊断模式
-  - `report_html` (string, 必填): HTML 报告源代码
-  - `skill_md` (string, 必填): 包含排版与口吻规约的 `SKILL.md` 文本（已全面停用 `SOUL.md`）
-  - `is_transcribe` (int, 选填): 是否开启语音转录，`1` 为开启，`0` 为关闭
+- 标准模块成功响应示例：`{"status": "success", "data": {...}}`
+- 标准错误响应示例（HTTP 400/404）：`{"detail": "请先在「选题与成稿库」新建至少 1 个选题池"}`
 
 ---
 
-## 模块二：数据库对标信息查询 (Benchmarking & Database)
+## 2. 每日精选早报与双轨推荐
 
-用于外部调用以快速获取大盘博主生态与核心爆款内容，提供客观的外部对标参照系。
+按内容赛道彻底隔离的「故事拉片轨 / 口播快车道」每日精选早报、动态调权配置、一键送选题库与智能体拆解入库。
 
-### 4. 获取博主大盘列表及对标信息
-获取数据库中所有在监视/对标列表中的博主，包含全网转、评、赞的平均数据指标以及他们最近发布的一条动态摘要。
+> [!TIP]
+> 故事轨（`track=story`）主池锁近 7 天且跨天不冷却，常青老爆款独立隔离；口播轨（`track=talk`）支持直接点击「送进选题库」或轻量存弹药（`detail_only`）。
+
+### 接口速查清单
+
+| 方法 | 接口路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/recommendations/briefing/all` | 一次读取全部已启用赛道早报、domains_meta、1+4 焦点 Bento 与待补全赛道清单 |
+| `GET` | `/api/recommendations/briefing` | 获取或按需生成指定日期与赛道的早报快照（支持 story_window_days） |
+| `POST` | `/api/recommendations/briefing/regenerate` | 强制重刷指定日期与赛道的早报（清该赛道当期已跳过/星标状态） |
+| `POST` | `/api/recommendations/briefing/state` | 原地标记早报卡片状态：pending / starred / done / skipped |
+| `POST` | `/api/recommendations/send-to-topic` | 口播快车道一键送进「中央选题与成稿库」，立即可套博主口吻写终稿 |
+| `GET` | `/api/recommendations/binding-options` | 获取可手动绑定的对标博主、X List 与默认送稿选题池下拉选项 |
+| `POST` | `/api/recommendations/reclassify-cache` | 按需清除近 N 天未锁定 AI 判类缓存，供新增/修改赛道后重新分流 |
+| `GET` | `/api/recommendations/feed` | 底层三源（对标 / 热点 / X 情报）加权与指数时间衰减推荐流 |
+| `GET` | `/api/recommendations/config` | 读取全局及按赛道隔离的权重、绑定源与 L1/L2 自动拆解配额 |
+| `PUT` | `/api/recommendations/config` | 保存单赛道绑定源、权重与开关（自动同步 story_domains 启用状态） |
+| `POST` | `/api/recommendations/ingest` | 单条一键拆母题（text_split）、轻量存弹药（detail_only）或视频拉片（video_extract） |
+| `POST` | `/api/recommendations/auto-run` | 手动触发一轮受每日配额保护的全赛道自动拆解/拉片巡检 |
+
+### 全赛道早报总览（XiaoHu 布局核心接口）
+
 * **HTTP 方法**：`GET`
-* **接口路径**：`/api/bloggers`
-* **响应示例**：
-```json
-[
-  {
-    "id": 1,
-    "name": "某知名博主",
-    "home_url": "https://v.douyin.com/xxx",
-    "total_notes": 128,
-    "video_count": 120,
-    "normal_count": 8,
-    "avg_likes": 15000,
-    "avg_collects": 3200,
-    "avg_comments": 800,
-    "total_likes": 1920000,
-    "total_collects": 409600,
-    "total_comments": 102400,
-    "latest_note_title": "这个冬天你一定要学会的10个穿搭技巧",
-    "latest_note_time": "2026-07-08T10:00:00"
-  }
-]
+* **接口路径**：`/api/recommendations/briefing/all`
+* **接口说明**：一次拉取当天或指定往期所有已启用赛道的早报缓存，返回动态排序顺序 `domains_order`、赛道元数据 `domains_meta`（含 `track` 与 `accent_color`）及顶部 1+4 焦点精选 `hero_items`。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `date` | Query | `string` | 否 | 目标期数日期 `YYYY-MM-DD`，留空默认今天 |
+| `story_window_days` | Query | `integer` | 否 | 故事轨近 N 天滚动窗口（0~90），0 表示沿用类目配置 |
+
+**请求示例：**
+```bash
+curl "http://192.168.110.30:8899/api/recommendations/briefing/all?story_window_days=7"
 ```
 
-### 5. 获取指定博主的爆款笔记
-获取目标博主的笔记列表，默认按点赞量 `likes` 降序排列。可用于外部系统拉取爆款特征以供分析。
-* **HTTP 方法**：`GET`
-* **接口路径**：`/api/bloggers/{name}/notes`
-* **查询参数 (Query)**：
-  - `limit` (int, 选填, 默认 `50`): 返回数据的最大条数
-* **响应示例**：
+**响应格式：**
 ```json
-[
-  {
-    "id": 101,
-    "title": "如何打造氛围感",
-    "desc": "氛围感其实很简单，核心在于光影...",
-    "type": "video",
-    "likes": 88000,
-    "collects": 12000,
-    "comments": 4500,
-    "shares": 3000,
-    "category": "美妆/穿搭",
-    "tags_json": "[\"穿搭\", \"氛围感\"]",
-    "comments_json": "[{\"content\": \"太实用了！\", \"likes\": 200}]",
-    "published_at": "2026-06-25T14:30:00"
+{
+  "status": "success",
+  "data": {
+    "brief_date": "2026-12-17",
+    "is_today": true,
+    "issue_no": 7,
+    "domains_order": ["story", "knowledge", "business", "commentary"],
+    "domains_meta": {
+      "story": {
+        "id": "story",
+        "name": "故事剧情",
+        "description": "情感、家庭、婆媳...",
+        "track": "story",
+        "accent_color": "#9E3B2B",
+        "sort_order": 10,
+        "enabled": true,
+        "is_builtin": true
+      }
+    },
+    "domain_counts": {"story": 1, "knowledge": 11, "business": 9, "commentary": 10},
+    "missing_domains": [],
+    "hero_items": [
+      {
+        "brief_id": "knowledge_actionable_details_C1",
+        "domain": "knowledge",
+        "title": "让 Agent 在画布上实时画稿，出来就是真 HTML",
+        "before_text": "设计师画完再交工程师改代码",
+        "after_text": "直接向 Agent 要稿，画布实时出图并可点评微调",
+        "source": {"item_key": "x:123", "media_url": "/api/x-lists/media-proxy?url=...", "has_transcript": false}
+      }
+    ],
+    "domains": {
+      "story": {
+        "track": "story",
+        "window_days": 7,
+        "cooled_out_count": 0,
+        "benchmark_cases": [],
+        "actionable_details": [],
+        "evergreen_stories": [],
+        "motif_groups": []
+      }
+    }
   }
-]
+}
 ```
 
-### 6. 快捷指令/分享文本录入博主 (Shortcut Add Blogger)
-专门供苹果快捷指令或剪贴板录入工具使用的轻量化博主监控录入接口。接口会自动从传入的原始文本中通过正则表达式提取出 `http` 或 `https` 链接，并在未指定 `name` 时使用 URL 短 ID 自动生成唯一临时名字（以 `未命名_` 开头）。爬虫在首次爬取此博主主页时，会自动检测并解析网页的 ld+json 数据，将博主的真实姓名回填并解决重名冲突。
+- 若 `missing_domains` 非空且 `is_today=true`，前端会对缺失赛道并发补调 `GET /api/recommendations/briefing?domain={dom}` 完成冷启动生成。
+- 所有通过「管理赛道」新建的自定义赛道都会自动出现在 `domains_order` 与 `domains_meta` 中，无需改接口。
+
+### 早报 / 热点 / X 情报一键送进中央选题库
+
+* **HTTP 方法**：`POST`
+* **接口路径**：`/api/recommendations/send-to-topic`
+* **接口说明**：将口播快车道高信号条目直接写入 `my_account_topics`，自动装配 `editorial_brief_json` 6 维卡、大纲与完整原推/正文 `ref_notes`，同时将原早报卡片标记为 `done`。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `account_id` | Body | `integer` | 否 | 目标选题池 ID；传 0 时按赛道默认绑定选题池或最近活跃池兜底 |
+| `title` | Body | `string` | 是 | 选题标题（自动截断至 120 字） |
+| `before_text` | Body | `string` | 否 | 以前/原痛点，自动写入 editorial_brief.pain_point |
+| `after_text` | Body | `string` | 否 | 这样/新解法，自动写入 editorial_brief.solution_value |
+| `source_type` | Body | `string` | 否 | 来源类型：`note` | `benchmark` | `x` | `trend` |
+| `item_id` | Body | `string` | 否 | 原数据库主键（note id / tweet_id / trend id） |
+| `domain` | Body | `string` | 否 | 所属赛道 ID（如 `knowledge`、`business`） |
+| `brief_date` | Body | `string` | 否 | 若从早报卡片发起，传入日期与 `brief_item_id` 可同步更新卡片状态 |
+
+**请求示例：**
+```json
+{
+  "account_id": 0,
+  "title": "不会写代码也能改专属小工具？直接抄现成改款",
+  "before_text": "每天被重复表格拖累，完全不会写代码",
+  "after_text": "搜开源现成小工具，用一句话让 AI 改出你要的模板",
+  "why_today": "X 热议收藏比 4.2%",
+  "source_type": "x",
+  "item_id": "18991234567890",
+  "domain": "knowledge",
+  "brief_date": "2026-12-17",
+  "brief_item_id": "knowledge_actionable_details_C2"
+}
+```
+
+**响应格式：**
+```json
+{
+  "status": "success",
+  "data": {
+    "topic_id": 142,
+    "account_id": 5,
+    "account_name": "AI 认知实操主号",
+    "title": "不会写代码也能改专属小工具？直接抄现成改款"
+  }
+}
+```
+
+### 保存单赛道绑定数据源与推荐参数
+
+* **HTTP 方法**：`PUT`
+* **接口路径**：`/api/recommendations/config`
+* **接口说明**：支持传 `{domain, domain_config}` 做单赛道局部更新，也支持附带 `auto_engine` / `auto_model` 全局调度引擎。绑定的对标博主与 X List 在筛选时将强制锁类（`domain_locked=true`），不走 AI 乱猜。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `domain` | Body | `string` | 否 | 目标赛道 ID（如 `story` / `knowledge` / `custom_xxx`） |
+| `domain_config` | Body | `object` | 否 | 含 `enabled`, `bound_blogger_ids`, `bound_x_list_ids`, `default_topic_account_id`, 三源权重, `freshness_days`, `half_life_days` 等 |
+| `auto_engine` | Body | `string` | 否 | 全局执行 AI 引擎（`auto` / `agy` / `codex` / `openai`） |
+| `auto_model` | Body | `string` | 否 | 全局默认指定模型名，留空使用引擎默认 |
+
+**请求示例：**
+```json
+{
+  "domain": "story",
+  "domain_config": {
+    "enabled": true,
+    "weight_benchmark": 70,
+    "weight_trending": 20,
+    "weight_x": 10,
+    "freshness_days": 7,
+    "half_life_days": 7,
+    "bound_blogger_ids": [1, 3],
+    "bound_x_list_ids": [],
+    "default_topic_account_id": 0
+  }
+}
+```
+
+**响应格式：**
+```json
+{
+  "status": "success",
+  "data": {
+    "auto_engine": "auto",
+    "focus_domains": ["story", "business", "knowledge", "commentary"],
+    "domain_configs": {
+      "story": {"enabled": true, "freshness_days": 7, "bound_blogger_ids": [1, 3]}
+    }
+  }
+}
+```
+
+### 单条情报拆母题 / 存弹药 / 视频抽帧拉片
+
+* **HTTP 方法**：`POST`
+* **接口路径**：`/api/recommendations/ingest`
+* **接口说明**：针对单条对标作品、热点或 X 推文执行结构化入库。`text_split` 走守门判断 + 脱壳母题与细节；`detail_only` 直接单轮提炼硬数字/步骤存入弹药库；`video_extract` 异步拉起视频抽帧拉片任务。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `item_type` | Body | `string` | 是 | 条目类型：`note` | `benchmark` | `trend` | `x` |
+| `item_id` | Body | `string` | 是 | 对应数据库主键 ID |
+| `action` | Body | `string` | 否 | 处理动作：`text_split`（默认） | `detail_only` | `video_extract` |
+| `domain` | Body | `string` | 否 | 目标赛道 ID 或 `auto` |
+
+**请求示例：**
+```json
+{
+  "item_type": "x",
+  "item_id": "18991234567890",
+  "action": "detail_only",
+  "domain": "knowledge"
+}
+```
+
+**响应格式：**
+```json
+{
+  "status": "success",
+  "data": {
+    "status": "success",
+    "mode": "text_split",
+    "decision": "detail_only",
+    "motif": null,
+    "details": [{"id": 88, "title": "3步提示词自动排版参数"}],
+    "details_count": 1
+  }
+}
+```
+
+- 当 `action="video_extract"` 时立即返回异步任务号：`{"mode": "video_extract", "job_id": "..."}`，可通过 `GET /api/story-studio/jobs/{job_id}` 查进度。
+
+### 按需清理 AI 自动判类缓存（重分流用）
+
+* **HTTP 方法**：`POST`
+* **接口路径**：`/api/recommendations/reclassify-cache`
+* **接口说明**：新增自定义赛道或调整归类标准后，调用此接口清理最近 N 天未手动锁定的 `content_domain_cache` 记录，下一次刷新早报时将按最新赛道重新归类。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `days` | Body | `integer` | 否 | 清理最近多少天（0~365，默认 7；传 0 清空全部缓存） |
+| `domain` | Body | `string` | 否 | 可选，仅清理原本被判为指定赛道 ID 的缓存 |
+
+**请求示例：**
+```json
+{"days": 7, "domain": ""}
+```
+
+**响应格式：**
+```json
+{"status": "success", "data": {"cleared": 42, "days": 7, "domain": ""}}
+```
+
+---
+
+## 3. 可插拔赛道与素材工坊
+
+可插拔赛道（`story_domains`）增删改排序、可用 AI 引擎发现、爆款框架拆解、母题/细节三形态管理与融合改编。
+
+### 接口速查清单
+
+| 方法 | 接口路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/story-studio/domains` | 获取已启用或全部可插拔赛道（?include_disabled=true），含 track 与 accent_color |
+| `POST` | `/api/story-studio/domains` | 新增自定义赛道；id 留空时自动分配 custom_* 并继承对应轨道 Schema |
+| `PUT` | `/api/story-studio/domains/{domain_id}` | 编辑赛道名称、归类导语、track 轨道、色标、排序与启停开关 |
+| `DELETE` | `/api/story-studio/domains/{domain_id}` | 删除自定义赛道（?migrate_to=story 将名下历史素材与框架无损迁移） |
+| `POST` | `/api/story-studio/domains/reset-builtins` | 恢复 4 个内置赛道默认预设，保留自定义赛道 |
+| `GET` | `/api/story-studio/engines` | 列出当前可用执行引擎（agy / codex / openai）与可用模型清单 |
+| `GET` | `/api/story-studio/summary` | 获取框架数、母题/素材数、改编剧本数与分赛道计数 |
+| `GET` | `/api/story-studio/jobs/{job_id}` | 轮询拉片/AI 拆解/融合生稿等异步任务实时状态与结果 |
+| `GET` | `/api/story-studio/benchmark-works` | 读取可直拆的对标爆款视频作品列表（按博主/天数/已拉片筛选） |
+| `POST` | `/api/story-studio/extract-note` | 一键对数据库中指定对标视频执行抽帧拼图识图拉片并拆解母题 |
+| `GET` | `/api/story-studio/frameworks` | 查询爆款框架库（支持 domain / drive_tag / q 筛选） |
+| `GET` | `/api/story-studio/materials` | 查询母题（motif）/ 细节（detail）/ 种子（seed）素材库 |
+| `POST` | `/api/story-studio/materials/ai-organize` | 对原始文本做 AI 脱壳拆母题与细节，并可自动关联挂入相似母题下 |
+| `POST` | `/api/story-studio/fusions/outline` | 选定框架 + 多个母题/细节零件生成槽位填充大纲与融合剧本草稿 |
+| `POST` | `/api/story-studio/fusions/{fusion_id}/script` | 基于大纲生成纯对白 / AI 漫剧分镜 / 口播干货逐字稿 |
+
+### 新增与编辑可插拔内容赛道
+
+* **HTTP 方法**：`POST`
+* **接口路径**：`/api/story-studio/domains`
+* **接口说明**：新建自定义赛道并同步写入 `recommendation_config`。`track` 决定工作流模板：`story` 走近 7 天滚动池+抽帧拉片+母题聚类；`talk` 走口播快车道+「以前→这样」对比+一键送选题。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `id` | Body | `string` | 否 | 英文标识；新建留空自动生成 `custom_<6位hex>` |
+| `name` | Body | `string` | 是 | 中文展示名称（如 `带货短剧`、`AI 实战`） |
+| `description` | Body | `string` | 否 | 一句话归类标准 & 板块左侧导语（直接注入 AI 判类 Prompt） |
+| `track` | Body | `string` | 否 | 工作流轨道：`story`（故事拉片轨）| `talk`（口播快车道，默认） |
+| `accent_color` | Body | `string` | 否 | 十六进制杂志色标（如 `#7E3F6B`），留空按轨道赋默认色 |
+| `sort_order` | Body | `integer` | 否 | 排序值，越小越靠前 |
+| `enabled` | Body | `boolean` | 否 | 是否启用（默认 `true`） |
+
+**请求示例：**
+```json
+{
+  "id": "",
+  "name": "带货短剧",
+  "description": "婆媳/家居/情绪反转切入日用百货种草的剧情短片",
+  "track": "story",
+  "accent_color": "#7E3F6B",
+  "enabled": true
+}
+```
+
+**响应格式：**
+```json
+{
+  "status": "success",
+  "data": {
+    "id": "custom_a1b2c3",
+    "name": "带货短剧",
+    "description": "婆媳/家居/情绪反转切入日用百货种草的剧情短片",
+    "sort_order": 50,
+    "enabled": true,
+    "is_builtin": false,
+    "track": "story",
+    "accent_color": "#7E3F6B",
+    "drive_label": "主打情绪",
+    "drive_tags": ["解气打脸", "看哭破防", "气人憋屈", "搞笑反转"]
+  }
+}
+```
+
+- 编辑已有赛道使用 `PUT /api/story-studio/domains/{domain_id}`（仅传变更字段也会保留原有 `track` 与 `element_schema`）。
+- 删除自定义赛道使用 `DELETE /api/story-studio/domains/{domain_id}?migrate_to=story`；内置 4 大类受保护禁止删除，仅支持 `enabled: false` 停用。
+
+### 对标作品抽帧拉片 + 自动连拆母题
+
+* **HTTP 方法**：`POST`
+* **接口路径**：`/api/story-studio/extract-note`
+* **接口说明**：异步下载对标视频（每秒 1 帧抽取、6 张拼图），交由多模态引擎还原逐镜与文字外细节并提炼变量槽框架，完成后自动拆分母题与细节。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `note_id` | Body | `string` | 是 | `blogger_notes.id` |
+| `domain` | Body | `string` | 否 | 目标赛道 ID 或 `auto` |
+| `engine` | Body | `string` | 否 | `auto` | `agy` | `codex` | `openai` |
+| `auto_save` | Body | `boolean` | 否 | 是否自动保存至爆款框架库（默认 `true`） |
+| `auto_split_materials` | Body | `boolean` | 否 | 拉片后是否自动连拆母题与细节（默认 `true`） |
+
+**请求示例：**
+```json
+{"note_id": "6912345678", "domain": "story", "engine": "auto", "auto_save": true, "auto_split_materials": true}
+```
+
+**响应格式：**
+```json
+{"status": "success", "job_id": "extract_9f8e7d6c", "engine": "agy"}
+```
+
+### AI 拆解文本为母题与细节弹药
+
+* **HTTP 方法**：`POST`
+* **接口路径**：`/api/story-studio/materials/ai-organize`
+* **接口说明**：支持双模式：`split_motif_details` 走守门筛选并脱壳为 1 条母题（`motif`）+ N 条可替换细节（`detail`）；`detail_only` 仅单轮提取实操步骤/账本数字/金句作为弹药。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `raw_text` | Body | `string` | 是 | 待拆解的原始文本、逐字稿或案例正文 |
+| `domain` | Body | `string` | 否 | 目标赛道 ID（默认 `story`） |
+| `mode` | Body | `string` | 否 | `split_motif_details` | `detail_only` |
+| `auto_save` | Body | `boolean` | 否 | 是否直接落库 `story_materials`（默认 `true`） |
+
+**请求示例：**
+```json
+{"raw_text": "...", "domain": "knowledge", "mode": "detail_only", "auto_save": true}
+```
+
+**响应格式：**
+```json
+{
+  "status": "success",
+  "data": {
+    "decision": "detail_only",
+    "motif": null,
+    "details": [
+      {"id": 102, "title": "先给2个反例再给目标的提示词模板", "asset_kind": "detail"}
+    ]
+  }
+}
+```
+
+---
+
+## 4. 中央选题库与多版本成稿（DSH 对接）
+
+按内容模式建选题池、AI 5 闸门批量出题、1 题领用生成 N 个独立博主口吻终稿（自动召回弹药库参考）及爆款延伸裂变。
+
+> [!TIP]
+> DSH Desktop 推荐调用闭环：1) 每日拉取 `GET /api/my-accounts/topics/feed?days=1&status=pending&include_prompt_pack=true`；2) 缺题调 `POST /api/my-accounts/{account_id}/topics/generate`；3) 消费后回写 `PATCH /api/my-accounts/topics/{topic_id}/status`。
+
+### 接口速查清单
+
+| 方法 | 接口路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/my-accounts/topics/feed` | 跨账号每日选题聚合总汇（支持内嵌成稿 scripts[] 与 prompt_pack_markdown） |
+| `GET` | `/api/my-accounts/modes` | 动态扫描 skills/account-architect/archetypes/*.md 获取可插拔内容模式 |
+| `GET` | `/api/my-accounts/voice-bloggers` | 获取已蒸馏对标口吻源列表（含 has_skill_md 与有效逐字稿数量） |
+| `GET` | `/api/my-accounts` | 查询全部选题库（含 account_mode、positioning、绑定源及 topic_counts） |
+| `POST` | `/api/my-accounts` | 新建选题库（支持 ref_bloggers 与 ref_x_lists 双源绑定） |
+| `PUT` | `/api/my-accounts/{account_id}` | 修改选题库定位、内容模式、红线或绑定的对标博主/X List |
+| `DELETE` | `/api/my-accounts/{account_id}` | 删除指定选题库及其名下选题 |
+| `GET` | `/api/my-accounts/{account_id}/topics` | 查询单个选题池的选题列表（?status=pending|saved|viral|ignored|all） |
+| `POST` | `/api/my-accounts/{account_id}/topics/generate` | 按近 N 天全量摘要+热榜+X 情报批量生成选题 |
+| `POST` | `/api/my-accounts/topics/{topic_id}/produce-script` | 1 选题→N 多版本精写成稿（自动检索弹药库+防克隆身份替换） |
+| `GET` | `/api/my-accounts/topics/{topic_id}/script` | 查询某选题全部成稿版本 scripts[] 与发后效果反馈 |
+| `DELETE` | `/api/my-accounts/scripts/{script_id}` | 删除单个成稿版本并自动同步最新剩余版本回主表 |
+| `PATCH` | `/api/my-accounts/topics/{topic_id}/status` | 更新选题领用状态（pending / saved / ignored） |
+| `PATCH` | `/api/my-accounts/topics/{topic_id}/feedback` | 记录发布效果反馈（normal / viral / flop）与复盘笔记 |
+| `POST` | `/api/my-accounts/topics/{topic_id}/extend` | 爆款延伸裂变（基于已爆母选题衍生 2~5 条子选题） |
+| `GET` | `/api/my-accounts/topics/{topic_id}/prompt-pack` | 导出单条选题完整可粘贴 Markdown 提示词包 |
+
+### 跨账号每日选题聚合总汇
+
+* **HTTP 方法**：`GET`
+* **接口路径**：`/api/my-accounts/topics/feed`
+* **接口说明**：一次拉取全库或指定筛选条件下的最新选题，支持直接附带多版本终稿 `scripts[]` 和完整创作提示词包。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `days` | Query | `integer` | 否 | 近 N 天（默认 1；0 表示不限日期） |
+| `date` | Query | `string` | 否 | 指定精确日期 `YYYY-MM-DD`（覆盖 days） |
+| `status` | Query | `string` | 否 | `all`（默认）| `pending` | `saved` | `viral` | `ignored` |
+| `category` | Query | `string` | 否 | 按选题库赛道分类筛选 |
+| `platform` | Query | `string` | 否 | 按平台筛选（如 `抖音`、`小红书`） |
+| `account_id` | Query | `integer` | 否 | 仅查指定选题库 ID |
+| `include_script` | Query | `boolean` | 否 | 是否内嵌 `scripts[]` 多账号/多角度成稿数组 |
+| `include_prompt_pack` | Query | `boolean` | 否 | 是否附带完整 `prompt_pack_markdown` |
+| `limit` | Query | `integer` | 否 | 返回条数上限（1~200，默认 50） |
+
+**请求示例：**
+```bash
+curl "http://192.168.110.30:8899/api/my-accounts/topics/feed?days=1&status=pending&include_script=true"
+```
+
+**响应格式：**
+```json
+{
+  "status": "success",
+  "total": 1,
+  "items": [
+    {
+      "id": 108,
+      "account_id": 5,
+      "account_name": "商业财经母库",
+      "title": "同样一斤冻品报价差2元，到底是供应商赚多了，还是你买错了规格？",
+      "strategy_type": "抽结构换内容",
+      "hook": "拿着两张冻品报价单啪一声拍在案板上...",
+      "outline": ["1. 开篇反差", "2. 拆解3个隐藏规格", "3. 评论区领对账单"],
+      "status": "saved",
+      "performance_status": "viral",
+      "script_count": 1,
+      "scripts": [
+        {
+          "id": 15,
+          "claimer_name": "餐饮老林主号",
+          "angle_hint": "餐饮防坑算账视角",
+          "voice_blogger_id": 1,
+          "script_content": "..."
+        }
+      ]
+    }
+  ]
+}
+```
+
+### 批量生成选题（近 N 天对标 + 热榜 + X 情报）
+
+* **HTTP 方法**：`POST`
+* **接口路径**：`/api/my-accounts/{account_id}/topics/generate`
+* **接口说明**：读取选题池绑定的对标博主近期摘要、全网热榜与绑定 X List 高信号推文，按 5 闸门筛选准则产出最优选题。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `account_id` | Path | `integer` | 是 | 目标选题库 ID |
+| `count` | Body | `integer` | 否 | 产出条数（默认 4） |
+| `days` | Body | `integer` | 否 | 回看近 N 天对标笔记（默认 7；0 表示不限天取历史代表作） |
+| `use_hotspots` | Body | `boolean` | 否 | 是否融合近期全网热点（默认 `true`） |
+| `focus_hint` | Body | `string` | 否 | 本次临时补充方向要求 |
+| `engine` | Body | `string` | 否 | 执行引擎（`cli` / `auto` / `agy` / `codex` / `openai`） |
+
+**请求示例：**
+```json
+{"count": 4, "days": 7, "use_hotspots": true, "focus_hint": "重点结合开源 Agent 新工具", "engine": "auto"}
+```
+
+**响应格式：**
+```json
+{"status": "success", "message": "选题生成任务已启动", "task_id": "topics_gen_..."}
+```
+
+### 1 选题→N 多版本口播/图文成稿（含弹药库自动召回）
+
+* **HTTP 方法**：`POST`
+* **接口路径**：`/api/my-accounts/topics/{topic_id}/produce-script`
+* **接口说明**：为选定选题新增或修订独立成稿版本。后端会自动检索 `story_materials` 弹药库最多 4 条相关细节/金句作为可选参考注入，并读取所选口吻博主的 `SKILL.md`。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `topic_id` | Path | `integer` | 是 | 选题 ID |
+| `script_id` | Body | `integer|null` | 否 | `null` 新建独立成稿版本；传整数 ID 则基于该版本按意见修订 |
+| `claimer_name` | Body | `string` | 否 | 领用账号/作者名（如 `主号`） |
+| `angle_hint` | Body | `string` | 否 | 本次切入角度 |
+| `voice_blogger_id` | Body | `integer` | 否 | 0 为自然口吻；正整数取对应对标博主语感+真实逐字稿锚点 |
+| `persona_override` | Body | `string` | 否 | 防克隆身份/称呼/收口替换说明 |
+| `revision_feedback` | Body | `string` | 否 | 修订意见（针对已有 script_id 重写时填写） |
+
+**请求示例：**
+```json
+{
+  "engine": "auto",
+  "script_id": null,
+  "claimer_name": "主号",
+  "angle_hint": "普通人低成本抄作业视角",
+  "voice_blogger_id": 1,
+  "persona_override": "自称阿杰，结尾引导评论区领清单"
+}
+```
+
+**响应格式：**
+```json
+{"status": "success", "data": {"script_id": 23, "topic_id": 108, "script_content": "..."}}
+```
+
+---
+
+## 5. X (Twitter) 海外情报监控
+
+直接复用系统代理与 `auth_token` + `ct0` Cookie 拉取 X List 时间线，自动计算收藏比与小号黑马倍数，支持批量翻/分/转素材。
+
+### 接口速查清单
+
+| 方法 | 接口路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/x-lists` | 获取监控 List 列表、统计汇总（总推文/高收藏/黑马/星标）与凭证状态 |
+| `POST` | `/api/x-lists` | 添加监控 List（支持完整 URL 或纯数字 ID） |
+| `PUT` | `/api/x-lists/{list_id}` | 更新 List 名称、分类、抓取页数或启用开关 |
+| `DELETE` | `/api/x-lists/{list_id}` | 删除指定监控 List |
+| `POST` | `/api/x-lists/auth/credentials` | 免开浏览器手动保存 auth_token 与 ct0 协议凭证 |
+| `GET` | `/api/x-lists/auth/status` | 检查 X 协议凭证就绪状态与代理地址 |
+| `POST` | `/api/x-lists/auth/open-browser` | 拉起浏览器登录 X 并自动提取 Cookie 凭证（支持 close-browser） |
+| `GET` | `/api/x-lists/schedule` | 读取定时巡检与翻页协议参数（PUT 同路径保存） |
+| `POST` | `/api/x-lists/sync-all` | 一键异步同步全部已启用 X List（单 List 调 /{list_id}/sync） |
+| `GET` | `/api/x-lists/tweets` | 多维筛选推文池（高收藏/黑马/AI分类/关键词/排序/分页） |
+| `POST` | `/api/x-lists/tweets/ai-classify` | 批量 AI 分类并生成中文一句话爆点摘要 |
+| `POST` | `/api/x-lists/tweets/{tweet_id}/translate` | 单条翻译并永久缓存至 x_tweets.text_zh（批量调 translate-batch） |
+| `PATCH` | `/api/x-lists/tweets/{tweet_id}/status` | 更新推文状态（unread / starred / used / ignored） |
+| `POST` | `/api/x-lists/tweets/{tweet_id}/to-material` | 一键转入对应赛道弹药库（detail 粒度，自动避开 story 污染） |
+| `GET` | `/api/x-lists/media-proxy` | 同源代理加载 *.twimg.com 静态图与视频（支持 Range 分段） |
+
+### 多维检索 X 海外情报推文池
+
+* **HTTP 方法**：`GET`
+* **接口路径**：`/api/x-lists/tweets`
+* **接口说明**：支持按高信号阈值（收藏比 `dry_goods` / 小号黑马 `dark_horse`）、AI 类别、语种与排序方式分页查询推文。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `list_id` | Query | `string` | 否 | 指定 List ID 或 `all` |
+| `signal` | Query | `string` | 否 | `all` | `dry_goods` | `dark_horse` | `signal_any` |
+| `ai_category` | Query | `string` | 否 | `all` | `recommended` | `skill` | `tutorial` | `business` | `trend` | `unclassified` |
+| `lang` | Query | `string` | 否 | `all` | `en` | `zh` | `ja` |
+| `hide_retweets` | Query | `boolean` | 否 | 是否过滤纯转发帖 |
+| `status` | Query | `string` | 否 | `active` | `starred` | `used` | `ignored` | `all` |
+| `days` | Query | `integer` | 否 | 时间窗口：`1` / `3` / `7` / `30` / `0`（不限） |
+| `sort` | Query | `string` | 否 | `published_at` | `bookmark_ratio` | `viral_ratio` | `bookmarks` | `views` |
+| `page / page_size` | Query | `integer` | 否 | 分页页码与每页条数 |
+
+**请求示例：**
+```bash
+curl "http://192.168.110.30:8899/api/x-lists/tweets?signal=signal_any&days=7&sort=bookmark_ratio&page=1&page_size=20"
+```
+
+**响应格式：**
+```json
+{
+  "status": "success",
+  "data": {
+    "total": 81,
+    "page": 1,
+    "page_size": 20,
+    "items": [
+      {
+        "tweet_id": "18991234567890",
+        "author": "jasonbitsmith",
+        "author_name": "Jason",
+        "text": "...",
+        "text_zh": "...",
+        "ai_category": "skill",
+        "ai_summary": "300条现成说法让Agent自动盯快递与保价",
+        "bookmarks": 1820,
+        "bookmark_ratio": 0.042,
+        "viral_ratio": 5.6,
+        "media": [{"type": "photo", "url": "https://pbs.twimg.com/..."}],
+        "published_at": "2026-12-16 14:20:00"
+      }
+    ]
+  }
+}
+```
+
+### 批量 AI 分类打标与中文一句话摘要
+
+* **HTTP 方法**：`POST`
+* **接口路径**：`/api/x-lists/tweets/ai-classify`
+* **接口说明**：批量扫描未分类推文，写入 `ai_category` 与中文一句话爆点 `ai_summary`。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `list_id` | Body | `string` | 否 | 目标 List ID 或 `all` |
+| `days` | Body | `integer` | 否 | 近 N 天（默认 7） |
+| `signal` | Body | `string` | 否 | 默认 `signal_any` |
+| `limit` | Body | `integer` | 否 | 单次处理上限（默认 20） |
+| `force` | Body | `boolean` | 否 | 是否重跑已有分类条目 |
+
+**请求示例：**
+```json
+{"list_id": "all", "days": 7, "signal": "signal_any", "limit": 20, "force": false}
+```
+
+**响应格式：**
+```json
+{"status": "success", "data": {"classified": 18, "skipped": 2}}
+```
+
+### 保存 X 纯协议 Cookie 凭证
+
+* **HTTP 方法**：`POST`
+* **接口路径**：`/api/x-lists/auth/credentials`
+* **接口说明**：直接粘贴浏览器登录态中的 `auth_token` 与 `ct0`，无需在服务器开启图形浏览器。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `auth_token` | Body | `string` | 是 | X 账号 Cookie `auth_token` |
+| `ct0` | Body | `string` | 是 | X 账号 CSRF Cookie `ct0` |
+
+**请求示例：**
+```json
+{"auth_token": "d6ed...4e22", "ct0": "e24b...f4ad"}
+```
+
+**响应格式：**
+```json
+{"status": "success", "message": "X 凭证已保存"}
+```
+
+---
+
+## 6. 对标博主大盘与快捷录入
+
+对标账号增删改、Apple 快捷指令分享链接秒录入、爆款笔记拉取、创作指南 `SKILL.md` 查询与爬虫触发。
+
+### 接口速查清单
+
+| 方法 | 接口路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/bloggers` | 获取全部对标博主及其作品数、转评赞均值与最新笔记摘要 |
+| `POST` | `/api/bloggers` | 录入新对标博主（支持顺序填满自动分流得到知识库） |
+| `POST` | `/api/bloggers/shortcut` | iOS 快捷指令 / 剪贴板分享口令自动提取 URL 并建档 |
+| `DELETE` | `/api/bloggers/{blogger_id}` | 删除对标博主及相关本地缓存 |
+| `PUT` | `/api/bloggers/{blogger_id}/category` | 修改博主分类（另有 /name, /home_url, /platform, /is_transcribe, /biji_url） |
+| `GET` | `/api/bloggers/{name}/notes` | 获取指定博主的爆款作品列表（支持排序与逐字稿/AI摘要） |
+| `GET` | `/api/bloggers/{name}/skill_md` | 读取已蒸馏的标准创作指南 SKILL.md（支持 ?mode=A|B） |
+| `GET` | `/api/bloggers/{name}/distill` | 读取单博主深度蒸馏结构化数据 |
+| `GET` | `/api/notes/all` | 获取所有博主作品总览时间轴（含 AI 摘要与得到原文链接） |
+| `POST` | `/api/crawl/run` | 手动触发博主主页采集与增量同步 |
+
+### 快捷指令 / 分享口令一键录入博主
+
 * **HTTP 方法**：`POST`
 * **接口路径**：`/api/bloggers/shortcut`
-* **请求头**：`Content-Type: application/json`
-* **请求体 (Body)**：
-  - `name` (string, 选填, 默认 `""`): 博主昵称。如果省略或为空字符串，系统将在爬虫运行时自动获取真实姓名进行更新。
-  - `text` (string, 必填): 用户直接复制的文案（可包含额外文案和 URL 链接）。
-* **请求体示例**：
+* **接口说明**：从抖音/小红书分享整段口令中正则提取 `http(s)` 主页链接；留空 `name` 时自动用短链生成临时名并在首次爬取时回填真实昵称。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `text` | Body | `string` | 是 | 直接粘贴的平台分享口令或主页链接 |
+| `name` | Body | `string` | 否 | 博主昵称，留空由爬虫自动回填 |
+
+**请求示例：**
 ```json
 {
   "name": "",
-  "text": "8- 长按复制此条消息，打开抖音搜索，查看TA的更多作品。 https://v.douyin.com/eumOKrzcYh8/ 0@3.com :0pm"
+  "text": "8- 长按复制此条消息，打开抖音搜索 https://v.douyin.com/eumOKrzcYh8/"
 }
 ```
-* **响应示例 (成功录入)**：
+
+**响应格式：**
 ```json
 {
   "status": "success",
@@ -135,269 +742,307 @@
   }
 }
 ```
-* **响应示例 (重复录入)**：
-```json
-{
-  "detail": "该主页链接已录入，博主名称为: 未命名_eumOKrzcYh8"
-}
+
+### 获取指定博主的爆款作品列表
+
+* **HTTP 方法**：`GET`
+* **接口路径**：`/api/bloggers/{name}/notes`
+* **接口说明**：读取单博主作品与逐字稿，支持按点赞、最新、收藏、评论排序。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `name` | Path | `string` | 是 | 博主名称 |
+| `limit` | Query | `integer` | 否 | 最大返回条数（默认 50） |
+| `sort` | Query | `string` | 否 | `likes`（默认）| `latest` | `collects` | `comments` |
+
+**请求示例：**
+```bash
+curl "http://192.168.110.30:8899/api/bloggers/%E6%8B%BE%E5%85%89%E6%95%85%E4%BA%8B%E9%A6%86/notes?limit=20&sort=likes"
 ```
 
----
-
-## 模块三：思维模型、灵感库与热点 (Knowledge & Trends)
-
-用于调取项目中沉淀的业务模型框架和外部流式的行业新闻、热点资讯，便于大模型分析时充当强化提示词或背景知识。
-
-### 7. 获取思维模型列表 (Knowledge Base)
-获取沉淀下来的认知和方法论卡片集合，支持组合搜索。
-* **HTTP 方法**：`GET`
-* **接口路径**：`/api/knowledge`
-* **查询参数 (Query)**：
-  - `niche` (string, 选填): 根据特定赛道筛选 (如 `美妆`, `编程`)
-  - `q` (string, 选填): 模糊搜索关键词（匹配主题 `topic` 或见解 `insight`）
-* **响应示例**：
+**响应格式：**
 ```json
 [
   {
-    "id": 1,
-    "topic": "黄金三秒开头法则",
-    "niche": "短视频编导",
-    "insight": "前3秒必须提供情绪价值或极度悬疑冲突。",
-    "pitfall": "避免冗长的自我介绍，用户耐心极低。",
-    "analogy": "就像你在超市试吃，第一口必须足够惊艳。",
-    "created_at": "2026-07-09T18:00:00"
+    "id": 101,
+    "title": "外银内金的手镯",
+    "desc": "完整逐字稿或文案...",
+    "type": "video",
+    "likes": 88000,
+    "collects": 12000,
+    "comments": 4500,
+    "published_at": "2026-12-01T14:30:00"
   }
 ]
 ```
 
-### 8. 新增一条思维模型
-外部 AI 在总结出绝妙的方法论后，可将其结构化回写至系统。
+---
+
+## 7. 核心蒸馏自动化流（Codex / CLI 对接）
+
+实现「待办发现 -> 拉取分析底稿 -> CLI 推理 -> 上传 HTML 报告与 `SKILL.md`」的完整无人值守对接。
+
+> [!TIP]
+> 标准外部智能体调度顺序：1) `GET /api/distill/pending_tasks` 或按需唤醒 `POST /api/blogger/distill/run`；2) `GET /api/distill/pending_tasks/{blogger_name}/content` 取上下文；3) `POST /api/distill/upload` 回传结果入库。
+
+### 接口速查清单
+
+| 方法 | 接口路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/distill/pending_tasks` | 扫描所有已生成底稿但尚未最终落盘诊断的博主任务 |
+| `GET` | `/api/distill/pending_tasks/{blogger_name}/content` | 拉取指定博主 AI 蒸馏底稿完整 Markdown 正文 |
+| `POST` | `/api/distill/upload` | 回传最终 HTML 报告与 SKILL.md，写入 SQLite 主表与 output/bloggers/ |
+| `POST` | `/api/blogger/distill/run` | 异步唤醒本地智能体 CLI 对指定博主执行深度对标蒸馏或诊断 |
+| `POST` | `/api/hothook/teardown` | 异步唤醒智能体对单篇爆款视频运行黄金3秒钩子拆解 |
+
+### 拉取博主蒸馏底稿正文
+
+* **HTTP 方法**：`GET`
+* **接口路径**：`/api/distill/pending_tasks/{blogger_name}/content`
+* **接口说明**：获取整理好的博主作品统计、逐字稿与热评集合，作为大模型蒸馏的 Context 输入。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `blogger_name` | Path | `string` | 是 | 博主昵称（如 `拾光故事馆`） |
+
+**请求示例：**
+```bash
+curl "http://192.168.110.30:8899/api/distill/pending_tasks/%E6%8B%BE%E5%85%89%E6%95%85%E4%BA%8B%E9%A6%86/content"
+```
+
+**响应格式：**
+```json
+{"blogger": "拾光故事馆", "content": "# 拾光故事馆 AI蒸馏底稿\n\n## 爆款笔记列表..."}
+```
+
+### 回传 HTML 报告与 SKILL.md
+
 * **HTTP 方法**：`POST`
-* **接口路径**：`/api/knowledge`
-* **请求体 (Body)**：
+* **接口路径**：`/api/distill/upload`
+* **接口说明**：大模型提炼完成后回传报告与规范文件（已全面停用 `SOUL.md`），系统自动存入 `blogger_distilled` 并归档至 `output/bloggers/{id}_{safe_name}/`。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `blogger` | Body | `string` | 是 | 博主昵称（支持前缀匹配） |
+| `mode` | Body | `string` | 否 | `A`（对标模式，默认）| `B`（账号诊断模式） |
+| `report_html` | Body | `string` | 是 | HTML 可视化报告源码 |
+| `skill_md` | Body | `string` | 是 | 包含口吻与骨架规范的 SKILL.md 全文 |
+| `is_transcribe` | Body | `integer` | 否 | 是否开启语音转录（1 开启 / 0 关闭） |
+
+**请求示例：**
 ```json
 {
-  "topic": "情绪共振循环",
-  "niche": "私域运营",
-  "insight": "基于弱联系打造共情点...",
-  "pitfall": "过于商业化说教",
-  "analogy": "和朋友深夜谈心"
+  "blogger": "拾光故事馆",
+  "mode": "A",
+  "report_html": "<!DOCTYPE html><html>...</html>",
+  "skill_md": "# 拾光故事馆创作指南...",
+  "is_transcribe": 1
 }
 ```
 
-### 9. 获取全网行业快讯 (Industry News)
-拉取外部快讯缓存，支持外部应用感知宏观行业动向。
-* **HTTP 方法**：`GET`
-* **接口路径**：`/api/news`
-* **响应**：返回 `industry_news_cache` 表中的最新数据。
-
-### 10. 获取近 3 天全网热点与跨平台事件共振簇 (Trending Hotspots)
-拉取从飞书多维表格同步的近 3 天热搜数据、跨平台事件共振簇及与博主库赛道的交集分析。
-* **HTTP 方法**：`GET`
-* **接口路径**：`/api/trending`
-* **查询参数 (Query)**：
-  - `date` (string, 默认 `"all"`): 日期 `YYYY-MM-DD` 或 `"all"`
-  - `include_geek` (bool, 默认 `false`): 是否包含极客/技术论坛源
-  - `hide_noise` (bool, 默认 `true`): 是否隐藏低价值噪音热搜
-  - `domain` / `emotion` / `topic_value` / `q`: 按领域、情绪、选题价值（如 `S级-必蹭爆点`）或关键词检索
-* **响应**：返回 `{ "status": "success", "meta": {...}, "stats": {...}, "clusters": [...], "items": [...] }`。
-
-### 11. 手动触发飞书近 3 天热点同步
-* **HTTP 方法**：`POST`
-* **接口路径**：`/api/trending/sync`
+**响应格式：**
+```json
+{"status": "success", "message": "已同步归档至 SQLite 与 output/bloggers/"}
+```
 
 ---
 
-## 模块四：我的账号与每日选题聚合 API（供 DSH Desktop / 外部端接入）
+## 8. 全网热点、思维模型与行业探索
 
-> [!TIP]
-> **DSH Desktop 推荐调用闭环**：
-> 1. **每日一次聚合拉取**：`GET /api/my-accounts/topics/feed?days=1&status=pending&include_prompt_pack=true`（一次拿回今天所有账号的待拍选题 + 可直接投喂给大模型的完整 Markdown 提示词包）。
-> 2. **如某账号当日还没出题**：调用 `POST /api/my-accounts/{account_id}/topics/generate` 实时生成。
-> 3. **消费完回写状态**：调用 `PATCH /api/my-accounts/topics/{topic_id}/status` 标为 `saved`（已采纳/准备拍）或 `ignored`（已忽略）。
+飞书近 3 天热搜集群、思维模型方法论库、行业快讯与 AI 探索细分赛道。
 
-### 12. 跨账号每日选题聚合总汇 (Daily Topics Feed)
-一次请求拉取全部选题库或指定分类/平台的最新选题，可选择直接在每条记录里内嵌完整多版本成稿 (`include_script=true`，含 `scripts[]`) 或创作提示词包 (`include_prompt_pack=true`)。
+### 接口速查清单
+
+| 方法 | 接口路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/trending` | 获取近 3 天全网热搜、跨平台事件共振簇与赛道交集分析 |
+| `POST` | `/api/trending/sync` | 手动触发飞书多维表格近 3 天热搜同步 |
+| `GET` | `/api/knowledge` | 检索沉淀的思维模型卡片（支持 niche 赛道与 q 关键词） |
+| `POST` | `/api/knowledge` | 写入一条结构化思维模型卡片 |
+| `GET` | `/api/news` | 获取行业快讯缓存列表 |
+| `GET` | `/api/niches-exploration` | 获取 AI 探索发散出的高潜细分赛道库 |
+| `POST` | `/api/niches-exploration/refresh` | 触发新一轮赛道探索发散 |
+| `POST` | `/api/douyin/search` | 抖音协议关键词实搜对标账号与爆款 |
+
+### 查询全网热点与共振簇
+
 * **HTTP 方法**：`GET`
-* **接口路径**：`/api/my-accounts/topics/feed`
-* **查询参数 (Query)**：
-  - `days` (int, 默认 `1`, 范围 `0~90`): 拉取近 N 天选题；`1` 表示仅今日，`0` 表示不限日期
-  - `date` (string, 选填): 指定精确日期 `YYYY-MM-DD`（传入时覆盖 `days`）
-  - `status` (string, 默认 `"all"`): 状态筛选 `pending` / `saved` / `viral`（已爆款）/ `ignored` / `all`
-  - `category` (string, 选填): 按选题库赛道分类过滤（如 `AI干货`、`剧情商单`）
-  - `platform` (string, 选填): 按平台过滤（如 `抖音`、`小红书`）
-  - `account_id` (int, 选填): 仅拉取指定选题库 ID
-  - `include_script` (bool, 默认 `false`): 设为 `true` 时内嵌最新主表成稿字段以及完整的 `scripts[]` 多账号/多角度版本数组
-  - `include_prompt_pack` (bool, 默认 `false`): 设为 `true` 时每条选题附带完整可粘贴创作提示词包
-  - `limit` (int, 默认 `50`, 范围 `1~200`): 返回条数上限
-* **调用示例**：
+* **接口路径**：`/api/trending`
+* **接口说明**：获取飞书同步的近 3 天热榜，支持过滤极客技术噪音与低价值热搜。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `date` | Query | `string` | 否 | 日期 `YYYY-MM-DD` 或 `all`（默认） |
+| `include_geek` | Query | `boolean` | 否 | 是否包含极客论坛源（默认 `false`） |
+| `hide_noise` | Query | `boolean` | 否 | 是否屏蔽低价值噪音（默认 `true`） |
+| `domain / emotion / topic_value / q` | Query | `string` | 否 | 按领域、情绪、选题评级（如 `S级-必蹭爆点`）或关键词检索 |
+
+**请求示例：**
 ```bash
-curl "http://192.168.110.30:8899/api/my-accounts/topics/feed?days=1&status=pending&include_script=true&include_prompt_pack=true"
+curl "http://192.168.110.30:8899/api/trending?date=all&hide_noise=true"
 ```
-* **响应示例**：
+
+**响应格式：**
 ```json
 {
   "status": "success",
-  "total": 1,
-  "filters": {
-    "days": 1,
-    "date": null,
-    "status": "pending",
-    "category": null,
-    "platform": null,
-    "account_id": null,
-    "include_prompt_pack": true,
-    "include_script": true
-  },
-  "items": [
+  "meta": {"total_count": 1730},
+  "stats": {"s_tier_count": 14},
+  "clusters": [{"cluster_title": "...", "heat_sum": 9800000, "items_count": 4}],
+  "items": [{"id": 501, "title": "...", "source": "微博热搜", "rank_num": 2, "topic_value": "S级-必蹭爆点"}]
+}
+```
+
+### 新增一条思维模型卡片
+
+* **HTTP 方法**：`POST`
+* **接口路径**：`/api/knowledge`
+* **接口说明**：结构化写入一条创作或商业洞察卡片，供写作参考检索。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `topic` | Body | `string` | 是 | 模型标题 |
+| `niche` | Body | `string` | 否 | 适用赛道 |
+| `insight` | Body | `string` | 是 | 核心洞察 |
+| `pitfall` | Body | `string` | 否 | 常见误区/避坑点 |
+| `analogy` | Body | `string` | 否 | 大白话类比 |
+
+**请求示例：**
+```json
+{"topic": "黄金三秒反差钩子", "niche": "故事剧情", "insight": "开篇直接抛反常物件", "pitfall": "别先铺垫背景", "analogy": "先给结果再说过程"}
+```
+
+**响应格式：**
+```json
+{"status": "success", "id": 42}
+```
+
+---
+
+## 9. 任务日志、提示词与系统配置
+
+全链路异步任务运行监控、提示词热更新、系统参数读写（原子锁防覆盖）及智能体 CLI 授权模型管理。
+
+### 接口速查清单
+
+| 方法 | 接口路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/task-runs` | 统一任务运行日志（早报生成、选题生成、蒸馏、爬虫、X 同步等） |
+| `GET` | `/api/task-runs/{task_id}` | 查询单条任务详情、input/output 与日志正文（?full=true 拉全量） |
+| `POST` | `/api/task-runs/{task_id}/cancel` | 中止运行中或排队中任务（清理已完成任务调 /clear） |
+| `GET` | `/api/prompts` | 读取全部可热更新的系统 AI 提示词列表与默认值 |
+| `PUT` | `/api/prompts/{prompt_id}` | 热更新指定提示词（无需重启后端即时生效；/reset 恢复单条默认） |
+| `GET` | `/api/settings` | 读取系统配置（代理、OpenAI 接口、每日早报预生成时间等） |
+| `POST` | `/api/settings` | 增量合并保存系统配置（支持仅传部分字段，不会清空其他设置） |
+| `GET` | `/api/auth/status` | 查看 Google agy / OpenAI codex CLI 授权登录状态 |
+| `GET` | `/api/auth/cli/models` | 拉取 CLI 底层真实可用模型清单（?provider=google|openai） |
+| `GET` | `/api/biji/accounts` | 读取已配置的 Get 笔记（得到）账号池与配额使用情况 |
+
+### 查询全链路任务运行日志
+
+* **HTTP 方法**：`GET`
+* **接口路径**：`/api/task-runs`
+* **接口说明**：查看全部后台任务的成功、失败、耗时及实时执行进度。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `category` | Query | `string` | 否 | `all`（默认）| `ai_gen` | `distill` | `crawl` |
+| `status` | Query | `string` | 否 | 按状态筛选（`running` / `success` / `failed` / `cancelled`） |
+| `only_failed` | Query | `boolean` | 否 | 是否只看失败任务 |
+| `q` | Query | `string` | 否 | 关键词检索任务名称或目标 |
+| `limit` | Query | `integer` | 否 | 条数上限（1~200） |
+
+**请求示例：**
+```bash
+curl "http://192.168.110.30:8899/api/task-runs?category=ai_gen&limit=20"
+```
+
+**响应格式：**
+```json
+{
+  "status": "success",
+  "data": {
+    "counts": {"all": 54, "ai_gen": 29, "distill": 12, "crawl": 13},
+    "running_tasks": [],
+    "runs": [
+      {
+        "task_id": "run_20261217_01",
+        "task_type": "daily_briefing",
+        "task_label": "每日早报生成 · 故事剧情",
+        "status": "success",
+        "duration_ms": 4820,
+        "summary": "【故事剧情】产出 1 条（对标1/风向0/细节0，跨天冷却跳过0条）"
+      }
+    ]
+  }
+}
+```
+
+### 热更新单条 AI 提示词
+
+* **HTTP 方法**：`PUT`
+* **接口路径**：`/api/prompts/{prompt_id}`
+* **接口说明**：修改任意业务模块的系统提示词模板并即时写入 SQLite，下一次 AI 调用立即生效。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `prompt_id` | Path | `string` | 是 | 如 `daily_briefing_story`、`daily_briefing_curate`、`story_split_motif` |
+| `content` | Body | `string` | 是 | 新的提示词全文 |
+
+**请求示例：**
+```json
+{"content": "你是一名资深短视频主编..."}
+```
+
+**响应格式：**
+```json
+{"status": "success", "data": {"id": "daily_briefing_story", "is_custom": true}}
+```
+
+---
+
+## 10. 状态码与排查说明
+
+常见响应状态码含义、Pydantic 参数校验报错格式及异步任务排错建议。
+
+### HTTP 状态码对照表
+
+| 状态码 | 含义 | 常见触发场景 | 排查与处理建议 |
+|---|---|---|---|
+| 200 | OK | 请求处理成功（部分内部跳过会在 body 返回 status: skipped） | 按 JSON 结构读取 data 或业务字段 |
+| 400 | Bad Request | 业务规则校验失败（如空标题、内置赛道禁止删除、未建选题池） | 读取 response.detail 提示信息调整输入 |
+| 404 | Not Found | 指定博主 / 任务 / 赛道 / 素材 ID 不存在 | 先调列表接口核对真实 ID 或刷新看板缓存 |
+| 422 | Unprocessable Entity | FastAPI Pydantic 字段类型不符、枚举值越界或缺少必填项 | 核对 detail[].loc 指出缺失或类型错误的字段 |
+| 500 | Internal Server Error | 底层 CLI/OpenAI API 超时、代理断连或内部运行异常 | 查看右上角「任务日志」对应失败记录及报错堆栈 |
+
+### 典型错误响应与交互式文档入口
+
+* **HTTP 方法**：`GET`
+* **接口路径**：`/docs`
+* **接口说明**：FastAPI 原生 Swagger UI 在线调试入口（另有 `/redoc` 只读规范文档）。以下为 400 与 422 典型返回格式示例。
+
+**请求示例：**
+```bash
+curl "http://192.168.110.30:8899/openapi.json"
+```
+
+**响应格式：**
+```json
+// HTTP 400 业务校验失败
+{
+  "detail": "内置大类不允许物理删除，如需隐藏请将其设为「停用」"
+}
+
+// HTTP 422 Pydantic 参数校验失败
+{
+  "detail": [
     {
-      "id": 108,
-      "account_id": 5,
-      "parent_topic_id": null,
-      "performance_status": "viral",
-      "performance_notes": "完播率42%，评论都在问报价",
-      "account_name": "商业财经母库",
-      "account_platform": "抖音",
-      "account_category": "商业财经",
-      "title": "同样一斤冻品，报价差2元，到底是供应商赚多了，还是你买错了规格？",
-      "strategy_type": "抽结构换内容",
-      "hook": "拿着两张冻品报价单啪一声拍在案板上...",
-      "outline": ["1. 开篇反差...", "2. 拆解3个隐藏规格...", "3. 评论区领对账单"],
-      "why_it_works": "借鉴对标高赞算账结构，命中中小餐饮采购暗坑痛点",
-      "ref_notes": [{"note_id": "...", "blogger_name": "小A学财经", "viral_ratio": 2.4}],
-      "material_checks": {
-        "has_all_core_materials": true,
-        "transcripts_ready": 1,
-        "transcripts_total": 1,
-        "missing_items": [],
-        "ai_missing_materials": []
-      },
-      "status": "saved",
-      "script_count": 2,
-      "scripts": [
-        {
-          "id": 15,
-          "claimer_name": "餐饮老林主号",
-          "angle_hint": "餐饮防坑算账视角",
-          "voice_blogger_id": 1,
-          "voice_blogger_name": "小A学财经",
-          "persona_override": "自称老林，结尾引导扣对账单",
-          "script_revision": 1,
-          "script_content": "..."
-        }
-      ],
-      "created_at": "2026-11-25 09:15:00",
-      "prompt_pack_url": "/api/my-accounts/topics/108/prompt-pack",
-      "prompt_pack_markdown": "# 🎬 爆款二创/创作完整提示词包：...",
-      "prompt_pack_char_count": 7150
+      "type": "missing",
+      "loc": ["body", "title"],
+      "msg": "Field required"
     }
   ]
 }
 ```
 
-### 13. 中央选题库、可插拔模式与对标口吻源 (Voice Bloggers)
-* **动态获取内容模式列表**：`GET /api/my-accounts/modes`（自动扫描 `skills/account-architect/archetypes/*.md`，当前预置 4 大主力模式 + 通用兜底：`product_review` 种草带货/测评避坑、`insight_talk` 认知口播/人物历史、`knowledge_private` 工具测评/实操攻略、`drama_ad` 情感故事/剧情商单、`general` 通用扩展；新增 `.md` 模板即插即用）
-* **获取已蒸馏对标口吻源列表**：`GET /api/my-accounts/voice-bloggers`
-  - 返回全部对标博主及其 `has_skill_md`、`skill_file_path`、`valid_transcript_count`，供成稿工坊按选定博主的真实语感与完整 `SKILL.md` 第 3 章开头/骨架写稿（优先排序含 `SKILL.md` 与高有效逐字稿博主）。
-* **获取单博主标准 SKILL.md（对标模式 A / 诊断模式 B）**：`GET /api/bloggers/{name}/skill_md?mode=A`
-  - 主数据源为 SQLite `blogger_distilled`，自动兜底规范目录 `output/bloggers/{id}_{safe_name}/` 与历史目录并自动回填。
-* **选题库列表与管理**：
-  - `GET /api/my-accounts`（含 `account_mode`、`positioning`、方向红线、`ref_bloggers_detail`、`topic_counts` 含 `viral` 计数）
-  - `POST /api/my-accounts` / `PUT /api/my-accounts/{account_id}` / `DELETE /api/my-accounts/{account_id}`
-
-### 14. 兼容接口：AI 推演/多对标反推画像
-* **HTTP 方法**：`POST`
-* **接口路径**：`/api/my-accounts/ai-draft-profile`
-* **说明**：保留对历史客户端的兼容，支持通过 `ref_bloggers` 或 `seed_idea` 调用 CLI 智能体反推结构化字段。日常极简流程直接在中央选题库填写 1 行 `positioning` 方向补充即可。
-
-### 15. 选题生成、1选题→N多版本精写成稿与爆款延伸裂变
-* **查询单库选题池**：`GET /api/my-accounts/{account_id}/topics?status=pending`（`status` 支持 `pending` / `saved` / `viral` / `ignored` / `all`）
-* **生成选题（近 7 天全量 AI 摘要 + 5 闸门淘汰）**：`POST /api/my-accounts/{account_id}/topics/generate`
-  - Body：`{ "count": 4, "days": 7, "use_hotspots": true, "focus_hint": "", "engine": "cli" }`
-  - `days` 默认 `7`（取近 7 天全量对标笔记；`0` 表示不限天数取历史代表作）。对标内容仅注入完整 AI 摘要 (`summary` / 清洗后 `cleaned_summary`)，不传原始口播逐字稿；若该笔记尚无摘要则仅提供标题与互动/热评线索。CLI 内部按 `topic_selection_rubric.md` 先拟 2 倍候选并经 5 闸门淘汰后返回最优结果。
-* **对选定选题新建版本或修订指定成稿**：`POST /api/my-accounts/topics/{topic_id}/produce-script`
-  - Body：
-    ```json
-    {
-      "engine": "cli",
-      "script_id": null,
-      "claimer_name": "主号",
-      "angle_hint": "加盟防坑算账视角",
-      "voice_blogger_id": 1,
-      "persona_override": "自称老林，结尾引导评论区领工具清单",
-      "revision_feedback": "可选修改意见",
-      "ad_product_hint": "可选指定商单产品"
-    }
-    ```
-  - `script_id` 为 `null` 时新建独立成稿版本写入 `topic_scripts`（同一选题可由不同账号/不同角度各自领用写成稿互不覆盖）；传入具体 `script_id` 时在该版本基础上带意见多轮重写。
-  - `voice_blogger_id`：`0` 表示自然真人口吻；传入具体博主 ID 时，读取该博主的 `SKILL.md` 与 Top 2 真实口播逐字稿作语感锚点，并严格按 `persona_override` 进行防克隆身份与收口替换。
-* **查询单条选题全部成稿版本与当前成稿**：`GET /api/my-accounts/topics/{topic_id}/script`（返回 `scripts[]`、`script_count`、`performance_status`、`performance_notes`）
-* **删除单个成稿版本**：`DELETE /api/my-accounts/scripts/{script_id}`（删除后自动将最新剩余版本同步回主表）
-* **更新选题领用状态**：`PATCH /api/my-accounts/topics/{topic_id}/status`（`pending` / `saved` / `ignored`）
-* **记录发后效果反馈**：`PATCH /api/my-accounts/topics/{topic_id}/feedback`
-  - Body：`{ "performance_status": "viral", "performance_notes": "完播率42%，评论催更下篇" }`（状态支持 `normal` / `viral` / `flop`）
-* **🔥 爆款延伸裂变（Mode C `viral_extension`）**：`POST /api/my-accounts/topics/{topic_id}/extend`
-  - Body：`{ "count": 3, "extension_hint": "换打工人视角或深挖评论区争议", "engine": "cli" }`
-  - 基于已验证爆款的母选题衍生产出 `2~5` 条子选题，自动写入 `parent_topic_id = topic_id`、`strategy_type = "爆款延伸"`。
-* **获取单条选题原始创作提示词包**：`GET /api/my-accounts/topics/{topic_id}/prompt-pack`
-
-### 16. 全链路任务运行日志与 CLI 默认模型配置
-* **查询统一任务运行日志列表**：`GET /api/task-runs`
-  - Query 参数：`category` (`all` / `ai_gen` / `distill` / `crawl`)、`status`、`only_failed` (`bool`)、`q` (关键词搜索)、`limit` (`1~200`)
-  - 返回：`runs[]`（含 `task_type`、`task_label`、`target_name`、`engine`、`model_name`、`status`、`duration_ms`、`summary`、`error_msg`、`created_at`）、`running_tasks[]`、`counts` (`{all, ai_gen, distill, crawl}`)
-* **查询单条任务详情与日志正文**：`GET /api/task-runs/{task_id}?full=false`
-  - 返回完整结构化字段（含 `input_data`、`output_data`、`current_step`、`screenshots`、`log_text`、`log_size`）
-* **中止进行中或排队任务**：`POST /api/task-runs/{task_id}/cancel`
-* **清理已结束历史任务**：`POST /api/task-runs/clear`
-* **读取/切换 CLI 默认模型列表**：`GET /api/auth/cli/models?provider=google|openai`（真实调用 `agy models` 或 OpenAI `/models`），通过 `POST /api/settings` 保存 `cli_provider` (`auto` / `agy` / `codex`)、`google_model`、`openai_model`（部分字段更新不会清空未提交字段）。
-
-### 17. X (Twitter) List 海外情报监控（纯 HTTP 协议引擎）
-本模块默认采用 **纯 HTTP 协议** 直调 X GraphQL (`ListLatestTweetsTimeline`)，复用系统全局 `proxy_url`，仅需 `auth_token` + `ct0` 两个 Cookie 即可自动游标翻页采集（免开浏览器、兼容 Windows 与 Docker），单 List 上限自动保留最新 1000 条（保护已标星/已转素材推文）。
-
-* **获取监控 List 列表与总览状态**：`GET /api/x-lists`
-  - 返回：`lists[]`（含推文数、高信号数、上次同步状态）、`stats`（总推文数 / 高收藏干货 / 小号黑马 / 已标星）、`auth`（脱敏凭证状态）、`proxy_configured`、`schedule`、`sync_state`。
-* **新增 / 修改 / 删除监控 List**：
-  - `POST /api/x-lists` — Body：`{ "url": "https://x.com/i/lists/1831323011984834737", "name": "海外 AI 工作流" }`（支持直接传数字 ID）
-  - `PUT /api/x-lists/{list_id}` — Body：`{ "name": "...", "enabled": true }`
-  - `DELETE /api/x-lists/{list_id}`
-* **凭证管理（双模式：手动粘贴 或 浏览器登录自动提取）**：
-  - `GET /api/x-lists/auth/status` — 检查 `auth_token` / `ct0` 是否就绪及代理配置
-  - `POST /api/x-lists/auth/credentials` — Body：`{ "auth_token": "...", "ct0": "..." }`（手动保存协议凭证，免开浏览器）
-  - `POST /api/x-lists/auth/open-browser` / `POST /api/x-lists/auth/close-browser` — 可选打开本地或 Docker noVNC 浏览器登录 X 并自动提取 `auth_token` + `ct0`
-* **协议与定时调度配置**：
-  - `GET /api/x-lists/schedule`
-  - `PUT /api/x-lists/schedule`
-    ```json
-    {
-      "x_list_sync_enabled": true,
-      "x_list_schedule_mode": "daily_times",
-      "x_list_daily_times": ["08:30", "14:00", "21:00"],
-      "x_list_interval_hours": 4,
-      "x_list_stop_after_existing": 15,
-      "x_list_query_id": "UMc_lPEeKz_WiKSY8ZT7yw",
-      "x_list_page_count_min": 2,
-      "x_list_page_count_max": 4
-    }
-    ```
-* **触发同步采集（异步写入 `task_runs`）**：
-  - `POST /api/x-lists/{list_id}/sync` — 同步单个 List
-  - `POST /api/x-lists/sync-all` — 依次同步所有已启用 List
-* **多维查询推文池**：`GET /api/x-lists/tweets`
-  - Query 参数：`list_id`、`signal` (`all` / `dry_goods` / `dark_horse` / `signal_any`)、`lang` (`all` / `en` / `zh` / `ja`)、`hide_retweets` (`true` / `false`)、`status` (`active` / `starred` / `used` / `ignored` / `all`)、`days` (`1`/`3`/`7`/`30`/`0`)、`sort` (`published_at` / `bookmark_ratio` / `viral_ratio` / `bookmarks` / `views`)、`q`、`page`、`page_size`
-* **推文状态标记、翻译、媒体代理与素材库联动**：
-  - `GET /api/x-lists/tweets` — 新增 `ai_category` (`all` / `recommended` / `skill` / `tutorial` / `business` / `trend` / `unclassified`) 筛选参数
-  - `POST /api/x-lists/tweets/ai-classify` — Body：`{ "list_id": "all", "days": 7, "signal": "signal_any", "limit": 20, "force": false }`，批量 AI 分类打标并生成中文一句话爆点摘要（写入 `x_tweets.ai_category` / `ai_summary`）
-  - **与「选题与成稿库」联动**：`POST/PUT /api/my-accounts` 支持传 `ref_x_lists: ["1831323011984834737"]`，生成选题时自动注入所绑 X List 的近期高信号推文（支持纯 X 源或与国内对标跨界融合，导出提示词包自动带入原推正文与中文译文）
-  - `PATCH /api/x-lists/tweets/{tweet_id}/status` — Body：`{ "status": "starred" }`（`unread` / `starred` / `used` / `ignored`）
-  - `POST /api/x-lists/tweets/{tweet_id}/translate` — 单条免费直译并永久缓存至 `x_tweets.text_zh`
-  - `POST /api/x-lists/tweets/translate-batch` — Body：`{ "tweet_ids": ["..."] }`（单批最多 25 条）
-  - `POST /api/x-lists/tweets/{tweet_id}/to-material` — 一键转入「故事框架与素材」库（`story_materials`，自动附带中文译文与媒体链接，幂等防重）
-  - `GET /api/x-lists/media-proxy?url=...` — 同源代理加载 `*.twimg.com` 图片与视频（复用 `proxy_url`，支持视频 `Range` 分段拖动）
-
 ---
-
-> [!TIP]
-> **自动化集成与智能体配合指引**：如果您在 Codex / CLI 中调度本系统的 AI 智能体，标准执行逻辑为：
-> 1. **获取任务底稿**：直接通过 `GET /api/distill/pending_tasks/{blogger}/content` 接口从后台拉取底稿内容，无需进行本地底稿文件检测。
-> 2. **AI 分析与本地落盘**：加载底稿后，AI 智能体启动深度推理并生成 HTML 报告与 `SKILL.md`（已全面停用 `SOUL.md`），写入 `output/bloggers/{id}_{safe_name}/` 规范目录。
-> 3. **结果回传与同步**：调用 `POST /api/distill/upload` 将 HTML 报告与 `SKILL.md` 回传后端，后端自动存入 SQLite `blogger_distilled` 主库并同步物理文件，确保 Web 看板实时可用。

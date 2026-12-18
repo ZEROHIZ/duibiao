@@ -6,7 +6,8 @@ FastAPI 后端应用入口 (app.py)
 - 接入全链路任务日志中心 (`task_runs` / `routers/task_runs.py`)，统一记录采集、转录、得到自动化、蒸馏与 AI/CLI 运行记录；
 - 统一 CLI 运行时与默认模型选择 (`services/cli_runtime.py`)，去除重复 `/api/auth/cli/models` 路由与部分保存清空模型字段的覆盖缺陷；
 - Get 笔记默认切换为纯协议引擎 (`scripts/biji_protocol.py`)，支持多账号凭证管理、连通性验证、浏览器沙箱提参与协议/浏览器双模切换；
-- 接入 X (Twitter) List 海外情报监控模块 (`routers/x_lists.py` + `scripts/x_list_crawler.py`)，支持 Playwright 持久化会话、定时采集、爆款筛选与一键转入故事素材库。
+- 接入 X (Twitter) List 海外情报监控模块 (`routers/x_lists.py` + `scripts/x_list_crawler.py`)，支持 Playwright 持久化会话、定时采集、爆款筛选与一键转入故事素材库；
+- 接入「今日情报与推荐雷达」(`routers/recommendations.py` + `services/recommender.py`)，聚合三源高潜力内容、可调权重/偏好学习排序及两级自动拆母题/拉片守护线程。
 """
 
 import os
@@ -43,6 +44,7 @@ from routers.task_runs import router as task_runs_router
 from routers.story_studio import router as story_studio_router, ensure_story_studio_seeded
 from routers.prompts import router as prompts_router
 from routers.x_lists import router as x_lists_router, start_x_list_sync_monitor
+from routers.recommendations import router as recommendations_router, start_recommendations_monitor
 from services.cli_runtime import (
     build_cli_env,
     build_cli_prompt_cmd,
@@ -108,10 +110,12 @@ app.include_router(task_runs_router)
 app.include_router(story_studio_router)
 app.include_router(prompts_router)
 app.include_router(x_lists_router)
+app.include_router(recommendations_router)
 start_spider_update_monitor()
 start_my_accounts_monitor()
 start_trending_sync_monitor()
 start_x_list_sync_monitor()
+start_recommendations_monitor()
 
 # 支持跨域访问 (CORS)
 app.add_middleware(
@@ -2846,7 +2850,10 @@ DEFAULT_SETTINGS = {
     "x_list_ai_classify_enabled": False,
     "x_list_ai_classify_times": ["09:00", "21:30"],
     "x_list_ai_classify_rounds": 2,
-    "x_list_ai_classify_batch_size": 20
+    "x_list_ai_classify_batch_size": 20,
+    "enable_auto_briefing": True,
+    "briefing_auto_time": "07:00",
+    "briefing_cooldown_days": 7
 }
 
 
@@ -3311,6 +3318,9 @@ class SettingsUpdate(BaseModel):
     douyin_max_comments: int = 20
     douyin_skip_existing: bool = True
     biji_sync_mode: Optional[str] = None
+    enable_auto_briefing: Optional[bool] = None
+    briefing_auto_time: Optional[str] = None
+    briefing_cooldown_days: Optional[int] = None
 
 def _normalize_cookie_input(raw_cookie: str) -> str:
     """兼容标准 Cookie 字符串及浏览器导出的 Cookie JSON 数组"""
@@ -3393,6 +3403,12 @@ def update_settings_endpoint(settings: SettingsUpdate):
     if settings.biji_sync_mode is not None:
         biji_mode = settings.biji_sync_mode.strip().lower()
         existing["biji_sync_mode"] = biji_mode if biji_mode in ("protocol", "browser") else "protocol"
+    if settings.enable_auto_briefing is not None:
+        existing["enable_auto_briefing"] = bool(settings.enable_auto_briefing)
+    if settings.briefing_auto_time is not None:
+        existing["briefing_auto_time"] = settings.briefing_auto_time.strip() or "07:00"
+    if settings.briefing_cooldown_days is not None:
+        existing["briefing_cooldown_days"] = max(0, min(30, int(settings.briefing_cooldown_days)))
     if save_settings(existing):
         return {"status": "success"}
     else:
@@ -5358,6 +5374,16 @@ def get_api_documentation_markdown():
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"读取 API 文档失败: {e}")
+
+
+@app.get("/api/docs/structured")
+def get_api_documentation_structured():
+    """返回全站结构化 API 文档目录，供前端 Flow2API 卡片式排版页直接渲染。"""
+    try:
+        from services.api_docs_catalog import get_structured_api_docs
+    except ImportError:
+        from web.backend.services.api_docs_catalog import get_structured_api_docs
+    return {"status": "success", "data": get_structured_api_docs()}
 
 
 # ----------------------------------------------------------

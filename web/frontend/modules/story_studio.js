@@ -1,45 +1,56 @@
 /**
  * web/frontend/modules/story_studio.js
- * 核心职责：「故事框架与素材工坊」前端交互模块（替代旧版“思维模型”页）。
+ * 核心职责：「爆款框架与母题素材工坊」前端交互模块。
  * 主要功能：
- * 1. 01 · 作品信息：对标爆款选片直拆台（按对标账号 / 全部账号、天数、最低点赞、视频时长、排序筛选），支持显式选择执行引擎（本地 agy/codex CLI 或 OpenAI API）及指定模型，点击作品直接「先拉片 → 再抽离骨架」。
- * 2. 02 · 爆款框架：默认展示精简概览卡片网格，点击卡片进入图 2 同款完整 4 列槽位详情页（并支持拉片报告 4 视图弹窗、编辑、删除及一键去融合）。
- * 3. 03 · 故事素材库：「一卡双层」设计（完整故事/情节片段保留可读原文 + 5维 AI 可提取要素），支持列表概览、点击进入双栏详情编辑与 AI 要素提炼、多选带入融合工坊。
- * 4. 04 · 融合改编工坊：可选固定框架或「自由重组」× 多条素材自由分配取材角色（主底本/人物/道具/冲突/金句/混融）× 视角变体 → 生成槽位大纲 → 扩写完整剧本。
+ * 1. 插拔式领域分类注册表（loadDomains & 分类插件管理器）：动态驱动故事剧情、商业财经、知识干货、观点锐评及自定义大类。
+ * 2. 01 · 作品信息：支持指定大类或自动识别拉片拆解，生成法证报告与变量槽骨架。
+ * 3. 02 · 爆款框架：一级大类 × 二级驱动 × 场景标签联动筛选、详情查看、编辑与转存。
+ * 4. 03 · 母题与素材库：拆分为「母题模具(motif) / 细节零件(detail) / 完整种子(seed)」，支持一料拆母题+细节、母题挂载关联及按大类切换 5 维字段语义。
+ * 5. 04 · 融合改编工坊：框架 × 母题 × 细节多角色组装，支持输出 AI 漫剧分镜、纯对白故事剧本或口播干货逐字稿。
  */
 
 (function () {
+    const ASSET_KIND_LABELS = {
+        motif: "母题模具",
+        detail: "细节零件",
+        seed: "完整种子",
+    };
+
     const MATERIAL_TYPE_LABELS = {
-        story_seed: "故事种子",
-        full_story: "完整故事",
-        snippet: "情节片段",
+        story_seed: "完整种子",
+        full_story: "完整内容",
+        snippet: "细节片段",
         story_prototype: "完整故事",
-        character_setup: "片段·人设",
-        prop_symbol: "片段·道具",
+        character_setup: "片段·主体",
+        prop_symbol: "片段·物件/数据",
         conflict_beat: "片段·冲突",
         golden_line: "片段·金句",
     };
 
-    const ELEMENT_META = [
-        { key: "characters", label: "👤 人物关系", placeholder: "每行一条，如：保洁父亲（隐忍怕给孩子丢脸）" },
-        { key: "settings", label: "🌆 场景氛围", placeholder: "每行一条，如：雨夜大厂写字楼门口" },
-        { key: "props", label: "🔑 信物道具", placeholder: "每行一条，如：5块钱热烤红薯 / 防滑劳保鞋" },
-        { key: "conflicts", label: "⚡ 冲突转折", placeholder: "每行一条，如：父亲假装加班实则躲在保洁间" },
-        { key: "quotes", label: "💬 高光金句", placeholder: "每行一条，如：你是我站在这栋楼里最大的底气" },
+    const DEFAULT_ELEMENT_META = [
+        { key: "characters", label: "👤 人物关系", placeholder: "每行一条" },
+        { key: "settings", label: "🌆 场景氛围", placeholder: "每行一条" },
+        { key: "props", label: "🔑 3秒可视物件", placeholder: "每行一条" },
+        { key: "conflicts", label: "⚡ 冲突与时间差", placeholder: "每行一条" },
+        { key: "quotes", label: "💬 原声金句", placeholder: "每行一条" },
     ];
 
-    const MATERIAL_ROLE_OPTIONS = [
-        { value: "auto_blend", label: "自由混融（全部要素）" },
-        { value: "main_story", label: "主故事底本（情节主线）" },
-        { value: "characters", label: "只取人物与关系" },
-        { value: "props", label: "只取信物道具" },
-        { value: "conflicts", label: "只取冲突桥段" },
-        { value: "quotes", label: "只取高光金句" },
-    ];
+    const ROLE_ORDER = ["auto_blend", "motif_engine", "main_story", "characters", "props", "conflicts", "quotes"];
+    const DEFAULT_ROLE_LABELS = {
+        auto_blend: "自由混融（全部要素）",
+        motif_engine: "核心母题模具（借冲突引擎换壳）",
+        main_story: "主底本（核心脉络）",
+        characters: "只取主体/人物",
+        props: "只取物件/硬数据",
+        conflicts: "只取冲突/隐藏机制",
+        quotes: "只取金句/神类比",
+    };
 
     const state = {
         initialized: false,
         activeSubTab: "works", // works | frameworks | materials | fusion
+        domains: [], // enabled domains
+        allDomains: [], // including disabled
         frameworks: [],
         materials: [],
         fusions: [],
@@ -55,9 +66,15 @@
         benchObserver: null,
         enginesMeta: null,
         summary: null,
+        selectedFwDomain: "all",
+        selectedFwDrive: "all",
         selectedFwTag: "all",
         fwSearch: "",
         activeFrameworkId: null,
+        selectedMatDomain: "all",
+        selectedMatDrive: "all",
+        selectedMatKind: "all",
+        selectedMatMotifId: 0,
         selectedMatOrigin: "all",
         selectedMatTag: "all",
         matSearch: "",
@@ -65,10 +82,12 @@
         materialDetailEditing: false,
         selectedMaterialIds: new Set(),
         materialRoles: {},
-        brainstormSeeds: [],
+        selectedFusionDomain: "all",
+        selectedFusionMatKind: "all",
         activeFusion: null,
         scriptEditMode: false,
         editingFrameworkId: null,
+        editingDomainId: null,
         activeForensicFw: null,
         activeForensicTab: "report",
     };
@@ -142,6 +161,143 @@
         }
     }
 
+    function getDomainPack(domainId) {
+        const id = String(domainId || "").trim().toLowerCase();
+        return (
+            state.domains.find((d) => d.id === id) ||
+            state.allDomains.find((d) => d.id === id) ||
+            state.domains[0] ||
+            state.allDomains[0] ||
+            null
+        );
+    }
+
+    function getDomainName(domainId) {
+        const pack = getDomainPack(domainId);
+        return pack ? pack.name : (domainId || "故事剧情");
+    }
+
+    function getElementMeta(domainId) {
+        const pack = getDomainPack(domainId);
+        if (pack && Array.isArray(pack.element_schema) && pack.element_schema.length) {
+            return pack.element_schema;
+        }
+        return DEFAULT_ELEMENT_META;
+    }
+
+    function getMotifSchema(domainId) {
+        const pack = getDomainPack(domainId);
+        const ms = (pack && pack.motif_schema) || {};
+        return {
+            side_a_label: ms.side_a_label || "起手状态",
+            side_b_label: ms.side_b_label || "关键变化",
+            engine_label: ms.engine_label || "情绪落点",
+        };
+    }
+
+    function getRoleOptions(domainId) {
+        const pack = getDomainPack(domainId);
+        const labels = (pack && pack.role_labels) || {};
+        return ROLE_ORDER.map((val) => ({
+            value: val,
+            label: labels[val] || DEFAULT_ROLE_LABELS[val] || val,
+        }));
+    }
+
+    function _syncDriveSelect(selectId, domainId, emptyLabel = "不指定 / 自动") {
+        const sel = document.getElementById(selectId);
+        if (!sel) return;
+        const cur = sel.value;
+        const pack = getDomainPack(domainId);
+        const tags = (pack && pack.drive_tags) || [];
+        sel.innerHTML =
+            `<option value="">${_esc(emptyLabel)}</option>` +
+            tags.map((t) => `<option value="${_esc(t)}">${_esc(t)}</option>`).join("");
+        if (cur && tags.includes(cur)) sel.value = cur;
+    }
+
+    function _syncManualFormKindUI() {
+        const kind = document.getElementById("ss-mat-form-kind")?.value || "seed";
+        const domId = document.getElementById("ss-mat-form-domain")?.value || "story";
+        const motifWrap = document.getElementById("ss-mat-form-motif-wrap");
+        const metaBox = document.getElementById("ss-mat-form-motif-meta");
+        if (motifWrap) motifWrap.style.display = kind === "motif" ? "none" : "flex";
+        if (metaBox) metaBox.style.display = kind === "motif" ? "block" : "none";
+
+        const ms = getMotifSchema(domId);
+        const lA = document.getElementById("ss-mat-form-side-a-label");
+        const lB = document.getElementById("ss-mat-form-side-b-label");
+        const lE = document.getElementById("ss-mat-form-engine-label");
+        if (lA) lA.textContent = ms.side_a_label;
+        if (lB) lB.textContent = ms.side_b_label;
+        if (lE) lE.textContent = ms.engine_label;
+    }
+
+    function _syncMotifSelectOptions(selectId, domainId, excludeId = 0) {
+        const sel = document.getElementById(selectId);
+        if (!sel) return;
+        const cur = sel.value;
+        const motifs = state.materials.filter(
+            (m) => m.asset_kind === "motif" && m.id !== Number(excludeId || 0) && (!domainId || domainId === "all" || m.domain === domainId)
+        );
+        sel.innerHTML =
+            `<option value="0">独立素材（不挂载母题）</option>` +
+            motifs.map((m) => `<option value="${m.id}">[母题] ${_esc(m.title)}</option>`).join("");
+        if (cur && motifs.some((m) => String(m.id) === cur)) {
+            sel.value = cur;
+        }
+    }
+
+    function populateAllDomainSelects() {
+        const doms = state.domains || [];
+        const domOpts = doms.map((d) => `<option value="${_esc(d.id)}">${_esc(d.name)}</option>`).join("");
+
+        const exSel = document.getElementById("ss-extract-domain");
+        if (exSel) {
+            const cur = exSel.value;
+            exSel.innerHTML = `<option value="auto">自动识别大类</option>` + domOpts;
+            if (cur === "auto" || doms.some((d) => d.id === cur)) exSel.value = cur;
+        }
+
+        const fusDom = document.getElementById("ss-fusion-domain-filter");
+        if (fusDom) {
+            const cur = fusDom.value || state.selectedFusionDomain || "all";
+            fusDom.innerHTML = `<option value="all">全部大类（跨领域混搭）</option>` + domOpts;
+            fusDom.value = cur === "all" || doms.some((d) => d.id === cur) ? cur : "all";
+        }
+
+        ["ss-mat-ai-domain", "ss-mat-form-domain", "ss-fw-edit-domain"].forEach((id) => {
+            const sel = document.getElementById(id);
+            if (!sel) return;
+            const cur = sel.value;
+            sel.innerHTML = domOpts || `<option value="story">故事剧情</option>`;
+            if (cur && doms.some((d) => d.id === cur)) sel.value = cur;
+            else if (doms.length) sel.value = doms[0].id;
+        });
+
+        _syncDriveSelect("ss-mat-form-drive", document.getElementById("ss-mat-form-domain")?.value, "自动 / 不指定");
+        _syncDriveSelect("ss-fw-edit-drive", document.getElementById("ss-fw-edit-domain")?.value, "不指定");
+        _syncMotifSelectOptions("ss-mat-form-motif", document.getElementById("ss-mat-form-domain")?.value);
+        _syncManualFormKindUI();
+    }
+
+    async function loadDomains(includeDisabled = false) {
+        try {
+            const resp = await _api(`/api/story-studio/domains?include_disabled=${includeDisabled ? "true" : "false"}`);
+            const list = resp.data || [];
+            if (includeDisabled) {
+                state.allDomains = list;
+                state.domains = list.filter((d) => d.enabled);
+            } else {
+                state.domains = list;
+                if (!state.allDomains.length) state.allDomains = list;
+            }
+            populateAllDomainSelects();
+        } catch (e) {
+            console.error("[StoryStudio] loadDomains error:", e);
+        }
+    }
+
     // ----------------------------------------------------------
     // 初始化与事件绑定
     // ----------------------------------------------------------
@@ -168,10 +324,6 @@
         const fusEng = document.getElementById("ss-fusion-engine");
         if (fusEng) {
             fusEng.addEventListener("change", () => syncModelSelect("ss-fusion-engine", "ss-fusion-model"));
-        }
-        const bsEng = document.getElementById("ss-bs-engine");
-        if (bsEng) {
-            bsEng.addEventListener("change", () => syncModelSelect("ss-bs-engine", "ss-bs-model"));
         }
         const matAiEng = document.getElementById("ss-mat-ai-engine");
         if (matAiEng) {
@@ -227,7 +379,7 @@
             });
         }
 
-        // 素材搜索防抖
+        // 素材搜索防抖与筛选联动
         let matTimer = null;
         const matSearch = document.getElementById("ss-mat-search");
         if (matSearch) {
@@ -240,31 +392,53 @@
             });
         }
 
-        document.querySelectorAll("[data-ss-mat-origin]").forEach((btn) => {
+        const matOriginSel = document.getElementById("ss-mat-origin-select");
+        if (matOriginSel) {
+            matOriginSel.addEventListener("change", () => {
+                state.selectedMatOrigin = matOriginSel.value || "all";
+                loadMaterials();
+            });
+        }
+
+        document.querySelectorAll("[data-ss-mat-kind]").forEach((btn) => {
             btn.addEventListener("click", () => {
-                document.querySelectorAll("[data-ss-mat-origin]").forEach((b) => b.classList.remove("active"));
+                document.querySelectorAll("[data-ss-mat-kind]").forEach((b) => b.classList.remove("active"));
                 btn.classList.add("active");
-                state.selectedMatOrigin = btn.getAttribute("data-ss-mat-origin") || "all";
+                state.selectedMatKind = btn.getAttribute("data-ss-mat-kind") || "all";
                 loadMaterials();
             });
         });
 
-        const btnToggleBrainstorm = document.getElementById("ss-btn-toggle-brainstorm");
-        if (btnToggleBrainstorm) {
-            btnToggleBrainstorm.addEventListener("click", () => {
-                const box = document.getElementById("ss-seed-brainstorm-panel");
-                if (box) {
-                    const willShow = box.style.display === "none";
-                    box.style.display = willShow ? "block" : "none";
-                    if (willShow) renderBrainstormSelectors();
-                }
+        // 大类下拉联动二级驱动与母题选项
+        document.getElementById("ss-mat-form-domain")?.addEventListener("change", (e) => {
+            _syncDriveSelect("ss-mat-form-drive", e.target.value, "自动 / 不指定");
+            _syncMotifSelectOptions("ss-mat-form-motif", e.target.value);
+            _syncManualFormKindUI();
+        });
+        document.getElementById("ss-mat-form-kind")?.addEventListener("change", _syncManualFormKindUI);
+        document.getElementById("ss-fw-edit-domain")?.addEventListener("change", (e) => {
+            _syncDriveSelect("ss-fw-edit-drive", e.target.value, "不指定");
+        });
+        document.getElementById("ss-fusion-domain-filter")?.addEventListener("change", (e) => {
+            state.selectedFusionDomain = e.target.value || "all";
+            renderFusionConfigPanel();
+        });
+        document.querySelectorAll("[data-fus-kind]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                document.querySelectorAll("[data-fus-kind]").forEach((b) => b.classList.remove("active"));
+                btn.classList.add("active");
+                state.selectedFusionMatKind = btn.getAttribute("data-fus-kind") || "all";
+                renderFusionConfigPanel();
             });
-        }
+        });
 
-        const btnRunBrainstorm = document.getElementById("ss-btn-run-brainstorm");
-        if (btnRunBrainstorm) {
-            btnRunBrainstorm.addEventListener("click", handleBrainstormSeeds);
-        }
+        // 分类插件管理器弹窗
+        document.getElementById("ss-btn-open-domain-manager")?.addEventListener("click", openDomainManagerModal);
+        document.getElementById("ss-domain-modal-close")?.addEventListener("click", closeDomainManagerModal);
+        document.getElementById("ss-btn-new-domain")?.addEventListener("click", () => selectDomainInManager(null));
+        document.getElementById("ss-btn-reset-domains")?.addEventListener("click", handleResetBuiltinDomains);
+        document.getElementById("ss-btn-del-domain")?.addEventListener("click", handleDeleteCustomDomain);
+        document.getElementById("ss-domain-mgr-form")?.addEventListener("submit", handleSaveDomainPlugin);
 
         const btnBackMatGrid = document.getElementById("ss-btn-back-mat-grid");
         if (btnBackMatGrid) {
@@ -380,9 +554,7 @@
         } else if (state.activeSubTab === "frameworks") {
             loadFrameworks();
         } else if (state.activeSubTab === "materials") {
-            Promise.all([loadMaterials(), loadFrameworks(false), loadAccounts()]).then(() => {
-                renderBrainstormSelectors();
-            });
+            Promise.all([loadMaterials(), loadFrameworks(false), loadAccounts()]);
         } else if (state.activeSubTab === "fusion") {
             Promise.all([loadFrameworks(false), loadMaterials(false), loadFusions(), loadAccounts()]).then(() => {
                 renderFusionConfigPanel();
@@ -393,6 +565,7 @@
 
     async function initOrRefresh() {
         bindEventsOnce();
+        await loadDomains(true);
         await Promise.all([
             loadSummary(),
             loadEngines(false),
@@ -402,7 +575,6 @@
             loadFusions(),
             loadAccounts(),
         ]);
-        renderBrainstormSelectors();
         renderFusionConfigPanel();
         renderFusionWorkspace();
     }
@@ -432,7 +604,6 @@
         const targets = [
             { engId: "ss-extract-engine", modId: "ss-extract-model", hintId: "ss-extract-engine-hint" },
             { engId: "ss-fusion-engine", modId: "ss-fusion-model", hintId: null },
-            { engId: "ss-bs-engine", modId: "ss-bs-model", hintId: null },
             { engId: "ss-mat-ai-engine", modId: "ss-mat-ai-model", hintId: null },
         ];
 
@@ -532,6 +703,10 @@
             const resp = await _api("/api/story-studio/summary");
             state.summary = resp.data || null;
             const d = state.summary || {};
+            if (Array.isArray(d.domains) && d.domains.length) {
+                state.domains = d.domains;
+                populateAllDomainSelects();
+            }
             const elFw = document.getElementById("ss-stat-fw");
             const elMat = document.getElementById("ss-stat-mat");
             const elFus = document.getElementById("ss-stat-fus");
@@ -767,12 +942,16 @@
 
     async function handleExtractBenchmarkNote(noteId, btnEl) {
         if (!noteId) return;
+        const domEl = document.getElementById("ss-extract-domain");
         const engEl = document.getElementById("ss-extract-engine");
         const modEl = document.getElementById("ss-extract-model");
+        const autoSplitEl = document.getElementById("ss-extract-auto-split");
         const statusBox = document.getElementById("ss-extract-progress");
         const resultBox = document.getElementById("ss-extract-preview");
+        const domain = (domEl && domEl.value) || "auto";
         const engine = (engEl && engEl.value) || "auto";
         const model = (modEl && modEl.value) || "";
+        const auto_split_materials = autoSplitEl ? Boolean(autoSplitEl.checked) : true;
 
         const allBtns = document.querySelectorAll(".ss-btn-extract-note");
         allBtns.forEach((b) => (b.disabled = true));
@@ -780,7 +959,7 @@
 
         if (statusBox) {
             statusBox.style.display = "block";
-            statusBox.innerHTML = `<div class="ss-progress-line">正在提交对标作品拉片任务（引擎：${_esc(engine)}${model ? " / " + _esc(model) : ""}）...</div>`;
+            statusBox.innerHTML = `<div class="ss-progress-line">正在提交对标作品拉片任务（大类：${_esc(domain === "auto" ? "自动识别" : getDomainName(domain))} · 引擎：${_esc(engine)}${model ? " / " + _esc(model) : ""}）...</div>`;
         }
         if (resultBox) resultBox.style.display = "none";
 
@@ -788,7 +967,7 @@
             const startResp = await _api("/api/story-studio/extract-note", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ note_id: noteId, engine, model, auto_save: true }),
+                body: JSON.stringify({ note_id: noteId, domain, engine, model, auto_save: true, auto_split_materials }),
             });
 
             const job = await _pollJob(startResp.job_id, (j) => {
@@ -825,8 +1004,7 @@
             }
             renderExtractPreview(resData);
             _toast("拉片拆解完成并已入库！", "success");
-            await Promise.all([loadSummary(), loadBenchmarkWorks(), loadFrameworks(false)]);
-            renderBrainstormSelectors();
+            await Promise.all([loadSummary(), loadBenchmarkWorks(), loadFrameworks(false), loadMaterials(false)]);
             renderFusionConfigPanel();
         } catch (e) {
             if (statusBox) {
@@ -844,26 +1022,39 @@
         if (!box) return;
         const ex = resData.extracted || {};
         const savedFw = resData.saved_framework || null;
+        const savedMotif = resData.saved_motif || null;
+        const savedDetailsCnt = Number(resData.saved_details_count || 0);
 
         const fwDetailBtn = savedFw
             ? `<button type="button" id="ss-preview-goto-fw" class="btn-primary" style="width:auto; padding:0.24rem 0.7rem; font-size:0.78rem; margin-left:0.65rem;">查看完整框架详情 →</button>`
+            : "";
+        const motifBtn = savedMotif
+            ? `<button type="button" id="ss-preview-goto-motif" class="btn-text" style="border:1px solid var(--ink-primary); padding:0.24rem 0.65rem; font-size:0.78rem; margin-left:0.45rem;">查看拆出的母题+细节 (${savedDetailsCnt}) →</button>`
             : "";
         const forensicBtn = savedFw && savedFw.forensic_data && Object.keys(savedFw.forensic_data).length
             ? `<button type="button" id="ss-preview-open-forensic" class="btn-text" style="border:1px solid var(--accent-primary); color:var(--accent-primary); padding:0.24rem 0.65rem; font-size:0.78rem; margin-left:0.45rem;">🔍 查看拉片报告</button>`
             : "";
         const closeBtn = `<button type="button" id="ss-preview-close" class="btn-text" style="margin-left:auto; padding:0.2rem 0.5rem; font-size:0.76rem; color:var(--ink-secondary);">× 收起</button>`;
+        const motifTip = savedMotif
+            ? ` · 同步拆出母题《${_esc(savedMotif.title)}》及 ${savedDetailsCnt} 条画面细节`
+            : "";
 
         box.style.display = "block";
         box.innerHTML = `
             <div class="ss-preview-banner" style="display:flex; flex-wrap:wrap; align-items:center; gap:0.35rem; margin-bottom:0;">
-                <span>✅ 拉片拆解完成，已入库至「02 · 爆款框架」：<strong>${_esc(ex.title || "未命名框架")}</strong></span>
-                ${fwDetailBtn}${forensicBtn}${closeBtn}
+                <span>✅ 拉片拆解完成，已入库至「02 · 爆款框架」：<strong>${_esc(ex.title || "未命名框架")}</strong>${motifTip}</span>
+                ${fwDetailBtn}${motifBtn}${forensicBtn}${closeBtn}
             </div>
         `;
 
         const btnGoto = document.getElementById("ss-preview-goto-fw");
         if (btnGoto && savedFw) {
             btnGoto.addEventListener("click", () => jumpToFrameworkDetail(savedFw.id));
+        }
+
+        const btnGotoMotif = document.getElementById("ss-preview-goto-motif");
+        if (btnGotoMotif && savedMotif) {
+            btnGotoMotif.addEventListener("click", () => jumpToMaterialDetail(savedMotif.id));
         }
 
         const btnOpenForensic = document.getElementById("ss-preview-open-forensic");
@@ -885,6 +1076,12 @@
 
     async function loadFrameworks(renderNow = true) {
         const params = new URLSearchParams();
+        if (state.selectedFwDomain && state.selectedFwDomain !== "all") {
+            params.set("domain", state.selectedFwDomain);
+        }
+        if (state.selectedFwDrive && state.selectedFwDrive !== "all") {
+            params.set("drive_tag", state.selectedFwDrive);
+        }
         if (state.selectedFwTag && state.selectedFwTag !== "all") {
             params.set("tag", state.selectedFwTag);
         }
@@ -895,6 +1092,7 @@
             const qs = params.toString() ? `?${params.toString()}` : "";
             state.frameworks = await _api(`/api/story-studio/frameworks${qs}`);
             if (renderNow) {
+                renderFrameworkTaxonomyFilters();
                 renderFrameworkTagFilters();
                 renderFrameworksGrid();
                 if (state.activeFrameworkId) {
@@ -909,6 +1107,54 @@
         } catch (e) {
             const gridEl = document.getElementById("ss-frameworks-grid");
             if (gridEl) gridEl.innerHTML = `<div class="lead-text" style="color:var(--accent-primary);">加载框架库失败: ${_esc(e.message)}</div>`;
+        }
+    }
+
+    function renderFrameworkTaxonomyFilters() {
+        const domWrap = document.getElementById("ss-fw-domain-filters");
+        const driveRow = document.getElementById("ss-fw-drive-row");
+        const driveLabelEl = document.getElementById("ss-fw-drive-label");
+        const driveWrap = document.getElementById("ss-fw-drive-filters");
+
+        if (domWrap) {
+            const doms = state.domains || [];
+            let html = `<button type="button" class="filter-tag ${state.selectedFwDomain === "all" ? "active" : ""}" data-fw-domain="all">全部大类</button>`;
+            doms.forEach((d) => {
+                const active = state.selectedFwDomain === d.id ? "active" : "";
+                html += `<button type="button" class="filter-tag ${active}" data-fw-domain="${_esc(d.id)}">${_esc(d.name)}</button>`;
+            });
+            domWrap.innerHTML = html;
+            domWrap.querySelectorAll("[data-fw-domain]").forEach((btn) => {
+                btn.addEventListener("click", () => {
+                    state.selectedFwDomain = btn.getAttribute("data-fw-domain") || "all";
+                    state.selectedFwDrive = "all";
+                    loadFrameworks();
+                });
+            });
+        }
+
+        if (driveRow && driveWrap) {
+            if (state.selectedFwDomain === "all") {
+                driveRow.style.display = "none";
+                driveWrap.innerHTML = "";
+            } else {
+                const pack = getDomainPack(state.selectedFwDomain);
+                const tags = (pack && pack.drive_tags) || [];
+                if (driveLabelEl) driveLabelEl.textContent = (pack && pack.drive_label) || "二级驱动";
+                driveRow.style.display = tags.length ? "flex" : "none";
+                let html = `<button type="button" class="filter-tag ${state.selectedFwDrive === "all" ? "active" : ""}" data-fw-drive="all">全部</button>`;
+                tags.forEach((t) => {
+                    const active = state.selectedFwDrive === t ? "active" : "";
+                    html += `<button type="button" class="filter-tag ${active}" data-fw-drive="${_esc(t)}">${_esc(t)}</button>`;
+                });
+                driveWrap.innerHTML = html;
+                driveWrap.querySelectorAll("[data-fw-drive]").forEach((btn) => {
+                    btn.addEventListener("click", () => {
+                        state.selectedFwDrive = btn.getAttribute("data-fw-drive") || "all";
+                        loadFrameworks();
+                    });
+                });
+            }
         }
     }
 
@@ -946,6 +1192,8 @@
 
         gridEl.innerHTML = state.frameworks
             .map((fw) => {
+                const domBadge = `<span class="ss-domain-pill">${_esc(getDomainName(fw.domain))}</span>`;
+                const driveBadge = fw.drive_tag ? `<span class="ss-drive-pill">${_esc(fw.drive_tag)}</span>` : "";
                 const tagsHtml = (fw.use_case_tags || [])
                     .map((t) => `<span class="ss-tag-pill">${_esc(t)}</span>`)
                     .join("");
@@ -960,7 +1208,7 @@
                             ${forensicTag}
                         </div>
                         <h3 class="ss-fw-summary-title">${_esc(fw.title)}</h3>
-                        <div class="ss-tag-row" style="margin-bottom:0.2rem;">${tagsHtml}</div>
+                        <div class="ss-tag-row" style="margin-bottom:0.2rem;">${domBadge}${driveBadge}${tagsHtml}</div>
                         ${
                             fw.core_engine
                                 ? `<div class="ss-fw-summary-engine">${_esc(fw.core_engine)}</div>`
@@ -1144,10 +1392,14 @@
                     </div>
                 </div>
 
-                <div class="ss-tag-row">${tagsHtml}</div>
+                <div class="ss-tag-row">
+                    <span class="ss-domain-pill">${_esc(getDomainName(fw.domain))}</span>
+                    ${fw.drive_tag ? `<span class="ss-drive-pill">${_esc(fw.drive_tag)}</span>` : ""}
+                    ${tagsHtml}
+                </div>
 
-                ${fw.core_engine ? `<div class="ss-engine-line"><strong>底层情绪引擎：</strong>${_esc(fw.core_engine)}</div>` : ""}
-                ${fw.emotion_arc ? `<div class="ss-arc-line"><strong>情绪曲线：</strong>${_esc(fw.emotion_arc)}</div>` : ""}
+                ${fw.core_engine ? `<div class="ss-engine-line"><strong>框架核心看点：</strong>${_esc(fw.core_engine)}</div>` : ""}
+                ${fw.emotion_arc ? `<div class="ss-arc-line"><strong>情绪节奏曲线（管心跳起伏，非母题）：</strong>${_esc(fw.emotion_arc)}</div>` : ""}
 
                 ${renderSlotsTableHtml(fw.slots, false)}
                 ${variantsHtml}
@@ -1592,6 +1844,12 @@
         document.getElementById("ss-fw-modal-heading").textContent = fw ? `编辑框架 #${fw.id}` : "手工新建爆款框架";
         document.getElementById("ss-fw-edit-title").value = fw ? fw.title || "" : "";
         document.getElementById("ss-fw-edit-tags").value = fw ? (fw.use_case_tags || []).join("、") : "情感故事、AI漫剧";
+        const domSel = document.getElementById("ss-fw-edit-domain");
+        const driveSel = document.getElementById("ss-fw-edit-drive");
+        const domVal = (fw && fw.domain) || (state.domains[0] && state.domains[0].id) || "story";
+        if (domSel) domSel.value = domVal;
+        _syncDriveSelect("ss-fw-edit-drive", domVal, "不指定");
+        if (driveSel && fw && fw.drive_tag) driveSel.value = fw.drive_tag;
         document.getElementById("ss-fw-edit-engine").value = fw ? fw.core_engine || "" : "";
         document.getElementById("ss-fw-edit-arc").value = fw ? fw.emotion_arc || "" : "";
 
@@ -1629,6 +1887,8 @@
     async function handleSaveFrameworkModal(e) {
         e.preventDefault();
         const title = document.getElementById("ss-fw-edit-title").value.trim();
+        const domain = document.getElementById("ss-fw-edit-domain")?.value || "story";
+        const drive_tag = document.getElementById("ss-fw-edit-drive")?.value || "";
         const tagsRaw = document.getElementById("ss-fw-edit-tags").value.trim();
         const core_engine = document.getElementById("ss-fw-edit-engine").value.trim();
         const emotion_arc = document.getElementById("ss-fw-edit-arc").value.trim();
@@ -1655,6 +1915,8 @@
             : null;
         const payload = {
             title,
+            domain,
+            drive_tag,
             use_case_tags,
             core_engine,
             emotion_arc,
@@ -1692,15 +1954,17 @@
     }
 
     // ----------------------------------------------------------
-    // 03 · 故事素材库（一卡双层：完整原文 + 5维 AI 可提取要素）
+    // 03 · 母题与素材库（母题模具 / 细节零件 / 完整种子 + 动态 5 维要素）
     // ----------------------------------------------------------
 
-    function addMaterialToRecipe(matId, role = "auto_blend") {
+    function addMaterialToRecipe(matId, role = "") {
         const id = Number(matId);
         if (!id) return;
         state.selectedMaterialIds.add(id);
         if (!state.materialRoles[id]) {
-            state.materialRoles[id] = role;
+            const mat = state.materials.find((x) => Number(x.id) === id);
+            const fallbackRole = mat && mat.asset_kind === "motif" ? "motif_engine" : "auto_blend";
+            state.materialRoles[id] = role || fallbackRole;
         }
     }
 
@@ -1710,16 +1974,99 @@
         delete state.materialRoles[id];
     }
 
-    function _renderMatElementsMiniPreview(elements) {
-        const elems = elements || {};
-        return ELEMENT_META.map((meta) => {
-            const count = (elems[meta.key] || []).length;
-            return `<span class="ss-elem-mini-chip ${count > 0 ? "has-items" : ""}">${_esc(meta.label)} ×${count}</span>`;
-        }).join("");
+    function _formatMatSourceShort(rawSource) {
+        return String(rawSource || "手工录入")
+            .replace(/\s*·\s*(母题拆解|细节拆解)\s*$/g, "")
+            .trim() || "手工录入";
+    }
+
+    function _formatMatTimeShort(rawTs) {
+        const s = String(rawTs || "").trim();
+        if (!s) return "—";
+        const m = s.match(/(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})/);
+        if (m) return `${m[2]}-${m[3]} ${m[4]}:${m[5]}`;
+        return s.slice(0, 16);
+    }
+
+    function renderMaterialTaxonomyFilters() {
+        const domWrap = document.getElementById("ss-mat-domain-filters");
+        const driveRow = document.getElementById("ss-mat-drive-row");
+        const driveLabelEl = document.getElementById("ss-mat-drive-label");
+        const driveWrap = document.getElementById("ss-mat-drive-filters");
+        const motifPill = document.getElementById("ss-mat-motif-filter-pill");
+
+        if (domWrap) {
+            const doms = state.domains || [];
+            let html = `<button type="button" class="filter-tag ${state.selectedMatDomain === "all" ? "active" : ""}" data-mat-domain="all">全部大类</button>`;
+            doms.forEach((d) => {
+                const active = state.selectedMatDomain === d.id ? "active" : "";
+                html += `<button type="button" class="filter-tag ${active}" data-mat-domain="${_esc(d.id)}">${_esc(d.name)}</button>`;
+            });
+            domWrap.innerHTML = html;
+            domWrap.querySelectorAll("[data-mat-domain]").forEach((btn) => {
+                btn.addEventListener("click", () => {
+                    state.selectedMatDomain = btn.getAttribute("data-mat-domain") || "all";
+                    state.selectedMatDrive = "all";
+                    loadMaterials();
+                });
+            });
+        }
+
+        if (driveRow && driveWrap) {
+            if (state.selectedMatDomain === "all") {
+                driveRow.style.display = "none";
+                driveWrap.innerHTML = "";
+            } else {
+                const pack = getDomainPack(state.selectedMatDomain);
+                const tags = (pack && pack.drive_tags) || [];
+                if (driveLabelEl) driveLabelEl.textContent = (pack && pack.drive_label) || "二级驱动";
+                driveRow.style.display = tags.length ? "flex" : "none";
+                let html = `<button type="button" class="filter-tag ${state.selectedMatDrive === "all" ? "active" : ""}" data-mat-drive="all">全部</button>`;
+                tags.forEach((t) => {
+                    const active = state.selectedMatDrive === t ? "active" : "";
+                    html += `<button type="button" class="filter-tag ${active}" data-mat-drive="${_esc(t)}">${_esc(t)}</button>`;
+                });
+                driveWrap.innerHTML = html;
+                driveWrap.querySelectorAll("[data-mat-drive]").forEach((btn) => {
+                    btn.addEventListener("click", () => {
+                        state.selectedMatDrive = btn.getAttribute("data-mat-drive") || "all";
+                        loadMaterials();
+                    });
+                });
+            }
+        }
+
+        if (motifPill) {
+            if (state.selectedMatMotifId > 0) {
+                const m = state.materials.find((x) => x.id === state.selectedMatMotifId);
+                const mName = m ? m.title : `#${state.selectedMatMotifId}`;
+                motifPill.style.display = "inline-flex";
+                motifPill.innerHTML = `<span>正在看母题「${_esc(mName)}」及其细节</span><button type="button" id="ss-btn-clear-motif-filter" class="btn-text" style="padding:0 0.25rem;">✕</button>`;
+                document.getElementById("ss-btn-clear-motif-filter")?.addEventListener("click", () => {
+                    state.selectedMatMotifId = 0;
+                    loadMaterials();
+                });
+            } else {
+                motifPill.style.display = "none";
+                motifPill.innerHTML = "";
+            }
+        }
     }
 
     async function loadMaterials(renderNow = true) {
         const params = new URLSearchParams();
+        if (state.selectedMatDomain && state.selectedMatDomain !== "all") {
+            params.set("domain", state.selectedMatDomain);
+        }
+        if (state.selectedMatDrive && state.selectedMatDrive !== "all") {
+            params.set("drive_tag", state.selectedMatDrive);
+        }
+        if (state.selectedMatKind && state.selectedMatKind !== "all") {
+            params.set("asset_kind", state.selectedMatKind);
+        }
+        if (state.selectedMatMotifId && state.selectedMatMotifId > 0) {
+            params.set("motif_id", String(state.selectedMatMotifId));
+        }
         if (state.selectedMatOrigin && state.selectedMatOrigin !== "all") {
             params.set("origin", state.selectedMatOrigin);
         }
@@ -1732,7 +2079,9 @@
         try {
             const qs = params.toString() ? `?${params.toString()}` : "";
             state.materials = await _api(`/api/story-studio/materials${qs}`);
+            _syncMotifSelectOptions("ss-mat-form-motif", document.getElementById("ss-mat-form-domain")?.value);
             if (renderNow) {
+                renderMaterialTaxonomyFilters();
                 renderMaterialsList();
                 if (state.activeMaterialId) {
                     const found = state.materials.find((x) => x.id === state.activeMaterialId);
@@ -1741,8 +2090,17 @@
             }
         } catch (e) {
             const box = document.getElementById("ss-materials-list");
-            if (box) box.innerHTML = `<div class="lead-text" style="color:var(--accent-primary);">加载种子库失败: ${_esc(e.message)}</div>`;
+            if (box) box.innerHTML = `<div class="lead-text" style="color:var(--accent-primary);">加载母题与素材库失败: ${_esc(e.message)}</div>`;
         }
+    }
+
+    function _selectMotifWithDetails(motifId) {
+        const id = Number(motifId);
+        if (!id) return;
+        addMaterialToRecipe(id, "motif_engine");
+        state.materials
+            .filter((x) => Number(x.motif_id) === id)
+            .forEach((det) => addMaterialToRecipe(det.id, "auto_blend"));
     }
 
     function renderMaterialsList() {
@@ -1754,41 +2112,84 @@
 
         if (!container) return;
         if (!state.materials.length) {
-            container.innerHTML = `<div class="aside-box"><p class="lead-text">暂无符合条件的故事种子。点击上方「✨ AI 批量出故事种子」一键生成原创灵感，或点击「+ 投喂外部语料 / 手工录入」将新闻、热评浓缩成 200 字因果种子。</p></div>`;
+            container.innerHTML = `<div class="aside-box"><p class="lead-text">暂无符合条件的母题或素材。点击上方「+ 投喂语料拆母题 / 手工录入」，或在仪表盘点击一键拆母题/视频拉片自动入库。</p></div>`;
             return;
         }
 
-        container.innerHTML = state.materials
+        const kindShortLabels = { motif: "母题", detail: "细节", seed: "种子" };
+        const rowsHtml = state.materials
             .map((m) => {
                 const checked = state.selectedMaterialIds.has(m.id) ? "checked" : "";
-                const typeLabel = MATERIAL_TYPE_LABELS[m.material_type] || "故事种子";
-                const tagsHtml = (m.tags || []).map((t) => `<span class="ss-tag-pill">${_esc(t)}</span>`).join("");
+                const kind = m.asset_kind || "seed";
+                const kindLabel = kindShortLabels[kind] || "种子";
+                const domName = getDomainName(m.domain);
+                const driveSub = m.drive_tag ? `${domName} · ${m.drive_tag}` : domName;
+
+                let coreLine = String(m.summary || "").trim();
+                if (!coreLine && kind === "motif") {
+                    const mm = m.motif_meta || {};
+                    if (mm.engine) coreLine = mm.engine;
+                }
+                if (!coreLine) {
+                    coreLine = String(m.content || "").replace(/\s+/g, " ").trim().slice(0, 72);
+                }
+
+                let relHtml = `<span class="ss-mat-muted">—</span>`;
+                if (kind === "motif") {
+                    const cnt = Number(m.linked_details_count || 0);
+                    relHtml = `<button type="button" class="btn-text ss-btn-filter-motif ss-mat-rel-btn" data-motif-id="${m.id}">细节 (${cnt})</button>`;
+                } else if (m.motif_id > 0 && m.motif_title) {
+                    relHtml = `<button type="button" class="btn-text ss-btn-jump-motif ss-mat-rel-btn" data-motif-id="${m.motif_id}" title="${_esc(m.motif_title)}">→ ${_esc(m.motif_title.slice(0, 14))}${m.motif_title.length > 14 ? "…" : ""}</button>`;
+                }
+
+                const srcShort = _formatMatSourceShort(m.source_info);
+                const timeShort = _formatMatTimeShort(m.created_at);
+
                 return `
-                    <article class="ss-material-card is-clickable ${checked ? "is-selected" : ""}" data-open-mat-id="${m.id}">
-                        <div class="ss-mat-card-head">
-                            <label class="ss-mat-check-label" onclick="event.stopPropagation()">
-                                <input type="checkbox" class="ss-mat-checkbox" data-mat-id="${m.id}" ${checked}>
-                                <span class="ss-mat-type-badge">${_esc(typeLabel)}</span>
-                                <h4 class="ss-mat-title">${_esc(m.title)}</h4>
-                            </label>
-                            <button type="button" class="btn-text ss-btn-del-mat" data-mat-id="${m.id}">删除</button>
-                        </div>
-                        <div class="ss-tag-row">
-                            ${tagsHtml}
-                            ${m.emotion_tone ? `<span class="ss-tone-badge">${_esc(m.emotion_tone)}</span>` : ""}
-                            ${m.source_info ? `<span class="ss-tag-pill">${_esc(m.source_info)}</span>` : ""}
-                        </div>
-                        ${m.summary ? `<div class="ss-mat-summary">${_esc(m.summary)}</div>` : ""}
-                        ${m.content ? `<div class="ss-mat-content ss-line-clamp-3">${_esc(m.content)}</div>` : ""}
-                        <div class="ss-mat-elem-preview">${_renderMatElementsMiniPreview(m.elements)}</div>
-                    </article>
+                    <tr class="ss-mat-row is-kind-${_esc(kind)} ${checked ? "is-selected" : ""}" data-open-mat-id="${m.id}">
+                        <td class="ss-mat-col-chk" onclick="event.stopPropagation()">
+                            <input type="checkbox" class="ss-mat-checkbox" data-mat-id="${m.id}" ${checked} aria-label="勾选 ${_esc(m.title)}">
+                        </td>
+                        <td class="ss-mat-col-kind">
+                            <span class="ss-mat-type-badge is-kind-${_esc(kind)}">${_esc(kindLabel)}</span>
+                            <div class="ss-mat-domain-sub">${_esc(driveSub)}</div>
+                        </td>
+                        <td class="ss-mat-col-main">
+                            <div class="ss-mat-row-title">${_esc(m.title)}</div>
+                            ${coreLine ? `<div class="ss-mat-row-sub">${_esc(coreLine)}</div>` : ""}
+                        </td>
+                        <td class="ss-mat-col-rel" onclick="event.stopPropagation()">${relHtml}</td>
+                        <td class="ss-mat-col-src">${_esc(srcShort)}</td>
+                        <td class="ss-mat-col-time" title="${_esc(m.created_at || "")}">${_esc(timeShort)}</td>
+                        <td class="ss-mat-col-ops" onclick="event.stopPropagation()">
+                            <button type="button" class="btn-text ss-btn-go-fusion-row" data-mat-id="${m.id}" data-kind="${_esc(kind)}">去融合</button>
+                            <button type="button" class="btn-text ss-btn-del-mat" data-mat-id="${m.id}">删</button>
+                        </td>
+                    </tr>
                 `;
             })
             .join("");
 
-        container.querySelectorAll("[data-open-mat-id]").forEach((card) => {
-            card.addEventListener("click", () => {
-                const id = Number(card.getAttribute("data-open-mat-id"));
+        container.innerHTML = `
+            <table class="magazine-table ss-mat-table">
+                <thead>
+                    <tr>
+                        <th class="ss-mat-col-chk">选</th>
+                        <th class="ss-mat-col-kind">类型 / 赛道</th>
+                        <th class="ss-mat-col-main">名称与核心一句话</th>
+                        <th class="ss-mat-col-rel">关联</th>
+                        <th class="ss-mat-col-src">来源</th>
+                        <th class="ss-mat-col-time">写入时间</th>
+                        <th class="ss-mat-col-ops">操作</th>
+                    </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+            </table>
+        `;
+
+        container.querySelectorAll("tr[data-open-mat-id]").forEach((row) => {
+            row.addEventListener("click", () => {
+                const id = Number(row.getAttribute("data-open-mat-id"));
                 openMaterialDetail(id);
             });
         });
@@ -1804,11 +2205,44 @@
             });
         });
 
+        container.querySelectorAll(".ss-btn-go-fusion-row").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                const mid = Number(btn.getAttribute("data-mat-id"));
+                const k = btn.getAttribute("data-kind");
+                if (k === "motif") {
+                    _selectMotifWithDetails(mid);
+                } else {
+                    addMaterialToRecipe(mid, "auto_blend");
+                }
+                renderMaterialsList();
+                renderFusionConfigPanel();
+                switchSubTab("fusion");
+            });
+        });
+
         container.querySelectorAll(".ss-btn-del-mat").forEach((btn) => {
             btn.addEventListener("click", async (e) => {
                 e.stopPropagation();
                 const id = Number(btn.getAttribute("data-mat-id"));
                 await deleteMaterialById(id);
+            });
+        });
+
+        container.querySelectorAll(".ss-btn-filter-motif").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                state.selectedMatMotifId = Number(btn.getAttribute("data-motif-id")) || 0;
+                state.selectedMatKind = "all";
+                document.querySelectorAll("[data-ss-mat-kind]").forEach((b) => {
+                    b.classList.toggle("active", b.getAttribute("data-ss-mat-kind") === "all");
+                });
+                loadMaterials();
+            });
+        });
+
+        container.querySelectorAll(".ss-btn-jump-motif").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                const mid = Number(btn.getAttribute("data-motif-id"));
+                openMaterialDetail(mid);
             });
         });
     }
@@ -1868,56 +2302,98 @@
         const container = document.getElementById("ss-mat-detail-body");
         if (!container || !mat) return;
         const elems = mat.elements || {};
-        const typeKey = mat.material_type || mat.granularity || "story_seed";
-        const typeLabel = MATERIAL_TYPE_LABELS[typeKey] || "故事种子";
+        const domId = mat.domain || "story";
+        const kind = mat.asset_kind || "seed";
+        const kindLabel = ASSET_KIND_LABELS[kind] || "完整种子";
+        const elemMetaList = getElementMeta(domId);
+        const ms = getMotifSchema(domId);
+        const mm = mat.motif_meta || {};
         const tags = Array.isArray(mat.tags) ? mat.tags.filter(Boolean) : [];
 
         if (state.materialDetailEditing) {
-            const elemInputsHtml = ELEMENT_META.map((meta) => {
-                const items = elems[meta.key] || [];
-                return `
-                    <div class="form-group">
-                        <label>${_esc(meta.label)}（每行一条）</label>
-                        <textarea class="ss-mat-elem-input" data-elem-key="${_esc(meta.key)}" rows="2" placeholder="${_esc(meta.placeholder)}">${_esc(items.join("\n"))}</textarea>
-                    </div>
-                `;
-            }).join("");
+            const elemInputsHtml = elemMetaList
+                .map((meta) => {
+                    const items = elems[meta.key] || [];
+                    return `
+                        <div class="form-group">
+                            <label>${_esc(meta.label)}（每行一条）</label>
+                            <textarea class="ss-mat-elem-input" data-elem-key="${_esc(meta.key)}" rows="2" placeholder="${_esc(meta.placeholder)}">${_esc(items.join("\n"))}</textarea>
+                        </div>
+                    `;
+                })
+                .join("");
+
+            const domOpts = (state.domains || [])
+                .map((d) => `<option value="${_esc(d.id)}" ${d.id === domId ? "selected" : ""}>${_esc(d.name)}</option>`)
+                .join("");
 
             container.innerHTML = `
                 <div class="ss-seed-edit-panel">
                     <div class="ss-seed-header">
-                        <h3 class="ss-seed-title" style="font-size:1.15rem;">正在编辑故事种子</h3>
+                        <h3 class="ss-seed-title" style="font-size:1.15rem;">正在编辑${_esc(kindLabel)}</h3>
                         <button type="button" id="ss-btn-cancel-mat-edit" class="btn-text ss-seed-edit-btn">取消</button>
                     </div>
                     <div class="form-group">
-                        <label for="ss-mat-edit-title">素材标题</label>
+                        <label for="ss-mat-edit-title">标题</label>
                         <input type="text" id="ss-mat-edit-title" value="${_esc(mat.title)}">
                     </div>
                     <div class="ss-seed-edit-grid">
                         <div class="form-group">
-                            <label for="ss-mat-edit-type">类型</label>
-                            <select id="ss-mat-edit-type">
-                                <option value="story_seed" ${typeKey === "story_seed" ? "selected" : ""}>故事种子（150~300字因果卡）</option>
-                                <option value="full_story" ${typeKey === "full_story" ? "selected" : ""}>完整故事</option>
-                                <option value="snippet" ${typeKey === "snippet" ? "selected" : ""}>局部片段</option>
-                            </select>
+                            <label for="ss-mat-edit-domain">所属大类</label>
+                            <select id="ss-mat-edit-domain">${domOpts}</select>
                         </div>
                         <div class="form-group">
-                            <label for="ss-mat-edit-tone">情绪基调</label>
-                            <input type="text" id="ss-mat-edit-tone" value="${_esc(mat.emotion_tone || "")}" placeholder="如：先抑后扬・痛点反转">
+                            <label for="ss-mat-edit-drive">二级驱动</label>
+                            <select id="ss-mat-edit-drive"></select>
+                        </div>
+                    </div>
+                    <div class="ss-seed-edit-grid">
+                        <div class="form-group">
+                            <label for="ss-mat-edit-kind">资产形态</label>
+                            <select id="ss-mat-edit-kind">
+                                <option value="seed" ${kind === "seed" ? "selected" : ""}>完整种子</option>
+                                <option value="motif" ${kind === "motif" ? "selected" : ""}>母题模具</option>
+                                <option value="detail" ${kind === "detail" ? "selected" : ""}>细节零件</option>
+                            </select>
+                        </div>
+                        <div class="form-group" id="ss-mat-edit-motif-wrap" style="display:${kind === "motif" ? "none" : "flex"};">
+                            <label for="ss-mat-edit-motif">挂载母题</label>
+                            <select id="ss-mat-edit-motif"></select>
+                        </div>
+                    </div>
+                    <div class="ss-seed-edit-grid">
+                        <div class="form-group">
+                            <label for="ss-mat-edit-tone">情绪 / 表达基调</label>
+                            <input type="text" id="ss-mat-edit-tone" value="${_esc(mat.emotion_tone || "")}">
+                        </div>
+                        <div class="form-group">
+                            <label for="ss-mat-edit-tags">自由标签（逗号或顿号分隔）</label>
+                            <input type="text" id="ss-mat-edit-tags" value="${_esc(tags.join("、"))}">
+                        </div>
+                    </div>
+                    <div id="ss-mat-edit-motif-meta" style="display:${kind === "motif" ? "block" : "none"};">
+                        <div class="ss-seed-edit-grid">
+                            <div class="form-group">
+                                <label for="ss-mat-edit-side-a" id="ss-mat-edit-side-a-label">${_esc(ms.side_a_label)}</label>
+                                <input type="text" id="ss-mat-edit-side-a" value="${_esc(mm.side_a || "")}">
+                            </div>
+                            <div class="form-group">
+                                <label for="ss-mat-edit-side-b" id="ss-mat-edit-side-b-label">${_esc(ms.side_b_label)}</label>
+                                <input type="text" id="ss-mat-edit-side-b" value="${_esc(mm.side_b || "")}">
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="ss-mat-edit-engine" id="ss-mat-edit-engine-label">${_esc(ms.engine_label)}</label>
+                            <input type="text" id="ss-mat-edit-engine" value="${_esc(mm.engine || "")}">
                         </div>
                     </div>
                     <div class="form-group">
-                        <label for="ss-mat-edit-tags">适用标签（逗号或顿号分隔）</label>
-                        <input type="text" id="ss-mat-edit-tags" value="${_esc(tags.join("、"))}">
-                    </div>
-                    <div class="form-group">
-                        <label for="ss-mat-edit-summary">一句话钩子</label>
+                        <label for="ss-mat-edit-summary">一句话钩子 / 核心作用</label>
                         <input type="text" id="ss-mat-edit-summary" value="${_esc(mat.summary || "")}">
                     </div>
                     <div class="form-group">
-                        <label for="ss-mat-edit-content">因果正文 / 完整故事</label>
-                        <textarea id="ss-mat-edit-content" rows="9">${_esc(mat.content || "")}</textarea>
+                        <label for="ss-mat-edit-content">正文 / 细节还原</label>
+                        <textarea id="ss-mat-edit-content" rows="8">${_esc(mat.content || "")}</textarea>
                     </div>
                     <div class="ss-seed-edit-elems">
                         <div class="ss-seed-section-label" style="margin-bottom:0.55rem;">5 维可拼装要素</div>
@@ -1930,6 +2406,26 @@
                 </div>
             `;
 
+            _syncDriveSelect("ss-mat-edit-drive", domId, "自动 / 不指定");
+            if (mat.drive_tag) document.getElementById("ss-mat-edit-drive").value = mat.drive_tag;
+            _syncMotifSelectOptions("ss-mat-edit-motif", domId, mat.id);
+            if (mat.motif_id) document.getElementById("ss-mat-edit-motif").value = String(mat.motif_id);
+
+            document.getElementById("ss-mat-edit-domain")?.addEventListener("change", (e) => {
+                const nd = e.target.value;
+                _syncDriveSelect("ss-mat-edit-drive", nd, "自动 / 不指定");
+                _syncMotifSelectOptions("ss-mat-edit-motif", nd, mat.id);
+                const nms = getMotifSchema(nd);
+                document.getElementById("ss-mat-edit-side-a-label").textContent = nms.side_a_label;
+                document.getElementById("ss-mat-edit-side-b-label").textContent = nms.side_b_label;
+                document.getElementById("ss-mat-edit-engine-label").textContent = nms.engine_label;
+            });
+            document.getElementById("ss-mat-edit-kind")?.addEventListener("change", (e) => {
+                const nk = e.target.value;
+                document.getElementById("ss-mat-edit-motif-wrap").style.display = nk === "motif" ? "none" : "flex";
+                document.getElementById("ss-mat-edit-motif-meta").style.display = nk === "motif" ? "block" : "none";
+            });
+
             const cancelFn = () => {
                 state.materialDetailEditing = false;
                 renderMaterialDetail(mat);
@@ -1937,73 +2433,131 @@
             document.getElementById("ss-btn-cancel-mat-edit")?.addEventListener("click", cancelFn);
             document.getElementById("ss-btn-cancel-mat-edit-bottom")?.addEventListener("click", cancelFn);
             document.getElementById("ss-btn-save-mat-detail")?.addEventListener("click", () =>
-                handleSaveMaterialDetail(mat.id, mat.source_info || "")
+                handleSaveMaterialDetail(mat.id, mat.source_info || "", mat.material_type || "story_seed")
             );
             return;
         }
 
-        const elemRowsHtml = ELEMENT_META.map((meta) => {
-            const items = elems[meta.key] || [];
-            let valHtml = `<span class="ss-seed-empty">暂无</span>`;
-            if (items.length === 1) {
-                valHtml = `<span>${_esc(items[0])}</span>`;
-            } else if (items.length > 1) {
-                const totalLen = items.reduce((acc, s) => acc + String(s || "").length, 0);
-                if (items.length <= 4 && totalLen <= 95 && !items.some((s) => String(s).length > 36)) {
-                    valHtml = items.map((x) => _esc(x)).join(`<span class="ss-seed-sep"> · </span>`);
-                } else {
-                    valHtml = `<ul class="ss-seed-elem-ul">${items.map((x) => `<li>${_esc(x)}</li>`).join("")}</ul>`;
-                }
-            }
-            return `
-                <div class="ss-seed-elem-row">
-                    <div class="ss-seed-elem-label">${_esc(meta.label)}${items.length ? `<span class="ss-seed-elem-cnt">${items.length}</span>` : ""}</div>
-                    <div class="ss-seed-elem-val">${valHtml}</div>
-                </div>
-            `;
-        }).join("");
+        const nonEmptyElemRows = elemMetaList
+            .map((meta) => {
+                const items = elems[meta.key] || [];
+                if (!items.length) return "";
+                const valHtml =
+                    items.length === 1
+                        ? `<span>${_esc(items[0])}</span>`
+                        : `<ul class="ss-seed-elem-ul">${items.map((x) => `<li>${_esc(x)}</li>`).join("")}</ul>`;
+                return `
+                    <div class="ss-seed-elem-row">
+                        <div class="ss-seed-elem-label">${_esc(meta.label)}</div>
+                        <div class="ss-seed-elem-val">${valHtml}</div>
+                    </div>
+                `;
+            })
+            .filter(Boolean)
+            .join("");
+
+        const linkedDetails = kind === "motif" ? state.materials.filter((x) => Number(x.motif_id) === mat.id) : [];
+        const hasMotifMeta = mm.side_a || mm.side_b || mm.engine;
+        const linkedSectionHtml =
+            kind === "motif"
+                ? `<section class="ss-seed-elems" style="margin-top:1rem;">
+                    <div class="ss-seed-elems-head">
+                        <span class="ss-seed-section-label">套路结构 &amp; 关联细节</span>
+                        <button type="button" id="ss-btn-detail-pack-motif" class="btn-text ss-seed-ai-btn">⚡ 打包母题+细节去融合</button>
+                    </div>
+                    ${
+                        hasMotifMeta
+                            ? `<div class="ss-motif-meta-grid" style="margin-bottom:0.85rem;">
+                                <div><span class="ss-mm-k">${_esc(ms.side_a_label)}</span><div class="ss-mm-v">${_esc(mm.side_a || "—")}</div></div>
+                                <div><span class="ss-mm-k">${_esc(ms.side_b_label)}</span><div class="ss-mm-v">${_esc(mm.side_b || "—")}</div></div>
+                                <div><span class="ss-mm-k">${_esc(ms.engine_label)}</span><div class="ss-mm-v">${_esc(mm.engine || "—")}</div></div>
+                            </div>`
+                            : ""
+                    }
+                    <div class="ss-seed-section-label" style="margin-bottom:0.45rem;">挂载的具体细节（${linkedDetails.length} 条）</div>
+                    ${
+                        linkedDetails.length
+                            ? `<table class="magazine-table ss-detail-subtable">
+                                <thead>
+                                    <tr>
+                                        <th style="width:26%;">细节名称</th>
+                                        <th>具体事实 / 原话 / 硬数字</th>
+                                        <th style="width:110px;">写入时间</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${linkedDetails
+                                        .map(
+                                            (d) => `<tr data-jump-mat-id="${d.id}" style="cursor:pointer;">
+                                                <td><strong>${_esc(d.title)}</strong></td>
+                                                <td>${_esc(d.content || d.summary || "—")}</td>
+                                                <td class="ss-mat-col-time" title="${_esc(d.created_at || "")}">${_esc(_formatMatTimeShort(d.created_at))}</td>
+                                            </tr>`
+                                        )
+                                        .join("")}
+                                </tbody>
+                            </table>`
+                            : `<div class="ss-seed-empty">暂无挂载细节，可在「投喂语料拆母题」或「手工录入」时关联到此母题。</div>`
+                    }
+                </section>`
+                : mat.motif_id > 0 && mat.motif_title
+                ? `<div class="ss-linked-motif-line" style="margin-bottom:0.85rem;">所属母题：<button type="button" id="ss-btn-detail-jump-motif" class="btn-text">${_esc(mat.motif_title)} →</button></div>`
+                : "";
+
+        const elemsSectionHtml =
+            kind !== "motif" || nonEmptyElemRows
+                ? `<section class="ss-seed-elems">
+                    <div class="ss-seed-elems-head">
+                        <span class="ss-seed-section-label">关键要素（只列有内容的项）</span>
+                        <div class="ss-seed-elems-tools">
+                            <select id="ss-mat-detail-engine" class="ss-seed-engine-select">
+                                ${_buildEngineSelectOptions()}
+                            </select>
+                            <button type="button" id="ss-btn-ai-extract-elems" class="btn-text ss-seed-ai-btn">✨ AI 提炼要素</button>
+                        </div>
+                    </div>
+                    <div class="ss-seed-elem-list">
+                        ${nonEmptyElemRows || `<div class="ss-seed-empty">当前未单独拆要素，可直接查看上方正文或点击右侧「AI 提炼要素」。</div>`}
+                    </div>
+                </section>`
+                : "";
 
         container.innerHTML = `
             <article class="ss-seed-reader">
                 <header class="ss-seed-header">
                     <h2 class="ss-seed-title">${_esc(mat.title)}</h2>
                     <div class="ss-seed-header-actions">
-                        <span class="ss-seed-source">${_esc(mat.source_info || "素材库")}</span>
+                        <span class="ss-seed-source">${_esc(_formatMatSourceShort(mat.source_info))}</span>
+                        ${mat.created_at ? `<span class="ss-seed-time" title="${_esc(mat.created_at)}">写入于 ${_esc(_formatMatTimeShort(mat.created_at))}</span>` : ""}
                         <button type="button" id="ss-btn-toggle-mat-edit" class="btn-text ss-seed-edit-btn">✎ 编辑</button>
                     </div>
                 </header>
 
                 <div class="ss-seed-meta-row">
-                    <span class="ss-seed-type-tag">${_esc(typeLabel)}</span>
-                    ${mat.emotion_tone ? `<span class="ss-seed-tone-text">情绪：${_esc(mat.emotion_tone)}</span>` : ""}
-                    ${tags.map((t) => `<span class="ss-seed-tag-inline">#${_esc(t)}</span>`).join("")}
+                    <span class="ss-domain-pill">${_esc(getDomainName(domId))}</span>
+                    <span class="ss-seed-type-tag">${_esc(kindLabel)}</span>
+                    ${mat.drive_tag ? `<span class="ss-drive-pill">${_esc(mat.drive_tag)}</span>` : ""}
+                    ${tags.slice(0, 3).map((t) => `<span class="ss-seed-tag-inline">#${_esc(t)}</span>`).join("")}
                 </div>
+
+                ${linkedSectionHtml}
 
                 ${
                     mat.summary
-                        ? `<div class="ss-seed-hook"><span class="ss-seed-kicker">一句话钩子</span><p>${_esc(mat.summary)}</p></div>`
+                        ? `<div class="ss-seed-hook"><span class="ss-seed-kicker">核心一句话</span><p>${_esc(mat.summary)}</p></div>`
                         : ""
                 }
 
-                <section class="ss-seed-body">
-                    <div class="ss-seed-section-label">因果正文</div>
-                    <div class="ss-seed-prose">${_esc(mat.content || "（暂无正文）")}</div>
-                </section>
+                ${
+                    mat.content
+                        ? `<section class="ss-seed-body">
+                            <div class="ss-seed-section-label">${kind === "motif" ? "怎么套用" : "具体内容 / 原文细节"}</div>
+                            <div class="ss-seed-prose">${_esc(mat.content)}</div>
+                        </section>`
+                        : ""
+                }
 
-                <section class="ss-seed-elems">
-                    <div class="ss-seed-elems-head">
-                        <span class="ss-seed-section-label">附带 5 维要素</span>
-                        <div class="ss-seed-elems-tools">
-                            <select id="ss-mat-detail-engine" class="ss-seed-engine-select">
-                                ${_buildEngineSelectOptions()}
-                            </select>
-                            <button type="button" id="ss-btn-ai-extract-elems" class="btn-text ss-seed-ai-btn">✨ AI 提炼 / 刷新要素</button>
-                        </div>
-                    </div>
-                    <div class="ss-seed-elem-list">
-                        ${elemRowsHtml}
-                    </div>
-                </section>
+                ${elemsSectionHtml}
             </article>
         `;
 
@@ -2011,19 +2565,40 @@
             state.materialDetailEditing = true;
             renderMaterialDetail(mat);
         });
+        document.getElementById("ss-btn-detail-pack-motif")?.addEventListener("click", () => {
+            _selectMotifWithDetails(mat.id);
+            renderMaterialsList();
+            renderFusionConfigPanel();
+            switchSubTab("fusion");
+        });
+        document.getElementById("ss-btn-detail-jump-motif")?.addEventListener("click", () => openMaterialDetail(mat.motif_id));
+        container.querySelectorAll("[data-jump-mat-id]").forEach((el) => {
+            el.addEventListener("click", () => openMaterialDetail(Number(el.getAttribute("data-jump-mat-id"))));
+        });
         const btnExtract = document.getElementById("ss-btn-ai-extract-elems");
         if (btnExtract) {
             btnExtract.addEventListener("click", () => handleExtractMaterialElements(mat.id, btnExtract));
         }
     }
 
-    async function handleSaveMaterialDetail(matId, origSourceInfo) {
+    async function handleSaveMaterialDetail(matId, origSourceInfo, origMaterialType = "story_seed") {
         const title = (document.getElementById("ss-mat-edit-title")?.value || "").trim();
         if (!title) {
             _toast("素材标题不能为空", "error");
             return;
         }
-        const material_type = document.getElementById("ss-mat-edit-type")?.value || "story_seed";
+        const domain = document.getElementById("ss-mat-edit-domain")?.value || "story";
+        const drive_tag = document.getElementById("ss-mat-edit-drive")?.value || "";
+        const asset_kind = document.getElementById("ss-mat-edit-kind")?.value || "seed";
+        const motif_id = asset_kind === "motif" ? 0 : Number(document.getElementById("ss-mat-edit-motif")?.value || 0);
+        const motif_meta =
+            asset_kind === "motif"
+                ? {
+                      side_a: (document.getElementById("ss-mat-edit-side-a")?.value || "").trim(),
+                      side_b: (document.getElementById("ss-mat-edit-side-b")?.value || "").trim(),
+                      engine: (document.getElementById("ss-mat-edit-engine")?.value || "").trim(),
+                  }
+                : {};
         const emotion_tone = (document.getElementById("ss-mat-edit-tone")?.value || "").trim();
         const tagsRaw = (document.getElementById("ss-mat-edit-tags")?.value || "").trim();
         const summary = (document.getElementById("ss-mat-edit-summary")?.value || "").trim();
@@ -2047,7 +2622,12 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     title,
-                    material_type,
+                    domain,
+                    drive_tag,
+                    asset_kind,
+                    motif_id,
+                    motif_meta,
+                    material_type: asset_kind === "detail" ? "snippet" : origMaterialType,
                     tags,
                     summary,
                     content,
@@ -2056,10 +2636,14 @@
                     source_info: origSourceInfo,
                 }),
             });
-            _toast("素材与 5 维要素已保存", "success");
+            _toast("已保存修改", "success");
             state.materialDetailEditing = false;
             await loadMaterials(false);
-            if (resp.data) renderMaterialDetail(resp.data);
+            if (resp.data) {
+                const updated = state.materials.find((x) => x.id === resp.data.id) || resp.data;
+                renderMaterialDetail(updated);
+            }
+            renderMaterialTaxonomyFilters();
             renderMaterialsList();
             renderFusionConfigPanel();
         } catch (e) {
@@ -2082,7 +2666,10 @@
             });
             _toast("AI 5 维要素提炼完成！", "success");
             await loadMaterials(false);
-            if (resp.data) renderMaterialDetail(resp.data);
+            if (resp.data) {
+                const updated = state.materials.find((x) => x.id === resp.data.id) || resp.data;
+                renderMaterialDetail(updated);
+            }
             renderMaterialsList();
             renderFusionConfigPanel();
         } catch (e) {
@@ -2098,7 +2685,18 @@
     async function handleManualMaterialSubmit(e) {
         e.preventDefault();
         const title = document.getElementById("ss-mat-form-title").value.trim();
-        const material_type = document.getElementById("ss-mat-form-type").value;
+        const domain = document.getElementById("ss-mat-form-domain")?.value || "story";
+        const drive_tag = document.getElementById("ss-mat-form-drive")?.value || "";
+        const asset_kind = document.getElementById("ss-mat-form-kind")?.value || "seed";
+        const motif_id = asset_kind === "motif" ? 0 : Number(document.getElementById("ss-mat-form-motif")?.value || 0);
+        const motif_meta =
+            asset_kind === "motif"
+                ? {
+                      side_a: (document.getElementById("ss-mat-form-side-a")?.value || "").trim(),
+                      side_b: (document.getElementById("ss-mat-form-side-b")?.value || "").trim(),
+                      engine: (document.getElementById("ss-mat-form-engine")?.value || "").trim(),
+                  }
+                : {};
         const tagsRaw = document.getElementById("ss-mat-form-tags").value.trim();
         const emotion_tone = document.getElementById("ss-mat-form-tone").value.trim();
         const content = document.getElementById("ss-mat-form-content").value.trim();
@@ -2110,7 +2708,12 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     title,
-                    material_type,
+                    domain,
+                    drive_tag,
+                    asset_kind,
+                    motif_id,
+                    motif_meta,
+                    material_type: asset_kind === "detail" ? "snippet" : "story_seed",
                     tags,
                     emotion_tone,
                     summary: content.slice(0, 80),
@@ -2120,7 +2723,8 @@
                 }),
             });
             e.target.reset();
-            _toast(`素材《${title}》已入库`, "success");
+            populateAllDomainSelects();
+            _toast(`${ASSET_KIND_LABELS[asset_kind] || "素材"}《${title}》已入库`, "success");
             await Promise.all([loadSummary(), loadMaterials()]);
             renderFusionConfigPanel();
         } catch (err) {
@@ -2130,17 +2734,21 @@
 
     async function handleAiOrganizeMaterial() {
         const rawEl = document.getElementById("ss-mat-ai-raw");
+        const domEl = document.getElementById("ss-mat-ai-domain");
+        const modeEl = document.getElementById("ss-mat-ai-mode");
         const engEl = document.getElementById("ss-mat-ai-engine");
         const modEl = document.getElementById("ss-mat-ai-model");
         const btn = document.getElementById("ss-btn-ai-organize-mat");
         const raw_text = (rawEl && rawEl.value || "").trim();
         if (!raw_text) {
-            _toast("请先粘贴一段外部语料（新闻/热评/故事原文）", "error");
+            _toast("请先粘贴一段外部语料", "error");
             return;
         }
+        const domain = (domEl && domEl.value) || "story";
+        const mode = (modeEl && modeEl.value) || "split_motif_details";
         if (btn) {
             btn.disabled = true;
-            btn.textContent = "正在浓缩提炼...";
+            btn.textContent = mode === "split_motif_details" ? "正在拆解母题与细节..." : "正在浓缩提炼...";
         }
         try {
             const resp = await _api("/api/story-studio/materials/ai-organize", {
@@ -2148,14 +2756,31 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     raw_text,
+                    domain,
+                    mode,
                     engine: (engEl && engEl.value) || "auto",
                     model: (modEl && modEl.value) || "",
                     auto_save: true,
                 }),
             });
             if (rawEl) rawEl.value = "";
-            const saved = resp.data || resp.organized || {};
-            _toast(`已浓缩为 200 字因果种子并入库《${saved.title || "新种子"}》`, "success");
+            if (resp.mode === "split_motif_details") {
+                const dec = resp.decision || "new_motif";
+                const m = resp.motif || resp.data || {};
+                const detCnt = (resp.details || []).length;
+                if (dec === "skip") {
+                    _toast(`已守门过滤（未入库）：${resp.skip_reason || "该语料缺少可用套路与具体细节"}`, "info");
+                } else if (dec === "detail_only") {
+                    _toast(`✅ 已收入 ${detCnt} 条独立细节（未硬凑新建母题）`, "success");
+                } else if (dec === "attach_existing") {
+                    _toast(`✅ 已将 ${detCnt} 条新细节挂入已有母题《${m.title || "已有母题"}》`, "success");
+                } else {
+                    _toast(`已拆解入库母题《${m.title || "新母题"}》并挂载 ${detCnt} 条细节！`, "success");
+                }
+            } else {
+                const saved = resp.data || resp.organized || {};
+                _toast(`已浓缩为完整种子并入库《${saved.title || "新种子"}》`, "success");
+            }
             await Promise.all([loadSummary(), loadMaterials()]);
             renderFusionConfigPanel();
         } catch (err) {
@@ -2163,167 +2788,8 @@
         } finally {
             if (btn) {
                 btn.disabled = false;
-                btn.textContent = "✨ 浓缩提炼并入种子库";
+                btn.textContent = "✨ AI 提炼并入库";
             }
-        }
-    }
-
-    function renderBrainstormSelectors() {
-        const fwSel = document.getElementById("ss-bs-fw-select");
-        if (fwSel) {
-            const cur = fwSel.value;
-            fwSel.innerHTML =
-                `<option value="0">不限定框架（自由反差构思）</option>` +
-                state.frameworks
-                    .map((fw) => `<option value="${fw.id}">${_esc(fw.title)} (${(fw.slots || []).length}槽)</option>`)
-                    .join("");
-            if (cur && (cur === "0" || state.frameworks.some((x) => String(x.id) === cur))) {
-                fwSel.value = cur;
-            }
-        }
-        const accSel = document.getElementById("ss-bs-account-select");
-        if (accSel) {
-            const curAcc = accSel.value;
-            accSel.innerHTML =
-                `<option value="0">不限定账号</option>` +
-                state.accounts
-                    .map((a) => `<option value="${a.id}">${_esc(a.name)} · ${_esc(a.platform || "")}</option>`)
-                    .join("");
-            if (curAcc) accSel.value = curAcc;
-        }
-    }
-
-    async function handleBrainstormSeeds() {
-        const fwSel = document.getElementById("ss-bs-fw-select");
-        const accSel = document.getElementById("ss-bs-account-select");
-        const hotCb = document.getElementById("ss-bs-use-hotspots");
-        const cntSel = document.getElementById("ss-bs-count");
-        const engSel = document.getElementById("ss-bs-engine");
-        const modSel = document.getElementById("ss-bs-model");
-        const dirEl = document.getElementById("ss-bs-direction");
-        const btn = document.getElementById("ss-btn-run-brainstorm");
-        const resBox = document.getElementById("ss-brainstorm-results");
-
-        if (btn) {
-            btn.disabled = true;
-            btn.textContent = "正在发散构思...";
-        }
-        if (resBox) {
-            resBox.innerHTML = `<div class="ss-progress-line">正在结合结构曲线与定位批量生成原创故事种子...</div>`;
-        }
-        try {
-            const resp = await _api("/api/story-studio/materials/brainstorm", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    framework_id: Number((fwSel && fwSel.value) || 0),
-                    account_id: Number((accSel && accSel.value) || 0),
-                    use_hotspots: Boolean(hotCb && hotCb.checked),
-                    direction: (dirEl && dirEl.value || "").trim(),
-                    count: Number((cntSel && cntSel.value) || 5),
-                    engine: (engSel && engSel.value) || "auto",
-                    model: (modSel && modSel.value) || "",
-                }),
-            });
-            state.brainstormSeeds = resp.seeds || [];
-            renderBrainstormResults();
-            _toast(
-                `已生成 ${state.brainstormSeeds.length} 个候选故事种子${resp.hotspots_used ? `（参考了 ${resp.hotspots_used} 条全网热点）` : ""}`,
-                "success"
-            );
-        } catch (err) {
-            if (resBox) {
-                resBox.innerHTML = `<div class="ss-progress-line" style="color:var(--accent-primary);">生成失败: ${_esc(err.message)}</div>`;
-            }
-            _toast(`生成种子失败: ${err.message}`, "error");
-        } finally {
-            if (btn) {
-                btn.disabled = false;
-                btn.textContent = "⚡ 生成候选种子";
-            }
-        }
-    }
-
-    function renderBrainstormResults() {
-        const resBox = document.getElementById("ss-brainstorm-results");
-        if (!resBox) return;
-        const seeds = state.brainstormSeeds || [];
-        if (!seeds.length) {
-            resBox.innerHTML = `<div class="ss-empty-hint">未生成有效故事种子，请调整方向或模型重试。</div>`;
-            return;
-        }
-        resBox.innerHTML = `<div class="ss-brainstorm-grid">${seeds
-            .map((s, idx) => {
-                const tagsHtml = (s.tags || []).map((t) => `<span class="ss-tag-pill">${_esc(t)}</span>`).join("");
-                return `
-                    <article class="ss-brainstorm-card" data-bs-idx="${idx}">
-                        <div class="ss-brainstorm-head">
-                            <h5 class="ss-brainstorm-title">${_esc(s.title)}</h5>
-                            ${s.emotion_tone ? `<span class="ss-tone-badge">${_esc(s.emotion_tone)}</span>` : ""}
-                        </div>
-                        <div class="ss-tag-row">${tagsHtml}</div>
-                        ${s.summary ? `<div class="ss-mat-summary">${_esc(s.summary)}</div>` : ""}
-                        <div class="ss-mat-content" style="white-space:pre-wrap;">${_esc(s.content)}</div>
-                        <div class="ss-mat-elem-preview">${_renderMatElementsMiniPreview(s.elements)}</div>
-                        <div class="ss-brainstorm-actions">
-                            <button type="button" class="btn-text ss-btn-bs-save" data-bs-idx="${idx}" style="border:1px solid var(--ink-primary); padding:0.28rem 0.7rem; font-size:0.78rem;">+ 收入种子库</button>
-                            <button type="button" class="btn-primary ss-btn-bs-fuse" data-bs-idx="${idx}" style="width:auto; padding:0.28rem 0.75rem; font-size:0.78rem;">⚡ 入库并直接去融合</button>
-                        </div>
-                    </article>
-                `;
-            })
-            .join("")}</div>`;
-
-        resBox.querySelectorAll(".ss-btn-bs-save").forEach((btn) => {
-            btn.addEventListener("click", () => _saveBrainstormCandidate(Number(btn.getAttribute("data-bs-idx")), false, btn));
-        });
-        resBox.querySelectorAll(".ss-btn-bs-fuse").forEach((btn) => {
-            btn.addEventListener("click", () => _saveBrainstormCandidate(Number(btn.getAttribute("data-bs-idx")), true, btn));
-        });
-    }
-
-    async function _saveBrainstormCandidate(idx, goFusion, btnEl) {
-        const seed = (state.brainstormSeeds || [])[idx];
-        if (!seed) return;
-        if (btnEl) btnEl.disabled = true;
-        try {
-            const resp = await _api("/api/story-studio/materials", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    title: seed.title,
-                    material_type: "story_seed",
-                    tags: seed.tags || [],
-                    summary: seed.summary || "",
-                    content: seed.content || "",
-                    elements: seed.elements || {},
-                    emotion_tone: seed.emotion_tone || "",
-                    source_info: "AI 灵感种子",
-                }),
-            });
-            const saved = resp.data;
-            if (btnEl) btnEl.textContent = "✓ 已入库";
-            _toast(`已收入种子库：《${seed.title}》`, "success");
-            await Promise.all([loadSummary(), loadMaterials()]);
-            if (goFusion && saved) {
-                addMaterialToRecipe(saved.id, "main_story");
-                const fwSel = document.getElementById("ss-bs-fw-select");
-                const chosenFw = Number((fwSel && fwSel.value) || 0);
-                renderFusionConfigPanel();
-                switchSubTab("fusion");
-                setTimeout(() => {
-                    const fusFw = document.getElementById("ss-fusion-fw-select");
-                    if (fusFw && chosenFw >= 0) {
-                        fusFw.value = String(chosenFw);
-                        onFusionFrameworkChanged();
-                    }
-                }, 80);
-            } else {
-                renderFusionConfigPanel();
-            }
-        } catch (err) {
-            if (btnEl) btnEl.disabled = false;
-            _toast(`保存种子失败: ${err.message}`, "error");
         }
     }
 
@@ -2355,19 +2821,28 @@
             .map((id) => {
                 const mat = state.materials.find((x) => Number(x.id) === Number(id));
                 if (!mat) return "";
-                const curRole = state.materialRoles[id] || "auto_blend";
-                const granLabel = MATERIAL_TYPE_LABELS[mat.material_type] || (mat.granularity === "snippet" ? "片段" : "完整故事");
-                const roleOptsHtml = MATERIAL_ROLE_OPTIONS.map(
-                    (opt) => `<option value="${_esc(opt.value)}" ${curRole === opt.value ? "selected" : ""}>${_esc(opt.label)}</option>`
-                ).join("");
+                const curRole = state.materialRoles[id] || (mat.asset_kind === "motif" ? "motif_engine" : "auto_blend");
+                const kindLabel = ASSET_KIND_LABELS[mat.asset_kind || "seed"] || "完整种子";
+                const roleOptsHtml = getRoleOptions(mat.domain)
+                    .map((opt) => `<option value="${_esc(opt.value)}" ${curRole === opt.value ? "selected" : ""}>${_esc(opt.label)}</option>`)
+                    .join("");
+                const hasUnpickedDetails =
+                    mat.asset_kind === "motif" &&
+                    state.materials.some((x) => Number(x.motif_id) === mat.id && !state.selectedMaterialIds.has(x.id));
+                const packDetailsBtn = hasUnpickedDetails
+                    ? `<button type="button" class="btn-text ss-recipe-pack-det-btn" data-mat-id="${mat.id}" style="font-size:0.74rem;">+ 带入挂载细节</button>`
+                    : "";
                 return `
                     <div class="ss-recipe-row" data-recipe-mat-id="${mat.id}">
                         <div class="ss-recipe-row-head">
                             <div>
-                                <span class="ss-mat-type-badge">${_esc(granLabel)}</span>
+                                <span class="ss-mat-type-badge is-kind-${_esc(mat.asset_kind || "seed")}">${_esc(kindLabel)}</span>
                                 <span class="ss-recipe-title">${_esc(mat.title)}</span>
                             </div>
-                            <button type="button" class="btn-text ss-recipe-del-btn" data-mat-id="${mat.id}" style="font-size:0.74rem;">移除</button>
+                            <div style="display:flex; gap:0.35rem; align-items:center;">
+                                ${packDetailsBtn}
+                                <button type="button" class="btn-text ss-recipe-del-btn" data-mat-id="${mat.id}" style="font-size:0.74rem;">移除</button>
+                            </div>
                         </div>
                         <div class="ss-recipe-role-row">
                             <span class="ss-recipe-role-label">取材角色</span>
@@ -2386,6 +2861,15 @@
             });
         });
 
+        box.querySelectorAll(".ss-recipe-pack-det-btn").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                const id = Number(btn.getAttribute("data-mat-id"));
+                _selectMotifWithDetails(id);
+                renderMaterialsList();
+                renderFusionConfigPanel();
+            });
+        });
+
         box.querySelectorAll(".ss-recipe-del-btn").forEach((btn) => {
             btn.addEventListener("click", () => {
                 const id = Number(btn.getAttribute("data-mat-id"));
@@ -2397,18 +2881,28 @@
     }
 
     function renderFusionConfigPanel() {
+        const domFilter = state.selectedFusionDomain || "all";
+        const kindFilter = state.selectedFusionMatKind || "all";
+        const filteredFws =
+            domFilter === "all" ? state.frameworks : state.frameworks.filter((fw) => (fw.domain || "story") === domFilter);
+        const filteredMats = state.materials.filter((m) => {
+            if (domFilter !== "all" && (m.domain || "story") !== domFilter) return false;
+            if (kindFilter !== "all" && (m.asset_kind || "seed") !== kindFilter) return false;
+            return true;
+        });
+
         const fwSel = document.getElementById("ss-fusion-fw-select");
         if (fwSel) {
             const curVal = fwSel.value;
             const freeOpt = `<option value="0">自由重组（不套固定框架 · AI 自主设计节奏）</option>`;
-            const fwOpts = state.frameworks
-                .map((fw) => `<option value="${fw.id}">${_esc(fw.title)} (${(fw.slots || []).length}槽)</option>`)
+            const fwOpts = filteredFws
+                .map((fw) => `<option value="${fw.id}">[${_esc(getDomainName(fw.domain))}] ${_esc(fw.title)} (${(fw.slots || []).length}槽)</option>`)
                 .join("");
             fwSel.innerHTML = freeOpt + fwOpts;
-            if (curVal === "0" || (curVal && state.frameworks.some((x) => String(x.id) === curVal))) {
+            if (curVal === "0" || (curVal && filteredFws.some((x) => String(x.id) === curVal))) {
                 fwSel.value = curVal;
-            } else if (state.frameworks.length) {
-                fwSel.value = String(state.frameworks[0].id);
+            } else if (filteredFws.length) {
+                fwSel.value = String(filteredFws[0].id);
             } else {
                 fwSel.value = "0";
             }
@@ -2430,17 +2924,18 @@
 
         const matBox = document.getElementById("ss-fusion-mats-picker");
         if (matBox) {
-            if (!state.materials.length) {
-                matBox.innerHTML = `<span class="ss-empty-hint">暂无已存素材，可直接在下方输入新选题构想</span>`;
+            if (!filteredMats.length) {
+                matBox.innerHTML = `<span class="ss-empty-hint">当前筛选下暂无母题或素材，可切换上方大类/形态或直接填写新选题</span>`;
             } else {
-                matBox.innerHTML = state.materials
+                matBox.innerHTML = filteredMats
                     .map((m) => {
                         const checked = state.selectedMaterialIds.has(m.id) ? "checked" : "";
-                        const label = MATERIAL_TYPE_LABELS[m.material_type] || (m.granularity === "snippet" ? "情节片段" : "完整故事");
+                        const kind = m.asset_kind || "seed";
+                        const label = ASSET_KIND_LABELS[kind] || "完整种子";
                         return `
                             <label class="ss-fusion-mat-item">
                                 <input type="checkbox" class="ss-fusion-mat-cb" data-mat-id="${m.id}" ${checked}>
-                                <span class="ss-mat-type-badge">${_esc(label)}</span>
+                                <span class="ss-mat-type-badge is-kind-${_esc(kind)}">${_esc(label)}</span>
                                 <span>${_esc(m.title)}</span>
                             </label>
                         `;
@@ -2512,12 +3007,12 @@
         wrap.innerHTML = state.fusions
             .map((f) => {
                 const active = state.activeFusion && state.activeFusion.id === f.id ? "active" : "";
-                const fmtBadge = f.output_format === "dialogue" ? "对白稿" : "漫剧分镜";
+                const fmtBadge = f.output_format === "dialogue" ? "对白稿" : f.output_format === "talking_head" ? "口播干货" : "漫剧分镜";
                 const stBadge = f.status === "scripted" ? "已成稿" : "仅大纲";
                 return `
                     <div class="ss-fusion-hist-item ${active}" data-fusion-id="${f.id}">
                         <div class="ss-fusion-hist-title">${_esc(f.title)}</div>
-                        <div class="ss-fusion-hist-meta">${_esc(fmtBadge)} · ${_esc(stBadge)} · ${_esc(f.framework_title || "自由重组")}</div>
+                        <div class="ss-fusion-hist-meta">${_esc(getDomainName(f.domain))} · ${_esc(fmtBadge)} · ${_esc(stBadge)}</div>
                     </div>
                 `;
             })
@@ -2550,7 +3045,7 @@
         if (activeEl) activeEl.style.display = "block";
 
         document.getElementById("ss-active-fusion-title").textContent = f.title || "未命名融合剧本";
-        document.getElementById("ss-active-fusion-meta").textContent = `框架：${f.framework_title || "自由重组"} ｜ 视角：${f.pov_variant || "原版视角"} ｜ 状态：${f.status === "scripted" ? "已生成剧本" : "槽位大纲阶段"}`;
+        document.getElementById("ss-active-fusion-meta").textContent = `大类：${getDomainName(f.domain)} ｜ 框架：${f.framework_title || "自由重组"} ｜ 视角：${f.pov_variant || "原版视角"} ｜ 状态：${f.status === "scripted" ? "已生成剧本" : "槽位大纲阶段"}`;
         document.getElementById("ss-active-fusion-summary").textContent = f.outline_summary || "";
         document.getElementById("ss-fusion-slots-preview").innerHTML = renderSlotsTableHtml(f.filled_slots || [], true);
 
@@ -2618,11 +3113,13 @@
         }
 
         try {
+            const domFilterVal = document.getElementById("ss-fusion-domain-filter")?.value || "all";
             const startResp = await _api("/api/story-studio/fusions/outline", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     framework_id,
+                    domain: domFilterVal === "all" ? "" : domFilterVal,
                     material_ids,
                     material_roles,
                     custom_idea,
@@ -2757,12 +3254,241 @@
         }
     }
 
+    // ----------------------------------------------------------
+    // 插拔式分类插件管理器（Domain Registry CRUD）
+    // ----------------------------------------------------------
+
+    async function openDomainManagerModal() {
+        const modal = document.getElementById("ss-domain-manager-modal");
+        if (!modal) return;
+        await loadDomains(true);
+        renderDomainManagerList();
+        const first = state.allDomains[0] || null;
+        selectDomainInManager(first ? first.id : null);
+        modal.style.display = "flex";
+    }
+
+    function closeDomainManagerModal() {
+        const modal = document.getElementById("ss-domain-manager-modal");
+        if (modal) modal.style.display = "none";
+    }
+
+    function renderDomainManagerList() {
+        const listEl = document.getElementById("ss-domain-mgr-list");
+        if (!listEl) return;
+        listEl.innerHTML = (state.allDomains || [])
+            .map((d) => {
+                const active = state.editingDomainId === d.id ? "active" : "";
+                const offTag = d.enabled ? "" : `<span class="ss-dom-off-tag">已停用</span>`;
+                const builtinTag = d.is_builtin ? `<span class="ss-tag-pill">内置</span>` : `<span class="ss-tag-pill">自定义</span>`;
+                return `
+                    <div class="ss-domain-mgr-item ${active}" data-mgr-dom-id="${_esc(d.id)}">
+                        <div class="ss-domain-mgr-item-top">
+                            <strong>${_esc(d.name)}</strong>
+                            <div>${offTag}${builtinTag}</div>
+                        </div>
+                        <div class="ss-domain-mgr-item-sub">${_esc(d.id)} · ${_esc(d.drive_label)} (${(d.drive_tags || []).length})</div>
+                    </div>
+                `;
+            })
+            .join("");
+
+        listEl.querySelectorAll("[data-mgr-dom-id]").forEach((el) => {
+            el.addEventListener("click", () => selectDomainInManager(el.getAttribute("data-mgr-dom-id")));
+        });
+    }
+
+    function selectDomainInManager(domainId) {
+        state.editingDomainId = domainId || null;
+        renderDomainManagerList();
+        const dom = domainId ? state.allDomains.find((d) => d.id === domainId) : null;
+
+        const idEl = document.getElementById("ss-dom-id");
+        const nameEl = document.getElementById("ss-dom-name");
+        const sortEl = document.getElementById("ss-dom-sort");
+        const enabledEl = document.getElementById("ss-dom-enabled");
+        const descEl = document.getElementById("ss-dom-desc");
+        const driveLabelEl = document.getElementById("ss-dom-drive-label");
+        const driveTagsEl = document.getElementById("ss-dom-drive-tags");
+        const motifAEl = document.getElementById("ss-dom-motif-a");
+        const motifBEl = document.getElementById("ss-dom-motif-b");
+        const motifEngEl = document.getElementById("ss-dom-motif-eng");
+        const guideEl = document.getElementById("ss-dom-guidelines");
+        const delBtn = document.getElementById("ss-btn-del-domain");
+        const schemaListEl = document.getElementById("ss-dom-elem-schema-list");
+
+        if (idEl) {
+            idEl.value = dom ? dom.id : "";
+            idEl.readOnly = Boolean(dom);
+        }
+        if (nameEl) nameEl.value = dom ? dom.name : "";
+        if (sortEl) sortEl.value = dom ? String(dom.sort_order ?? 100) : "100";
+        if (enabledEl) enabledEl.checked = dom ? Boolean(dom.enabled) : true;
+        if (descEl) descEl.value = dom ? dom.description || "" : "";
+        if (driveLabelEl) driveLabelEl.value = dom ? dom.drive_label || "驱动标签" : "核心驱动";
+        if (driveTagsEl) driveTagsEl.value = dom ? (dom.drive_tags || []).join("、") : "";
+
+        const ms = (dom && dom.motif_schema) || {};
+        if (motifAEl) motifAEl.value = ms.side_a_label || "A方立场";
+        if (motifBEl) motifBEl.value = ms.side_b_label || "B方立场";
+        if (motifEngEl) motifEngEl.value = ms.engine_label || "反转 / 认知引擎";
+        if (guideEl) guideEl.value = dom ? dom.ai_guidelines || "" : "";
+        if (delBtn) delBtn.style.display = dom && !dom.is_builtin ? "inline-flex" : "none";
+
+        if (schemaListEl) {
+            const schema = (dom && dom.element_schema) || DEFAULT_ELEMENT_META;
+            schemaListEl.innerHTML = schema
+                .map(
+                    (item) => `
+                    <div class="ss-dom-elem-row" data-schema-key="${_esc(item.key)}">
+                        <span class="ss-dom-elem-key">${_esc(item.key)}</span>
+                        <input type="text" class="ss-dom-elem-label" value="${_esc(item.label)}" placeholder="显示名称">
+                        <input type="text" class="ss-dom-elem-ph" value="${_esc(item.placeholder || "")}" placeholder="填写示例提示">
+                    </div>
+                `
+                )
+                .join("");
+        }
+    }
+
+    async function handleSaveDomainPlugin(e) {
+        e.preventDefault();
+        const id = (document.getElementById("ss-dom-id")?.value || "").trim().toLowerCase();
+        const name = (document.getElementById("ss-dom-name")?.value || "").trim();
+        const sort_order = Number(document.getElementById("ss-dom-sort")?.value || 100);
+        const enabled = Boolean(document.getElementById("ss-dom-enabled")?.checked);
+        const description = (document.getElementById("ss-dom-desc")?.value || "").trim();
+        const drive_label = (document.getElementById("ss-dom-drive-label")?.value || "驱动标签").trim();
+        const drive_tags = (document.getElementById("ss-dom-drive-tags")?.value || "")
+            .split(/[,，、/\s]+/)
+            .map((x) => x.trim())
+            .filter(Boolean);
+        const motif_schema = {
+            side_a_label: (document.getElementById("ss-dom-motif-a")?.value || "A方立场").trim(),
+            side_b_label: (document.getElementById("ss-dom-motif-b")?.value || "B方立场").trim(),
+            engine_label: (document.getElementById("ss-dom-motif-eng")?.value || "反转引擎").trim(),
+        };
+        const ai_guidelines = (document.getElementById("ss-dom-guidelines")?.value || "").trim();
+
+        const element_schema = [];
+        document.querySelectorAll("#ss-dom-elem-schema-list .ss-dom-elem-row").forEach((row) => {
+            const key = row.getAttribute("data-schema-key");
+            const label = row.querySelector(".ss-dom-elem-label")?.value.trim() || key;
+            const placeholder = row.querySelector(".ss-dom-elem-ph")?.value.trim() || "";
+            if (key) element_schema.push({ key, label, placeholder });
+        });
+
+        try {
+            const isEdit = Boolean(state.editingDomainId);
+            const url = isEdit
+                ? `/api/story-studio/domains/${encodeURIComponent(state.editingDomainId)}`
+                : "/api/story-studio/domains";
+            const resp = await _api(url, {
+                method: isEdit ? "PUT" : "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    id,
+                    name,
+                    description,
+                    sort_order,
+                    enabled,
+                    drive_label,
+                    drive_tags,
+                    element_schema,
+                    motif_schema,
+                    ai_guidelines,
+                }),
+            });
+            _toast(`大类插件「${name}」已保存并即时生效`, "success");
+            await loadDomains(true);
+            state.editingDomainId = (resp.data && resp.data.id) || id;
+            renderDomainManagerList();
+            selectDomainInManager(state.editingDomainId);
+            renderFrameworkTaxonomyFilters();
+            renderMaterialTaxonomyFilters();
+            renderFrameworksGrid();
+            renderMaterialsList();
+            renderFusionConfigPanel();
+        } catch (err) {
+            _toast(`保存插件失败: ${err.message}`, "error");
+        }
+    }
+
+    async function handleDeleteCustomDomain() {
+        if (!state.editingDomainId) return;
+        if (!confirm(`确认删除自定义大类插件「${state.editingDomainId}」吗？（已有素材不会丢失）`)) return;
+        try {
+            await _api(`/api/story-studio/domains/${encodeURIComponent(state.editingDomainId)}`, { method: "DELETE" });
+            _toast("自定义大类已删除", "success");
+            await loadDomains(true);
+            const first = state.allDomains[0] || null;
+            selectDomainInManager(first ? first.id : null);
+            renderFrameworkTaxonomyFilters();
+            renderMaterialTaxonomyFilters();
+            renderFusionConfigPanel();
+        } catch (err) {
+            _toast(`删除失败: ${err.message}`, "error");
+        }
+    }
+
+    async function handleResetBuiltinDomains() {
+        if (!confirm("确认恢复 4 个内置大类（故事剧情/商业财经/知识干货/观点锐评）的默认配置吗？自定义大类将保留。")) return;
+        try {
+            await _api("/api/story-studio/domains/reset-builtins", { method: "POST" });
+            _toast("已恢复内置大类默认预设", "success");
+            await loadDomains(true);
+            selectDomainInManager(state.editingDomainId || (state.allDomains[0] && state.allDomains[0].id));
+            renderFrameworkTaxonomyFilters();
+            renderMaterialTaxonomyFilters();
+            renderFusionConfigPanel();
+        } catch (err) {
+            _toast(`恢复失败: ${err.message}`, "error");
+        }
+    }
+
+    async function openPrefilledFusion({ frameworkId = 0, materialIds = [], domain = "", customIdea = "" } = {}) {
+        if (typeof switchTab === "function") {
+            switchTab("story-studio");
+        }
+        await initOrRefresh();
+        if (domain) {
+            state.selectedFusionDomain = domain;
+            const fusDom = document.getElementById("ss-fusion-domain-filter");
+            if (fusDom) fusDom.value = domain;
+        }
+        (materialIds || []).forEach((mid) => {
+            const m = state.materials.find((x) => Number(x.id) === Number(mid));
+            if (m && m.asset_kind === "motif") {
+                _selectMotifWithDetails(m.id);
+            } else if (mid) {
+                addMaterialToRecipe(mid);
+            }
+        });
+        switchSubTab("fusion");
+        setTimeout(() => {
+            renderFusionConfigPanel();
+            const fwSel = document.getElementById("ss-fusion-fw-select");
+            if (fwSel && frameworkId > 0) {
+                fwSel.value = String(frameworkId);
+                onFusionFrameworkChanged();
+            }
+            const ideaEl = document.getElementById("ss-fusion-custom-idea");
+            if (ideaEl && customIdea) {
+                ideaEl.value = customIdea;
+            }
+        }, 90);
+    }
+
     window.StoryStudio = {
         initOrRefresh,
         loadSummary,
+        loadDomains,
         loadEngines,
         loadBenchmarkWorks,
         loadMaterials,
         switchSubTab,
+        jumpToFrameworkDetail,
+        jumpToMaterialDetail,
+        openPrefilledFusion,
     };
 })();

@@ -1,11 +1,11 @@
 """
 web/backend/routers/story_studio.py
-核心职责：「故事框架与素材工坊」全链路 API 路由模块（替代旧版“思维模型”页）。
+核心职责：「爆款框架与母题素材工坊」全链路 API 路由模块。
 主要功能：
-1. 爆款框架库 CRUD 与多模态 AI 拆解（支持粘贴语音转写稿、上传多图、或输入抖音链接自动下载并按每秒 1 帧 6 合 1 拼图，单批最多 10 张发给 AI 分批识图）。
-2. 故事素材库 CRUD 与 AI 智能整理归档（支持整篇故事原型及碎片化人设/道具/冲突/金句）。
-3. 融合改编工坊（选框架 × 多选素材 × 视角变体 → 槽位填空大纲 → 纯对白/旁白剧本 或 AI 漫剧分镜剧本）。
-4. 对标作品列表支持分页懒加载，且不再在空库时强行自动生成示例占位数据。
+1. 插拔式大类插件 CRUD（/api/story-studio/domains）：支持自由增删改/启停故事剧情、商业财经、知识干货、观点锐评及自定义大类。
+2. 爆款框架库 CRUD 与多模态 AI 拆解（支持指定或自动识别大类与二级驱动标签）。
+3. 母题与素材库 CRUD 与 AI 智能拆解（支持母题 motif / 细节 detail / 因果种子 seed 三形态、母题-细节关联挂载及一键拆分）。
+4. 融合改编工坊（选框架 × 母题/细节/种子多角色组装 → 槽位大纲 → 纯对白/AI漫剧分镜/口播干货逐字稿）。
 """
 
 import json
@@ -35,6 +35,14 @@ try:
         organize_material_with_ai,
         resolve_engine,
     )
+    from web.backend.services.studio_taxonomy import (
+        delete_custom_domain,
+        get_domain,
+        list_domains,
+        reset_builtin_domains,
+        resolve_domain_pack,
+        upsert_domain,
+    )
     from web.backend.services.task_logger import create_task_run, finish_task_run
     from web.backend.services.video_keyframes import (
         STORY_STUDIO_DIR,
@@ -56,6 +64,14 @@ except ImportError:
         list_available_engines,
         organize_material_with_ai,
         resolve_engine,
+    )
+    from services.studio_taxonomy import (
+        delete_custom_domain,
+        get_domain,
+        list_domains,
+        reset_builtin_domains,
+        resolve_domain_pack,
+        upsert_domain,
     )
     from services.task_logger import create_task_run, finish_task_run
     from services.video_keyframes import (
@@ -120,6 +136,8 @@ def _serialize_framework(row) -> Dict[str, Any]:
     return {
         "id": d["id"],
         "title": d["title"],
+        "domain": (d.get("domain") or "story").strip() or "story",
+        "drive_tag": (d.get("drive_tag") or "").strip(),
         "use_case_tags": _safe_json_loads(d.get("use_case_tags_json"), []),
         "core_engine": d.get("core_engine") or "",
         "emotion_arc": d.get("emotion_arc") or "",
@@ -134,6 +152,22 @@ def _serialize_framework(row) -> Dict[str, Any]:
         "usage_count": int(d.get("usage_count") or 0),
         "created_at": d.get("created_at") or "",
         "updated_at": d.get("updated_at") or "",
+    }
+
+
+def _normalize_asset_kind(raw: Any) -> str:
+    val = str(raw or "").strip().lower()
+    if val in ("motif", "detail", "seed"):
+        return val
+    return "seed"
+
+
+def _normalize_motif_meta(raw: Any) -> Dict[str, str]:
+    src = raw if isinstance(raw, dict) else {}
+    return {
+        "side_a": str(src.get("side_a") or "").strip(),
+        "side_b": str(src.get("side_b") or "").strip(),
+        "engine": str(src.get("engine") or "").strip(),
     }
 
 
@@ -176,6 +210,13 @@ def _serialize_material(row) -> Dict[str, Any]:
     return {
         "id": d["id"],
         "title": d["title"],
+        "domain": (d.get("domain") or "story").strip() or "story",
+        "drive_tag": (d.get("drive_tag") or "").strip(),
+        "asset_kind": _normalize_asset_kind(d.get("asset_kind")),
+        "motif_id": int(d.get("motif_id") or 0),
+        "motif_title": "",
+        "linked_details_count": 0,
+        "motif_meta": _normalize_motif_meta(_safe_json_loads(d.get("motif_meta_json"), {})),
         "material_type": mtype,
         "granularity": _material_granularity(mtype),
         "origin": _material_origin(src_info),
@@ -198,6 +239,7 @@ def _serialize_fusion(row) -> Dict[str, Any]:
     return {
         "id": d["id"],
         "title": d["title"],
+        "domain": (d.get("domain") or "story").strip() or "story",
         "framework_id": int(d.get("framework_id") or 0),
         "framework_title": d.get("framework_title") or "",
         "material_ids": _safe_json_loads(d.get("material_ids_json"), []),
@@ -236,8 +278,26 @@ def _get_job(job_id: str) -> Optional[Dict[str, Any]]:
 # Pydantic 请求体
 # ----------------------------------------------------------
 
+class DomainPluginBody(BaseModel):
+    id: str = ""
+    name: str
+    description: str = ""
+    sort_order: Optional[int] = None
+    enabled: bool = True
+    track: Optional[str] = None
+    accent_color: Optional[str] = None
+    drive_label: Optional[str] = None
+    drive_tags: Any = None
+    element_schema: Any = None
+    motif_schema: Optional[Dict[str, Any]] = None
+    role_labels: Optional[Dict[str, Any]] = None
+    ai_guidelines: Optional[str] = None
+
+
 class FrameworkSaveBody(BaseModel):
     title: str
+    domain: str = "story"
+    drive_tag: str = ""
     use_case_tags: List[str] = []
     core_engine: str = ""
     emotion_arc: str = ""
@@ -253,22 +313,33 @@ class FrameworkSaveBody(BaseModel):
 
 class ExtractNoteBody(BaseModel):
     note_id: str
+    domain: str = "auto"
+    drive_tag: str = ""
     engine: str = "auto"
     model: str = ""
     auto_save: bool = True
+    auto_split_materials: bool = True
 
 
 class ExtractFrameworkBody(BaseModel):
     raw_text: str = ""
     douyin_url: str = ""
     images_b64: List[str] = []
+    domain: str = "auto"
+    drive_tag: str = ""
     engine: str = "auto"
     model: str = ""
     auto_save: bool = True
+    auto_split_materials: bool = True
 
 
 class MaterialSaveBody(BaseModel):
     title: str
+    domain: str = "story"
+    drive_tag: str = ""
+    asset_kind: str = "seed"
+    motif_id: int = 0
+    motif_meta: Dict[str, Any] = {}
     material_type: str = "full_story"
     tags: List[str] = []
     summary: str = ""
@@ -280,6 +351,9 @@ class MaterialSaveBody(BaseModel):
 
 class MaterialAiOrganizeBody(BaseModel):
     raw_text: str
+    domain: str = "story"
+    drive_tag: str = ""
+    mode: str = "split_motif_details"
     engine: str = "auto"
     model: str = ""
     auto_save: bool = True
@@ -288,6 +362,9 @@ class MaterialAiOrganizeBody(BaseModel):
 class SeedBrainstormBody(BaseModel):
     framework_id: int = 0
     account_id: int = 0
+    domain: str = "story"
+    drive_tag: str = ""
+    asset_kind: str = "seed"
     use_hotspots: bool = False
     direction: str = ""
     count: int = 5
@@ -302,6 +379,8 @@ class MaterialExtractElementsBody(BaseModel):
 
 class MaterialFromNoteBody(BaseModel):
     note_id: str
+    domain: str = "story"
+    mode: str = "seed"
     ai_extract: bool = True
     engine: str = "auto"
     model: str = ""
@@ -309,6 +388,7 @@ class MaterialFromNoteBody(BaseModel):
 
 class FusionOutlineBody(BaseModel):
     framework_id: int = 0
+    domain: str = ""
     material_ids: List[int] = []
     material_roles: Dict[str, str] = {}
     custom_idea: str = ""
@@ -356,6 +436,90 @@ def get_story_studio_engines(refresh: bool = Query(False)):
     return {"status": "success", "data": data}
 
 
+@router.get("/api/story-studio/domains")
+def get_story_studio_domains(include_disabled: bool = Query(False)):
+    """获取插拔式领域分类与 Schema 注册列表"""
+    ensure_story_studio_seeded()
+    conn = get_db_connection()
+    try:
+        items = list_domains(conn, include_disabled=include_disabled)
+        return {"status": "success", "data": items}
+    finally:
+        conn.close()
+
+
+@router.post("/api/story-studio/domains")
+def create_story_studio_domain(body: DomainPluginBody):
+    ensure_story_studio_seeded()
+    conn = get_db_connection()
+    try:
+        try:
+            from web.backend.services.recommender import sync_domain_enabled_to_rec_config
+        except ImportError:
+            from services.recommender import sync_domain_enabled_to_rec_config
+
+        saved = upsert_domain(conn, body.model_dump(exclude_none=True), create_only=True)
+        sync_domain_enabled_to_rec_config(conn, saved["id"], saved["enabled"], track=saved.get("track", "talk"))
+        return {"status": "success", "data": saved}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@router.put("/api/story-studio/domains/{domain_id}")
+def update_story_studio_domain(domain_id: str, body: DomainPluginBody):
+    ensure_story_studio_seeded()
+    conn = get_db_connection()
+    try:
+        try:
+            from web.backend.services.recommender import sync_domain_enabled_to_rec_config
+        except ImportError:
+            from services.recommender import sync_domain_enabled_to_rec_config
+
+        payload = body.model_dump(exclude_none=True)
+        payload["id"] = domain_id
+        saved = upsert_domain(conn, payload, create_only=False)
+        sync_domain_enabled_to_rec_config(conn, saved["id"], saved["enabled"], track=saved.get("track", "talk"))
+        return {"status": "success", "data": saved}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@router.delete("/api/story-studio/domains/{domain_id}")
+def delete_story_studio_domain(domain_id: str, migrate_to: str = Query("")):
+    ensure_story_studio_seeded()
+    conn = get_db_connection()
+    try:
+        try:
+            from web.backend.services.recommender import remove_domain_from_rec_config
+        except ImportError:
+            from services.recommender import remove_domain_from_rec_config
+
+        stats = delete_custom_domain(conn, domain_id, migrate_to=migrate_to)
+        remove_domain_from_rec_config(conn, domain_id)
+        return {"status": "success", "data": stats}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@router.post("/api/story-studio/domains/reset-builtins")
+def reset_story_studio_builtin_domains():
+    ensure_story_studio_seeded()
+    conn = get_db_connection()
+    try:
+        items = reset_builtin_domains(conn)
+        return {"status": "success", "data": items}
+    finally:
+        conn.close()
+
+
 @router.get("/api/story-studio/summary")
 def get_story_studio_summary():
     ensure_story_studio_seeded()
@@ -365,11 +529,25 @@ def get_story_studio_summary():
         mat_count = conn.execute("SELECT COUNT(*) FROM story_materials").fetchone()[0]
         fus_count = conn.execute("SELECT COUNT(*) FROM story_fusions").fetchone()[0]
 
-        tag_rows = conn.execute("SELECT use_case_tags_json FROM story_frameworks").fetchall()
+        tag_rows = conn.execute("SELECT use_case_tags_json, domain FROM story_frameworks").fetchall()
         tag_counts: Dict[str, int] = {}
+        fw_domain_counts: Dict[str, int] = {}
         for r in tag_rows:
+            dom = (r["domain"] or "story").strip() or "story"
+            fw_domain_counts[dom] = fw_domain_counts.get(dom, 0) + 1
             for t in _safe_json_loads(r["use_case_tags_json"], []):
                 tag_counts[t] = tag_counts.get(t, 0) + 1
+
+        mat_rows = conn.execute("SELECT domain, asset_kind FROM story_materials").fetchall()
+        domain_counts: Dict[str, int] = {}
+        asset_kind_counts: Dict[str, int] = {"motif": 0, "detail": 0, "seed": 0}
+        for r in mat_rows:
+            dom = (r["domain"] or "story").strip() or "story"
+            kind = _normalize_asset_kind(r["asset_kind"])
+            domain_counts[dom] = domain_counts.get(dom, 0) + 1
+            asset_kind_counts[kind] = asset_kind_counts.get(kind, 0) + 1
+
+        domains = list_domains(conn, include_disabled=False)
 
         return {
             "status": "success",
@@ -379,6 +557,10 @@ def get_story_studio_summary():
                 "fusions_count": fus_count,
                 "use_case_presets": USE_CASE_PRESETS,
                 "tag_counts": tag_counts,
+                "domain_counts": domain_counts,
+                "asset_kind_counts": asset_kind_counts,
+                "fw_domain_counts": fw_domain_counts,
+                "domains": domains,
             },
         }
     finally:
@@ -398,12 +580,21 @@ def get_studio_job_status(job_id: str):
 # ----------------------------------------------------------
 
 @router.get("/api/story-studio/frameworks")
-def list_frameworks(tag: Optional[str] = Query(None), q: Optional[str] = Query(None)):
+def list_frameworks(
+    domain: Optional[str] = Query(None),
+    drive_tag: Optional[str] = Query(None),
+    tag: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+):
     ensure_story_studio_seeded()
     conn = get_db_connection()
     try:
         rows = conn.execute("SELECT * FROM story_frameworks ORDER BY updated_at DESC, id DESC").fetchall()
         items = [_serialize_framework(r) for r in rows]
+        if domain and domain != "all":
+            items = [it for it in items if it["domain"] == domain]
+        if drive_tag and drive_tag != "all":
+            items = [it for it in items if it["drive_tag"] == drive_tag]
         if tag and tag != "all":
             items = [it for it in items if tag in it["use_case_tags"]]
         if q and q.strip():
@@ -414,6 +605,7 @@ def list_frameworks(tag: Optional[str] = Query(None), q: Optional[str] = Query(N
                 if kw in it["title"].lower()
                 or kw in it["core_engine"].lower()
                 or kw in it["emotion_arc"].lower()
+                or kw in it["drive_tag"].lower()
                 or any(kw in t.lower() for t in it["use_case_tags"])
                 or any(
                     kw in (s.get("slot_name", "") + s.get("abstract_structure", "") + s.get("original_example", "")).lower()
@@ -428,17 +620,23 @@ def list_frameworks(tag: Optional[str] = Query(None), q: Optional[str] = Query(N
 def _insert_framework_row(conn, body: Dict[str, Any]) -> int:
     tags = _normalize_tags(body.get("use_case_tags"))
     forensic_obj = body.get("forensic_data") if isinstance(body.get("forensic_data"), dict) else {}
+    domain = (str(body.get("domain") or "story").strip().lower() or "story")
+    if domain == "auto":
+        domain = "story"
+    drive_tag = str(body.get("drive_tag") or "").strip()
     cursor = conn.cursor()
     cursor.execute(
         """
         INSERT INTO story_frameworks (
-            title, use_case_tags_json, core_engine, emotion_arc,
+            title, domain, drive_tag, use_case_tags_json, core_engine, emotion_arc,
             slots_json, pov_variants_json, source_type, source_url,
             source_note_id, source_transcript, contact_sheets_json, forensic_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             str(body.get("title") or "未命名框架").strip(),
+            domain,
+            drive_tag,
             json.dumps(tags, ensure_ascii=False),
             str(body.get("core_engine") or "").strip(),
             str(body.get("emotion_arc") or "").strip(),
@@ -474,16 +672,21 @@ def update_framework(fw_id: int, body: FrameworkSaveBody):
         if not conn.execute("SELECT id FROM story_frameworks WHERE id = ?", (fw_id,)).fetchone():
             raise HTTPException(status_code=404, detail="框架不存在")
         tags = _normalize_tags(body.use_case_tags)
+        domain = (body.domain or "story").strip().lower() or "story"
+        if domain == "auto":
+            domain = "story"
         conn.execute(
             """
             UPDATE story_frameworks
-            SET title = ?, use_case_tags_json = ?, core_engine = ?, emotion_arc = ?,
+            SET title = ?, domain = ?, drive_tag = ?, use_case_tags_json = ?, core_engine = ?, emotion_arc = ?,
                 slots_json = ?, pov_variants_json = ?, source_transcript = ?,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
             (
                 body.title.strip(),
+                domain,
+                (body.drive_tag or "").strip(),
                 json.dumps(tags, ensure_ascii=False),
                 body.core_engine.strip(),
                 body.emotion_arc.strip(),
@@ -744,12 +947,265 @@ def _make_task_logger(run_id: str):
     return log_path, _log
 
 
-@router.post("/api/story-studio/extract-note")
-def start_extract_benchmark_note(body: ExtractNoteBody):
-    """从选中的对标作品直接拉片并拆解：协议下载视频+每秒1帧6合1拼图+分批/合并拉片→抽离变量槽骨架（视频下载/抽帧失败直接报错）"""
-    note_id = (body.note_id or "").strip()
-    if not note_id:
-        raise HTTPException(status_code=400, detail="缺少作品 note_id")
+def _build_forensic_rich_text(extracted: Dict[str, Any], fallback_text: str = "") -> str:
+    """将拉片产出的故事还原、逐秒画面细节、道具图谱与台词整合成高密度文本，用于拆出带画面细节的母题与零件。"""
+    forensic = extracted.get("forensic_data") if isinstance(extracted.get("forensic_data"), dict) else {}
+    parts: List[str] = []
+    if extracted.get("title"):
+        parts.append(f"【作品标题/骨架】{extracted['title']}")
+    story_restore = str(forensic.get("故事还原") or "").strip()
+    if story_restore:
+        parts.append(f"【完整故事还原（含无声画面情节）】\n{story_restore}")
+    cleaned_tx = str(extracted.get("cleaned_transcript") or fallback_text or "").strip()
+    if cleaned_tx:
+        parts.append(f"【清理后口播/台词】\n{cleaned_tx[:1800]}")
+
+    timeline = forensic.get("时间线") if isinstance(forensic.get("时间线"), list) else []
+    shot_lines: List[str] = []
+    for item in timeline[:24]:
+        shot = item.get("分镜") if isinstance(item, dict) and isinstance(item.get("分镜"), dict) else item
+        if not isinstance(shot, dict):
+            continue
+        t_str = str(shot.get("时间") or shot.get("时间段") or "").strip()
+        scene = str(shot.get("场景") or "").strip()
+        visual = str(shot.get("画面描述") or shot.get("画面内容") or shot.get("画面") or "").strip()
+        dlgs = []
+        for d in shot.get("对话内容") or []:
+            if isinstance(d, dict) and d.get("台词"):
+                dlgs.append(f"{d.get('角色', '')}:{d.get('台词')}")
+        line_bits = [b for b in [t_str, scene, visual, " / ".join(dlgs)] if b]
+        if line_bits:
+            shot_lines.append("- " + " | ".join(line_bits))
+    if shot_lines:
+        parts.append("【逐秒画面与动作细节】\n" + "\n".join(shot_lines))
+
+    graph = forensic.get("关系图谱") if isinstance(forensic.get("关系图谱"), dict) else {}
+    node_lines: List[str] = []
+    for node in (graph.get("节点") or [])[:16]:
+        if not isinstance(node, dict) or not node.get("label"):
+            continue
+        attrs = node.get("attributes") if isinstance(node.get("attributes"), dict) else {}
+        attr_str = "，".join(f"{k}:{v}" for k, v in list(attrs.items())[:3] if v)
+        node_lines.append(f"- [{node.get('type', '元素')}] {node['label']}" + (f"（{attr_str}）" if attr_str else ""))
+    if node_lines:
+        parts.append("【关键角色与道具细节】\n" + "\n".join(node_lines))
+
+    return "\n\n".join(parts)[:6500]
+
+
+def _char_bigrams(text: str) -> set:
+    clean = re.sub(r"[\s\W_]+", "", str(text or "").lower())
+    if len(clean) < 2:
+        return set(clean)
+    return {clean[i : i + 2] for i in range(len(clean) - 1)}
+
+
+def _find_matching_motif_row(conn, domain: str, title: str, motif_meta: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """按标题与引擎相似度检索已有的同类母题，避免自动化/连拆时重复建相似母题。"""
+    rows = conn.execute(
+        "SELECT * FROM story_materials WHERE asset_kind = 'motif' AND domain = ? ORDER BY updated_at DESC, id DESC LIMIT 120",
+        (domain or "story",),
+    ).fetchall()
+    if not rows:
+        return None
+    target_str = f"{title} {(motif_meta or {}).get('engine', '')}".strip()
+    target_bg = _char_bigrams(target_str)
+    if len(target_bg) < 3:
+        return None
+    best_row = None
+    best_score = 0.0
+    for r in rows:
+        m = _serialize_material(r)
+        cand_str = f"{m['title']} {(m.get('motif_meta') or {}).get('engine', '')}".strip()
+        cand_bg = _char_bigrams(cand_str)
+        if not cand_bg:
+            continue
+        inter = len(target_bg & cand_bg)
+        union = len(target_bg | cand_bg)
+        sim = inter / max(1, union)
+        if sim > best_score:
+            best_score = sim
+            best_row = m
+    return best_row if best_score >= 0.45 else None
+
+
+def list_existing_motifs_brief(conn, limit: int = 60) -> List[Dict[str, Any]]:
+    """读取库内已有母题简要清单，供 AI 语义比对是否直接挂载到已有母题。"""
+    rows = conn.execute(
+        """
+        SELECT id, domain, title, summary
+        FROM story_materials
+        WHERE asset_kind = 'motif'
+        ORDER BY updated_at DESC, id DESC
+        LIMIT ?
+        """,
+        (max(10, int(limit or 60)),),
+    ).fetchall()
+    return [
+        {
+            "id": int(r["id"]),
+            "domain": str(r["domain"] or "story"),
+            "title": str(r["title"] or ""),
+            "summary": str(r["summary"] or ""),
+        }
+        for r in rows
+    ]
+
+
+def save_split_motif_and_details(
+    conn,
+    organized: Dict[str, Any],
+    source_prefix: str = "外部语料",
+    reuse_existing_motif: bool = True,
+) -> tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    按四档守门决策将 split_motif_details 产出写入 SQLite：
+    - skip：不写入任何记录
+    - detail_only：只存独立细节（motif_id=0），不硬凑新建母题
+    - attach_existing：挂载到 AI 选中的 existing_motif_id（或兜底字面匹配）
+    - new_motif：新建母题并挂载细节
+    """
+    decision = str(organized.get("decision") or "").strip().lower()
+    if decision == "skip":
+        return None, []
+
+    motif_payload = organized.get("motif") if isinstance(organized.get("motif"), dict) else None
+    if not decision:
+        decision = "new_motif" if motif_payload else ("detail_only" if organized.get("details") else "skip")
+    if decision == "skip":
+        return None, []
+
+    saved_motif: Optional[Dict[str, Any]] = None
+    if decision == "attach_existing":
+        target_id = int(organized.get("existing_motif_id") or 0)
+        if target_id > 0:
+            m_row = conn.execute(
+                "SELECT * FROM story_materials WHERE id = ? AND asset_kind = 'motif'",
+                (target_id,),
+            ).fetchone()
+            if m_row:
+                saved_motif = _serialize_material(m_row)
+    elif decision == "new_motif" and motif_payload:
+        dom = str(motif_payload.get("domain") or "story").strip().lower() or "story"
+        if reuse_existing_motif:
+            matched = _find_matching_motif_row(
+                conn,
+                dom,
+                str(motif_payload.get("title") or ""),
+                motif_payload.get("motif_meta") if isinstance(motif_payload.get("motif_meta"), dict) else {},
+            )
+            if matched:
+                saved_motif = matched
+
+        if not saved_motif:
+            motif_id = _insert_material_row(
+                conn,
+                {
+                    **motif_payload,
+                    "asset_kind": "motif",
+                    "source_info": f"{source_prefix}·母题拆解",
+                },
+            )
+            m_row = conn.execute("SELECT * FROM story_materials WHERE id = ?", (motif_id,)).fetchone()
+            saved_motif = _serialize_material(m_row) if m_row else None
+
+    motif_id_val = int(saved_motif["id"]) if saved_motif else 0
+    saved_details: List[Dict[str, Any]] = []
+    for det in organized.get("details") or []:
+        d_id = _insert_material_row(
+            conn,
+            {
+                **det,
+                "asset_kind": "detail",
+                "motif_id": motif_id_val,
+                "source_info": f"{source_prefix}·细节拆解",
+            },
+        )
+        d_row = conn.execute("SELECT * FROM story_materials WHERE id = ?", (d_id,)).fetchone()
+        if d_row:
+            det_ser = _serialize_material(d_row)
+            if saved_motif:
+                det_ser["motif_title"] = saved_motif["title"]
+            saved_details.append(det_ser)
+
+    if saved_motif:
+        cnt_row = conn.execute("SELECT COUNT(*) FROM story_materials WHERE motif_id = ?", (motif_id_val,)).fetchone()
+        saved_motif["linked_details_count"] = int(cnt_row[0]) if cnt_row else len(saved_details)
+
+    return saved_motif, saved_details
+
+
+def _auto_split_materials_from_extract(
+    extracted: Dict[str, Any],
+    fallback_text: str,
+    fw_id: int,
+    engine: str,
+    cfg: dict,
+    model_override: str = "",
+    log_cb=None,
+) -> tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """拉片完成后，基于故事还原 + 画面时间线 + 关系图谱自动评估并拆出母题与画面细节。"""
+    rich_text = _build_forensic_rich_text(extracted, fallback_text)
+    if len(rich_text.strip()) < 25:
+        return None, []
+
+    conn_dom = get_db_connection()
+    try:
+        dom_pack = resolve_domain_pack(conn_dom, extracted.get("domain") or "story")
+        existing_motifs = list_existing_motifs_brief(conn_dom, limit=60)
+        avail_domains = list_domains(conn_dom)
+    finally:
+        conn_dom.close()
+
+    organized = organize_material_with_ai(
+        rich_text,
+        engine,
+        cfg,
+        model_override=model_override,
+        domain_pack=dom_pack,
+        drive_tag=str(extracted.get("drive_tag") or ""),
+        mode="split_motif_details",
+        existing_motifs=existing_motifs,
+        available_domains=avail_domains,
+    )
+    if organized.get("decision") == "skip":
+        if log_cb:
+            log_cb(f"[连拆过滤] 未产生可用母题/细节：{organized.get('skip_reason', '无有效素材')}")
+        return None, []
+
+    conn_w = get_db_connection()
+    try:
+        src_prefix = f"拉片连拆 (#FW-{fw_id})" if fw_id else "拉片连拆"
+        saved_motif, saved_details = save_split_motif_and_details(
+            conn_w,
+            organized,
+            source_prefix=src_prefix,
+            reuse_existing_motif=True,
+        )
+        if log_cb:
+            if saved_motif:
+                log_cb(f"[连拆入库] 母题《{saved_motif['title']}》(#{saved_motif['id']}) + {len(saved_details)} 条画面细节")
+            elif saved_details:
+                log_cb(f"[连拆入库] 仅入库 {len(saved_details)} 条独立画面细节")
+        return saved_motif, saved_details
+    finally:
+        conn_w.close()
+
+
+def run_extract_benchmark_note_sync(
+    note_id: str,
+    domain: str = "auto",
+    drive_tag: str = "",
+    engine: str = "auto",
+    model: str = "",
+    auto_save: bool = True,
+    auto_split_materials: bool = True,
+    job_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """同步执行对标作品拉片与骨架+母题连拆（供 Web 后台任务与推荐自动化守护线程复用）。"""
+    nid = (note_id or "").strip()
+    if not nid:
+        raise ValueError("缺少作品 note_id")
 
     conn = get_db_connection()
     try:
@@ -762,11 +1218,256 @@ def start_extract_benchmark_note(body: ExtractNoteBody):
             WHERE n.id = ?
             LIMIT 1
             """,
+            (nid,),
+        ).fetchone()
+        if not row:
+            raise ValueError(f"未在数据库中找到对标作品 {nid}")
+        note_info = dict(row)
+    finally:
+        conn.close()
+
+    cfg = _load_cfg()
+    resolved_engine = resolve_engine(engine, cfg)
+    t0 = time.time()
+    model_disp = _resolve_model_display(resolved_engine, model, cfg)
+    run_id = f"run_{uuid.uuid4().hex[:12]}"
+    log_path, log = _make_task_logger(run_id)
+    create_task_run(
+        task_id=run_id,
+        category="ai_gen",
+        task_type="story_extract_benchmark_note",
+        task_label="对标作品拉片与母题连拆",
+        target_name=f"{note_info.get('blogger_name')} · {(note_info.get('title') or nid)[:26]}",
+        engine=resolved_engine,
+        model_name=model_disp,
+        status="running",
+        input_data={
+            "note_id": nid,
+            "platform": note_info.get("platform"),
+            "engine": resolved_engine,
+            "model": model_disp,
+            "auto_split_materials": auto_split_materials,
+        },
+        log_path=log_path,
+    )
+    log(f"=== 开始对标作品拉片拆解 === note_id={nid} | 博主={note_info.get('blogger_name')} | 引擎={resolved_engine} | 模型={model_disp}")
+    temp_video_path = ""
+    sheet_tag = job_id or f"note_{uuid.uuid4().hex[:10]}"
+
+    def _prog(step: str, pct: int, sheets: Optional[List[Dict[str, Any]]] = None):
+        if job_id:
+            upd: Dict[str, Any] = {"step": step, "progress": pct}
+            if sheets is not None:
+                upd["sheets"] = sheets
+            _set_job(job_id, **upd)
+
+    try:
+        all_sheets: List[Dict[str, Any]] = []
+        desc_raw = str(note_info.get("desc") or "").strip()
+        has_tx = bool(
+            desc_raw
+            and not desc_raw.startswith("http://")
+            and not desc_raw.startswith("https://")
+            and not desc_raw.startswith("[转录失败")
+        )
+        text_for_ai = desc_raw if has_tx else ""
+        platform = (note_info.get("platform") or "douyin").lower()
+        note_type = str(note_info.get("type") or "video").strip().lower()
+        is_video_note = note_type != "normal"
+        source_url = f"https://www.douyin.com/video/{nid}" if (platform == "douyin" or nid.isdigit()) else ""
+
+        log(f"作品信息: type={note_type} | platform={platform} | has_tx={has_tx} ({len(text_for_ai)}字) | source_url={source_url or '无'}")
+
+        if is_video_note:
+            if not source_url:
+                raise RuntimeError(f"当前平台 ({platform}) 暂不支持协议拉取视频链接，无法进行视频拉片。")
+            if not (cfg.get("douyin_cookie") or "").strip():
+                raise RuntimeError("未配置抖音 Cookie，无法拉取视频进行逐帧拉片。请先前往「系统设置 -> 抖音采集与协议」配置有效 Cookie。")
+
+            _prog("1/4 正在通过抖音协议拉取作品无水印直链...", 14)
+            log("[1/5] 开始调用抖音协议接口解析作品无水印直链...")
+            detail = fetch_douyin_work_detail(source_url, cfg)
+            play_urls = detail.get("play_urls") or []
+            log(f"[1/5] 协议解析成功: aweme_id={detail.get('aweme_id')} | 时长={detail.get('duration_sec')}s | 直链数量={len(play_urls)}")
+            if not text_for_ai:
+                db_tx = detail.get("db_transcript") or ""
+                title_desc = "\n".join(x for x in [detail.get("title"), detail.get("desc")] if x).strip()
+                text_for_ai = db_tx or title_desc
+
+            _prog(f"2/4 正在下载视频 ({detail.get('duration_sec') or '?'}s)...", 24)
+            tmp_video_dir = os.path.join(ROOT_DIR, "data", "tmp")
+            os.makedirs(tmp_video_dir, exist_ok=True)
+            temp_video_path = os.path.join(tmp_video_dir, f"{sheet_tag}.mp4")
+            log(f"[2/5] 开始下载视频至临时路径: {temp_video_path}")
+            download_douyin_video(play_urls, temp_video_path, log_cb=log)
+
+            _prog("3/4 正在按每秒 1 帧抽帧并每 6 帧合并为 1 张拼图...", 34)
+            sheet_dir = os.path.join(STORY_STUDIO_DIR, "sheets", sheet_tag)
+            log(f"[3/5] 开始 FFmpeg 抽帧拼图输出目录: {sheet_dir}")
+            video_sheets = generate_contact_sheets_ffmpeg(temp_video_path, sheet_dir, fps=1, cols=3, rows=2, log_cb=log)
+            if not video_sheets:
+                raise RuntimeError("FFmpeg 未生成任何关键帧拼图。")
+            all_sheets.extend(video_sheets)
+            _prog("3/4 拼图生成完毕，准备启动 AI 拉片...", 38, sheets=all_sheets)
+            log(f"[3/5] 拼图生成完毕: 共 {len(all_sheets)} 张（覆盖 0s–{all_sheets[-1].get('end_sec')}s）")
+        else:
+            log("[1-3/5] 当前作品为图文笔记 (type=normal)，跳过视频下载与抽帧。")
+
+        if not text_for_ai and note_info.get("title"):
+            text_for_ai = f"【作品标题】{note_info.get('title')}"
+
+        image_paths = [s["abs_path"] for s in all_sheets if s.get("abs_path")]
+
+        def _on_progress(msg: str, pct: int):
+            _prog(msg, pct)
+            log(f"[AI进度 {pct}%] {msg}")
+
+        conn_dom = get_db_connection()
+        try:
+            avail_domains = list_domains(conn_dom, include_disabled=False)
+        finally:
+            conn_dom.close()
+
+        log(f"[4/5] 开始调用 AI 拉片管线: engine={resolved_engine}, model={model_disp}, domain={domain}, images={len(image_paths)}, text_len={len(text_for_ai)}")
+        extracted = extract_framework_pipeline(
+            raw_text=text_for_ai,
+            image_paths=image_paths,
+            engine=resolved_engine,
+            cfg=cfg,
+            progress_cb=_on_progress,
+            model_override=model,
+            domain_override=domain,
+            drive_tag_override=drive_tag,
+            available_domains=avail_domains,
+        )
+        log(f"[4/5] AI 拆解完成: 框架《{extracted.get('title')}》, 大类={extracted.get('domain')}/{extracted.get('drive_tag')}, 槽位={len(extracted.get('slots') or [])}")
+
+        public_sheets = [
+            {
+                "index": s.get("index"),
+                "filename": s.get("filename"),
+                "web_url": s.get("web_url"),
+                "start_sec": s.get("start_sec"),
+                "end_sec": s.get("end_sec"),
+            }
+            for s in all_sheets
+        ]
+
+        saved_fw = None
+        if auto_save:
+            conn_w = get_db_connection()
+            try:
+                fw_id = _insert_framework_row(
+                    conn_w,
+                    {
+                        "title": extracted["title"],
+                        "domain": extracted.get("domain") or "story",
+                        "drive_tag": extracted.get("drive_tag") or "",
+                        "use_case_tags": extracted["use_case_tags"],
+                        "core_engine": extracted["core_engine"],
+                        "emotion_arc": extracted["emotion_arc"],
+                        "slots": extracted["slots"],
+                        "pov_variants": extracted["pov_variants"],
+                        "source_type": "benchmark_note",
+                        "source_url": source_url,
+                        "source_note_id": nid,
+                        "source_transcript": extracted.get("cleaned_transcript") or text_for_ai,
+                        "contact_sheets": public_sheets,
+                        "forensic_data": extracted.get("forensic_data") or {},
+                    },
+                )
+                fw_row = conn_w.execute("SELECT * FROM story_frameworks WHERE id = ?", (fw_id,)).fetchone()
+                saved_fw = _serialize_framework(fw_row)
+                log(f"[5/5] 已写入框架库 #FW-{fw_id}，关联拼图 {len(public_sheets)} 张")
+            finally:
+                conn_w.close()
+
+        saved_motif = None
+        saved_details: List[Dict[str, Any]] = []
+        if auto_save and auto_split_materials:
+            _prog("正在基于故事还原与逐秒画面自动拆出母题与细节...", 94)
+            try:
+                saved_motif, saved_details = _auto_split_materials_from_extract(
+                    extracted=extracted,
+                    fallback_text=text_for_ai,
+                    fw_id=int(saved_fw["id"]) if saved_fw else 0,
+                    engine=resolved_engine,
+                    cfg=cfg,
+                    model_override=model,
+                    log_cb=log,
+                )
+            except Exception as split_err:
+                log(f"⚠️ 拉片后自动拆母题+细节失败（不影响已入库框架）: {split_err}")
+
+        result_payload = {
+            "extracted": extracted,
+            "saved_framework": saved_fw,
+            "saved_material": saved_motif,
+            "saved_motif": saved_motif,
+            "saved_details_count": len(saved_details),
+            "sheets": public_sheets,
+            "source_type": "benchmark_note",
+            "source_url": source_url,
+            "source_note_id": nid,
+        }
+        if job_id:
+            _set_job(job_id, status="success", step="拉片拆解完成", progress=100, result=result_payload, sheets=public_sheets)
+        log(f"=== 任务成功结束 === 总耗时 {time.time() - t0:.1f}s")
+        finish_task_run(
+            run_id,
+            status="success",
+            summary=f"对标拉片拆解《{extracted['title']}》({len(extracted['slots'])}槽位, {len(public_sheets)}张拼图"
+            + (f", 拆出母题+{len(saved_details)}细节" if saved_motif else "")
+            + ")",
+            output_data={
+                "nav_tab": "story-studio",
+                "note_id": nid,
+                "framework_title": extracted["title"],
+                "motif_id": saved_motif["id"] if saved_motif else 0,
+                "details_count": len(saved_details),
+            },
+            log_path=log_path,
+            started_ts=t0,
+        )
+        return result_payload
+    except Exception as e:
+        err_msg = str(e)
+        log(f"❌ 任务失败: {err_msg}\n{traceback.format_exc()}")
+        if job_id:
+            _set_job(job_id, status="failed", step=f"拉片失败: {err_msg}", error=err_msg)
+        finish_task_run(
+            run_id,
+            status="failed",
+            summary="对标拉片拆解失败",
+            error_msg=err_msg,
+            log_path=log_path,
+            started_ts=t0,
+        )
+        raise
+    finally:
+        if temp_video_path and os.path.exists(temp_video_path):
+            try:
+                os.remove(temp_video_path)
+            except Exception:
+                pass
+
+
+@router.post("/api/story-studio/extract-note")
+def start_extract_benchmark_note(body: ExtractNoteBody):
+    """从选中的对标作品直接拉片并拆解：协议下载视频+每秒1帧6合1拼图+分批/合并拉片→抽离变量槽骨架（并可选连拆母题+画面细节）"""
+    note_id = (body.note_id or "").strip()
+    if not note_id:
+        raise HTTPException(status_code=400, detail="缺少作品 note_id")
+
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT n.id, n.title FROM blogger_notes n WHERE n.id = ? LIMIT 1",
             (note_id,),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="未在数据库中找到该对标作品")
-        note_info = dict(row)
+        note_title = row["title"] or note_id
     finally:
         conn.close()
 
@@ -780,7 +1481,7 @@ def start_extract_benchmark_note(body: ExtractNoteBody):
     _set_job(
         job_id,
         status="running",
-        step=f"准备对《{(note_info.get('title') or note_id)[:24]}》进行拉片拆解...",
+        step=f"准备对《{note_title[:24]}》进行拉片拆解...",
         progress=6,
         sheets=[],
         result=None,
@@ -788,175 +1489,19 @@ def start_extract_benchmark_note(body: ExtractNoteBody):
     )
 
     def _worker():
-        t0 = time.time()
-        model_disp = _resolve_model_display(engine, body.model, cfg)
-        run_id = f"run_{uuid.uuid4().hex[:12]}"
-        log_path, log = _make_task_logger(run_id)
-        create_task_run(
-            task_id=run_id,
-            category="ai_gen",
-            task_type="story_extract_benchmark_note",
-            task_label="对标作品拉片与骨架拆解",
-            target_name=f"{note_info.get('blogger_name')} · {(note_info.get('title') or note_id)[:26]}",
-            engine=engine,
-            model_name=model_disp,
-            status="running",
-            input_data={"note_id": note_id, "platform": note_info.get("platform"), "engine": engine, "model": model_disp},
-            log_path=log_path,
-        )
-        log(f"=== 开始对标作品拉片拆解 === note_id={note_id} | 博主={note_info.get('blogger_name')} | 引擎={engine} | 模型={model_disp}")
-        temp_video_path = ""
         try:
-            all_sheets: List[Dict[str, Any]] = []
-            desc_raw = str(note_info.get("desc") or "").strip()
-            has_tx = bool(
-                desc_raw
-                and not desc_raw.startswith("http://")
-                and not desc_raw.startswith("https://")
-                and not desc_raw.startswith("[转录失败")
-            )
-            text_for_ai = desc_raw if has_tx else ""
-            platform = (note_info.get("platform") or "douyin").lower()
-            note_type = str(note_info.get("type") or "video").strip().lower()
-            is_video_note = note_type != "normal"
-            source_url = f"https://www.douyin.com/video/{note_id}" if (platform == "douyin" or note_id.isdigit()) else ""
-
-            log(f"作品信息: type={note_type} | platform={platform} | has_tx={has_tx} ({len(text_for_ai)}字) | source_url={source_url or '无'}")
-
-            if is_video_note:
-                if not source_url:
-                    raise RuntimeError(f"当前平台 ({platform}) 暂不支持协议拉取视频链接，无法进行视频拉片。")
-                if not (cfg.get("douyin_cookie") or "").strip():
-                    raise RuntimeError("未配置抖音 Cookie，无法拉取视频进行逐帧拉片。请先前往「系统设置 -> 抖音采集与协议」配置有效 Cookie。")
-
-                _set_job(job_id, step="1/4 正在通过抖音协议拉取作品无水印直链...", progress=14)
-                log("[1/5] 开始调用抖音协议接口解析作品无水印直链...")
-                detail = fetch_douyin_work_detail(source_url, cfg)
-                play_urls = detail.get("play_urls") or []
-                log(f"[1/5] 协议解析成功: aweme_id={detail.get('aweme_id')} | 时长={detail.get('duration_sec')}s | 直链数量={len(play_urls)}")
-                if not text_for_ai:
-                    db_tx = detail.get("db_transcript") or ""
-                    title_desc = "\n".join(x for x in [detail.get("title"), detail.get("desc")] if x).strip()
-                    text_for_ai = db_tx or title_desc
-
-                _set_job(job_id, step=f"2/4 正在下载视频 ({detail.get('duration_sec') or '?'}s)...", progress=24)
-                tmp_video_dir = os.path.join(ROOT_DIR, "data", "tmp")
-                os.makedirs(tmp_video_dir, exist_ok=True)
-                temp_video_path = os.path.join(tmp_video_dir, f"{job_id}.mp4")
-                log(f"[2/5] 开始下载视频至临时路径: {temp_video_path}")
-                download_douyin_video(play_urls, temp_video_path, log_cb=log)
-
-                _set_job(job_id, step="3/4 正在按每秒 1 帧抽帧并每 6 帧合并为 1 张拼图...", progress=34)
-                sheet_dir = os.path.join(STORY_STUDIO_DIR, "sheets", job_id)
-                log(f"[3/5] 开始 FFmpeg 抽帧拼图输出目录: {sheet_dir}")
-                video_sheets = generate_contact_sheets_ffmpeg(temp_video_path, sheet_dir, fps=1, cols=3, rows=2, log_cb=log)
-                if not video_sheets:
-                    raise RuntimeError("FFmpeg 未生成任何关键帧拼图。")
-                all_sheets.extend(video_sheets)
-                _set_job(job_id, sheets=all_sheets)
-                log(f"[3/5] 拼图生成完毕: 共 {len(all_sheets)} 张（覆盖 0s–{all_sheets[-1].get('end_sec')}s）")
-            else:
-                log("[1-3/5] 当前作品为图文笔记 (type=normal)，跳过视频下载与抽帧。")
-
-            if not text_for_ai and note_info.get("title"):
-                text_for_ai = f"【作品标题】{note_info.get('title')}"
-
-            image_paths = [s["abs_path"] for s in all_sheets if s.get("abs_path")]
-
-            def _on_progress(msg: str, pct: int):
-                _set_job(job_id, step=msg, progress=pct)
-                log(f"[AI进度 {pct}%] {msg}")
-
-            log(f"[4/5] 开始调用 AI 拉片管线: engine={engine}, model={model_disp}, images={len(image_paths)}, text_len={len(text_for_ai)}")
-            extracted = extract_framework_pipeline(
-                raw_text=text_for_ai,
-                image_paths=image_paths,
+            run_extract_benchmark_note_sync(
+                note_id=note_id,
+                domain=body.domain,
+                drive_tag=body.drive_tag,
                 engine=engine,
-                cfg=cfg,
-                progress_cb=_on_progress,
-                model_override=body.model,
+                model=body.model,
+                auto_save=body.auto_save,
+                auto_split_materials=body.auto_split_materials,
+                job_id=job_id,
             )
-            log(f"[4/5] AI 拆解完成: 框架《{extracted.get('title')}》, 槽位={len(extracted.get('slots') or [])}")
-
-            public_sheets = [
-                {
-                    "index": s.get("index"),
-                    "filename": s.get("filename"),
-                    "web_url": s.get("web_url"),
-                    "start_sec": s.get("start_sec"),
-                    "end_sec": s.get("end_sec"),
-                }
-                for s in all_sheets
-            ]
-
-            saved_fw = None
-            if body.auto_save:
-                conn_w = get_db_connection()
-                try:
-                    fw_id = _insert_framework_row(
-                        conn_w,
-                        {
-                            "title": extracted["title"],
-                            "use_case_tags": extracted["use_case_tags"],
-                            "core_engine": extracted["core_engine"],
-                            "emotion_arc": extracted["emotion_arc"],
-                            "slots": extracted["slots"],
-                            "pov_variants": extracted["pov_variants"],
-                            "source_type": "benchmark_note",
-                            "source_url": source_url,
-                            "source_note_id": note_id,
-                            "source_transcript": extracted.get("cleaned_transcript") or text_for_ai,
-                            "contact_sheets": public_sheets,
-                            "forensic_data": extracted.get("forensic_data") or {},
-                        },
-                    )
-                    fw_row = conn_w.execute("SELECT * FROM story_frameworks WHERE id = ?", (fw_id,)).fetchone()
-                    saved_fw = _serialize_framework(fw_row)
-                    log(f"[5/5] 已写入框架库 #FW-{fw_id}，关联拼图 {len(public_sheets)} 张")
-                finally:
-                    conn_w.close()
-
-            result_payload = {
-                "extracted": extracted,
-                "saved_framework": saved_fw,
-                "saved_material": None,
-                "sheets": public_sheets,
-                "source_type": "benchmark_note",
-                "source_url": source_url,
-                "source_note_id": note_id,
-            }
-            _set_job(job_id, status="success", step="拉片拆解完成", progress=100, result=result_payload, sheets=public_sheets)
-            log(f"=== 任务成功结束 === 总耗时 {time.time() - t0:.1f}s")
-            finish_task_run(
-                run_id,
-                status="success",
-                summary=f"对标拉片拆解《{extracted['title']}》({len(extracted['slots'])}槽位, {len(public_sheets)}张拼图)",
-                output_data={
-                    "nav_tab": "story-studio",
-                    "note_id": note_id,
-                    "framework_title": extracted["title"],
-                },
-                log_path=log_path,
-                started_ts=t0,
-            )
-        except Exception as e:
-            err_msg = str(e)
-            log(f"❌ 任务失败: {err_msg}\n{traceback.format_exc()}")
-            _set_job(job_id, status="failed", step=f"拉片失败: {err_msg}", error=err_msg)
-            finish_task_run(
-                run_id,
-                status="failed",
-                summary="对标拉片拆解失败",
-                error_msg=err_msg,
-                log_path=log_path,
-                started_ts=t0,
-            )
-        finally:
-            if temp_video_path and os.path.exists(temp_video_path):
-                try:
-                    os.remove(temp_video_path)
-                except Exception:
-                    pass
+        except Exception:
+            pass
 
     threading.Thread(target=_worker, daemon=True).start()
     return {"status": "success", "job_id": job_id, "engine": engine}
@@ -1062,7 +1607,13 @@ def start_extract_framework(body: ExtractFrameworkBody):
                 _set_job(job_id, step=msg, progress=pct)
                 log(f"[AI进度 {pct}%] {msg}")
 
-            log(f"[4/5] 调用 AI 拆解: images={len(image_paths)}, text_len={len(text_for_ai)}")
+            conn_dom = get_db_connection()
+            try:
+                avail_domains = list_domains(conn_dom, include_disabled=False)
+            finally:
+                conn_dom.close()
+
+            log(f"[4/5] 调用 AI 拆解: domain={body.domain}, images={len(image_paths)}, text_len={len(text_for_ai)}")
             extracted = extract_framework_pipeline(
                 raw_text=text_for_ai,
                 image_paths=image_paths,
@@ -1070,6 +1621,9 @@ def start_extract_framework(body: ExtractFrameworkBody):
                 cfg=cfg,
                 progress_cb=_on_progress,
                 model_override=body.model,
+                domain_override=body.domain,
+                drive_tag_override=body.drive_tag,
+                available_domains=avail_domains,
             )
 
             public_sheets = [
@@ -1091,6 +1645,8 @@ def start_extract_framework(body: ExtractFrameworkBody):
                         conn,
                         {
                             "title": extracted["title"],
+                            "domain": extracted.get("domain") or "story",
+                            "drive_tag": extracted.get("drive_tag") or "",
                             "use_case_tags": extracted["use_case_tags"],
                             "core_engine": extracted["core_engine"],
                             "emotion_arc": extracted["emotion_arc"],
@@ -1109,10 +1665,29 @@ def start_extract_framework(body: ExtractFrameworkBody):
                 finally:
                     conn.close()
 
+            saved_motif = None
+            saved_details: List[Dict[str, Any]] = []
+            if body.auto_save and body.auto_split_materials:
+                _set_job(job_id, step="正在基于拉片结果自动拆出母题与画面细节...", progress=94)
+                try:
+                    saved_motif, saved_details = _auto_split_materials_from_extract(
+                        extracted=extracted,
+                        fallback_text=text_for_ai,
+                        fw_id=int(saved_fw["id"]) if saved_fw else 0,
+                        engine=engine,
+                        cfg=cfg,
+                        model_override=body.model,
+                        log_cb=log,
+                    )
+                except Exception as split_err:
+                    log(f"⚠️ 拉片后自动拆母题+细节失败: {split_err}")
+
             result_payload = {
                 "extracted": extracted,
                 "saved_framework": saved_fw,
-                "saved_material": None,
+                "saved_material": saved_motif,
+                "saved_motif": saved_motif,
+                "saved_details_count": len(saved_details),
                 "sheets": public_sheets,
                 "source_type": source_type,
                 "source_url": source_url,
@@ -1187,6 +1762,10 @@ def save_framework_as_seed(fw_id: int):
 
 @router.get("/api/story-studio/materials")
 def list_materials(
+    domain: Optional[str] = Query(None),
+    drive_tag: Optional[str] = Query(None),
+    asset_kind: Optional[str] = Query(None),
+    motif_id: Optional[int] = Query(None),
     origin: Optional[str] = Query(None),
     granularity: Optional[str] = Query(None),
     material_type: Optional[str] = Query(None),
@@ -1197,7 +1776,31 @@ def list_materials(
     conn = get_db_connection()
     try:
         rows = conn.execute("SELECT * FROM story_materials ORDER BY updated_at DESC, id DESC").fetchall()
-        items = [_serialize_material(r) for r in rows]
+        all_items = [_serialize_material(r) for r in rows]
+
+        # 单趟汇总母题标题与挂载细节计数，避免 N+1 查询
+        title_map = {it["id"]: it["title"] for it in all_items}
+        detail_counts: Dict[int, int] = {}
+        for it in all_items:
+            mid = int(it.get("motif_id") or 0)
+            if mid > 0:
+                detail_counts[mid] = detail_counts.get(mid, 0) + 1
+        for it in all_items:
+            if it["asset_kind"] == "motif":
+                it["linked_details_count"] = detail_counts.get(it["id"], 0)
+            mid = int(it.get("motif_id") or 0)
+            if mid > 0:
+                it["motif_title"] = title_map.get(mid, "")
+
+        items = all_items
+        if domain and domain != "all":
+            items = [it for it in items if it["domain"] == domain]
+        if drive_tag and drive_tag != "all":
+            items = [it for it in items if it["drive_tag"] == drive_tag]
+        if asset_kind and asset_kind != "all":
+            items = [it for it in items if it["asset_kind"] == asset_kind]
+        if motif_id and motif_id > 0:
+            items = [it for it in items if it["id"] == motif_id or int(it.get("motif_id") or 0) == motif_id]
         if origin and origin != "all":
             items = [it for it in items if it.get("origin") == origin]
         if granularity and granularity != "all":
@@ -1217,7 +1820,10 @@ def list_materials(
                 if kw in it["title"].lower()
                 or kw in it["summary"].lower()
                 or kw in it["content"].lower()
+                or kw in it["drive_tag"].lower()
+                or kw in it["motif_title"].lower()
                 or any(kw in t.lower() for t in it["tags"])
+                or any(kw in str(v).lower() for v in it.get("motif_meta", {}).values())
                 or any(kw in str(v).lower() for arr in it.get("elements", {}).values() for v in arr)
             ]
         return items
@@ -1228,16 +1834,31 @@ def list_materials(
 def _insert_material_row(conn, body: Dict[str, Any]) -> int:
     tags = _normalize_tags(body.get("tags"))
     elems = _normalize_material_elements(body.get("elements"))
+    domain = (str(body.get("domain") or "story").strip().lower() or "story")
+    if domain == "auto":
+        domain = "story"
+    asset_kind = _normalize_asset_kind(body.get("asset_kind"))
+    motif_id = int(body.get("motif_id") or 0)
+    motif_meta = _normalize_motif_meta(body.get("motif_meta"))
+    drive_tag = str(body.get("drive_tag") or "").strip()
+    mtype = str(body.get("material_type") or ("snippet" if asset_kind == "detail" else "story_seed")).strip()
+
     cursor = conn.cursor()
     cursor.execute(
         """
         INSERT INTO story_materials (
-            title, material_type, tags_json, summary, content, elements_json, emotion_tone, source_info
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            title, domain, drive_tag, asset_kind, motif_id, motif_meta_json,
+            material_type, tags_json, summary, content, elements_json, emotion_tone, source_info
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            str(body.get("title") or "未命名种子").strip(),
-            str(body.get("material_type") or "story_seed").strip(),
+            str(body.get("title") or "未命名素材").strip(),
+            domain,
+            drive_tag,
+            asset_kind,
+            motif_id,
+            json.dumps(motif_meta, ensure_ascii=False),
+            mtype,
             json.dumps(tags, ensure_ascii=False),
             str(body.get("summary") or "").strip(),
             str(body.get("content") or "").strip(),
@@ -1266,31 +1887,74 @@ def create_material(body: MaterialSaveBody):
 @router.post("/api/story-studio/materials/ai-organize")
 def ai_organize_material(body: MaterialAiOrganizeBody):
     if not body.raw_text.strip():
-        raise HTTPException(status_code=400, detail="请粘贴待浓缩的原始故事、新闻或灵感")
+        raise HTTPException(status_code=400, detail="请粘贴待提炼的原始语料")
     cfg = _load_cfg()
+    conn_dom = get_db_connection()
+    try:
+        domain_pack = resolve_domain_pack(conn_dom, body.domain)
+        existing_motifs = list_existing_motifs_brief(conn_dom, limit=60)
+        avail_domains = list_domains(conn_dom)
+    finally:
+        conn_dom.close()
+
+    mode_norm = (body.mode or "split_motif_details").strip().lower()
+    if mode_norm not in ("seed", "split_motif_details"):
+        mode_norm = "split_motif_details"
+
     try:
         engine = resolve_engine(body.engine, cfg)
-        organized = organize_material_with_ai(body.raw_text, engine, cfg, model_override=body.model)
+        organized = organize_material_with_ai(
+            body.raw_text,
+            engine,
+            cfg,
+            model_override=body.model,
+            domain_pack=domain_pack,
+            drive_tag=body.drive_tag,
+            mode=mode_norm,
+            existing_motifs=existing_motifs if mode_norm == "split_motif_details" else None,
+            available_domains=avail_domains if mode_norm == "split_motif_details" else None,
+        )
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"AI 提炼故事种子失败: {e}")
+        raise HTTPException(status_code=500, detail=f"AI 提炼素材失败: {e}")
 
-    saved = None
-    if body.auto_save:
+    decision = organized.get("decision") or ("new_motif" if mode_norm == "split_motif_details" else "seed")
+    skip_reason = organized.get("skip_reason") or ""
+    saved_motif = None
+    saved_details: List[Dict[str, Any]] = []
+    if body.auto_save and decision != "skip":
         conn = get_db_connection()
         try:
-            mat_id = _insert_material_row(
-                conn,
-                {
-                    **organized,
-                    "source_info": "外部语料提炼",
-                },
-            )
-            row = conn.execute("SELECT * FROM story_materials WHERE id = ?", (mat_id,)).fetchone()
-            saved = _serialize_material(row)
+            if mode_norm == "split_motif_details":
+                saved_motif, saved_details = save_split_motif_and_details(
+                    conn,
+                    organized,
+                    source_prefix="外部语料",
+                    reuse_existing_motif=True,
+                )
+            else:
+                mat_id = _insert_material_row(
+                    conn,
+                    {
+                        **organized,
+                        "asset_kind": "seed",
+                        "source_info": "外部语料提炼",
+                    },
+                )
+                row = conn.execute("SELECT * FROM story_materials WHERE id = ?", (mat_id,)).fetchone()
+                saved_motif = _serialize_material(row)
         finally:
             conn.close()
 
-    return {"status": "success", "organized": organized, "data": saved}
+    return {
+        "status": "success",
+        "mode": mode_norm,
+        "decision": decision,
+        "skip_reason": skip_reason,
+        "organized": organized,
+        "motif": saved_motif,
+        "details": saved_details,
+        "data": saved_motif or (saved_details[0] if saved_details else None),
+    }
 
 
 @router.post("/api/story-studio/materials/brainstorm")
@@ -1303,6 +1967,7 @@ def brainstorm_story_seeds(body: SeedBrainstormBody):
 
     conn = get_db_connection()
     try:
+        domain_pack = resolve_domain_pack(conn, body.domain)
         framework = None
         if body.framework_id and body.framework_id > 0:
             fw_row = conn.execute("SELECT * FROM story_frameworks WHERE id = ?", (body.framework_id,)).fetchone()
@@ -1332,19 +1997,23 @@ def brainstorm_story_seeds(body: SeedBrainstormBody):
     finally:
         conn.close()
 
+    kind_norm = "motif" if (body.asset_kind or "").strip().lower() == "motif" else "seed"
     t0 = time.time()
     model_disp = _resolve_model_display(engine, body.model, cfg)
     run_id = create_task_run(
         category="ai_gen",
         task_type="story_brainstorm_seeds",
-        task_label="AI 批量出故事种子",
-        target_name=(framework["title"] if framework else (body.direction.strip() or "自由发散"))[:28],
+        task_label=f"AI 批量出{'母题模具' if kind_norm == 'motif' else '素材种子'}",
+        target_name=(framework["title"] if framework else (body.direction.strip() or domain_pack["name"]))[:28],
         engine=engine,
         model_name=model_disp,
         status="running",
         input_data={
             "framework_id": body.framework_id,
             "account_id": body.account_id,
+            "domain": domain_pack["id"],
+            "drive_tag": body.drive_tag,
+            "asset_kind": kind_norm,
             "use_hotspots": body.use_hotspots,
             "hotspots_count": len(hotspots),
             "count": body.count,
@@ -1360,11 +2029,14 @@ def brainstorm_story_seeds(body: SeedBrainstormBody):
             engine=engine,
             cfg=cfg,
             model_override=body.model,
+            domain_pack=domain_pack,
+            drive_tag=body.drive_tag,
+            asset_kind=kind_norm,
         )
         finish_task_run(
             run_id,
             status="success",
-            summary=f"生成 {len(seeds)} 个原创故事种子",
+            summary=f"生成 {len(seeds)} 个{domain_pack['name']}{'母题' if kind_norm == 'motif' else '种子'}",
             output_data={"nav_tab": "story-studio", "seeds_count": len(seeds)},
             started_ts=t0,
         )
@@ -1373,10 +2045,12 @@ def brainstorm_story_seeds(body: SeedBrainstormBody):
             "seeds": seeds,
             "hotspots_used": len(hotspots),
             "engine": engine,
+            "domain": domain_pack["id"],
+            "asset_kind": kind_norm,
         }
     except Exception as e:
-        finish_task_run(run_id, status="failed", summary="生成故事种子失败", error_msg=str(e), started_ts=t0)
-        raise HTTPException(status_code=500, detail=f"AI 生成故事种子失败: {e}")
+        finish_task_run(run_id, status="failed", summary="生成素材失败", error_msg=str(e), started_ts=t0)
+        raise HTTPException(status_code=500, detail=f"AI 生成素材失败: {e}")
 
 
 @router.post("/api/story-studio/materials/from-note")
@@ -1387,6 +2061,7 @@ def create_material_from_note(body: MaterialFromNoteBody):
 
     conn = get_db_connection()
     try:
+        domain_pack = resolve_domain_pack(conn, body.domain)
         note_row = conn.execute(
             """
             SELECT n.id, n.title, n.desc, n.published_at, b.name AS blogger_name
@@ -1409,27 +2084,92 @@ def create_material_from_note(body: MaterialFromNoteBody):
     else:
         full_text = desc_text or title
 
+    blogger_name = (note.get("blogger_name") or "").strip()
+    source_info = f"对标作品 · {blogger_name}" if blogger_name else f"对标作品 #{note['id']}"
+    mode_norm = (body.mode or "seed").strip().lower()
+
+    if body.ai_extract and mode_norm == "split_motif_details":
+        cfg = _load_cfg()
+        try:
+            engine = resolve_engine(body.engine, cfg)
+            organized = organize_material_with_ai(
+                full_text,
+                engine,
+                cfg,
+                model_override=body.model,
+                domain_pack=domain_pack,
+                mode="split_motif_details",
+            )
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"AI 拆分对标作品母题与细节失败: {e}")
+
+        conn = get_db_connection()
+        try:
+            motif_payload = organized.get("motif") or organized
+            motif_id = _insert_material_row(
+                conn,
+                {
+                    **motif_payload,
+                    "asset_kind": "motif",
+                    "source_info": f"{source_info} · 母题拆解",
+                },
+            )
+            m_row = conn.execute("SELECT * FROM story_materials WHERE id = ?", (motif_id,)).fetchone()
+            saved_motif = _serialize_material(m_row)
+            saved_details: List[Dict[str, Any]] = []
+            for det in organized.get("details") or []:
+                d_id = _insert_material_row(
+                    conn,
+                    {
+                        **det,
+                        "asset_kind": "detail",
+                        "motif_id": motif_id,
+                        "source_info": f"{source_info} · 细节拆解",
+                    },
+                )
+                d_row = conn.execute("SELECT * FROM story_materials WHERE id = ?", (d_id,)).fetchone()
+                det_ser = _serialize_material(d_row)
+                det_ser["motif_title"] = saved_motif["title"]
+                saved_details.append(det_ser)
+            saved_motif["linked_details_count"] = len(saved_details)
+            return {
+                "status": "success",
+                "mode": "split_motif_details",
+                "data": saved_motif,
+                "motif": saved_motif,
+                "details": saved_details,
+            }
+        finally:
+            conn.close()
+
     elements: Dict[str, List[str]] = {k: [] for k in ("characters", "settings", "props", "conflicts", "quotes")}
     summary = (note.get("title") or desc_text[:80] or "").strip()[:80]
     tags: List[str] = ["对标收录"]
     emotion_tone = ""
+    drive_tag = ""
 
     if body.ai_extract:
         cfg = _load_cfg()
         try:
             engine = resolve_engine(body.engine, cfg)
-            extracted = extract_material_elements_with_ai(title, full_text, engine, cfg, model_override=body.model)
+            extracted = extract_material_elements_with_ai(
+                title,
+                full_text,
+                engine,
+                cfg,
+                model_override=body.model,
+                domain_pack=domain_pack,
+            )
             elements = extracted.get("elements") or elements
             if extracted.get("summary"):
                 summary = extracted["summary"]
             if extracted.get("emotion_tone"):
                 emotion_tone = extracted["emotion_tone"]
+            if extracted.get("drive_tag"):
+                drive_tag = extracted["drive_tag"]
             tags = _normalize_tags(["对标收录", *(extracted.get("tags") or [])])
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"AI 提炼对标素材要素失败: {e}")
-
-    blogger_name = (note.get("blogger_name") or "").strip()
-    source_info = f"对标作品 · {blogger_name}" if blogger_name else f"对标作品 #{note['id']}"
 
     conn = get_db_connection()
     try:
@@ -1437,6 +2177,9 @@ def create_material_from_note(body: MaterialFromNoteBody):
             conn,
             {
                 "title": title[:60],
+                "domain": domain_pack["id"],
+                "drive_tag": drive_tag,
+                "asset_kind": "seed",
                 "material_type": "full_story",
                 "tags": tags,
                 "summary": summary,
@@ -1460,6 +2203,7 @@ def extract_material_elements(mat_id: int, body: MaterialExtractElementsBody):
         if not row:
             raise HTTPException(status_code=404, detail="素材不存在")
         mat = _serialize_material(row)
+        domain_pack = resolve_domain_pack(conn, mat.get("domain"))
     finally:
         conn.close()
 
@@ -1475,12 +2219,14 @@ def extract_material_elements(mat_id: int, body: MaterialExtractElementsBody):
             engine,
             cfg,
             model_override=body.model,
+            domain_pack=domain_pack,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"AI 提炼要素失败: {e}")
 
     new_summary = mat["summary"] or extracted.get("summary") or ""
     new_tone = mat["emotion_tone"] or extracted.get("emotion_tone") or ""
+    new_drive = mat["drive_tag"] or extracted.get("drive_tag") or ""
     new_tags = mat["tags"] or extracted.get("tags") or []
     new_elements = extracted.get("elements") or mat["elements"]
 
@@ -1489,11 +2235,12 @@ def extract_material_elements(mat_id: int, body: MaterialExtractElementsBody):
         conn.execute(
             """
             UPDATE story_materials
-            SET summary = ?, emotion_tone = ?, tags_json = ?, elements_json = ?, updated_at = CURRENT_TIMESTAMP
+            SET summary = ?, drive_tag = ?, emotion_tone = ?, tags_json = ?, elements_json = ?, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
             (
                 new_summary,
+                new_drive,
                 new_tone,
                 json.dumps(new_tags, ensure_ascii=False),
                 json.dumps(new_elements, ensure_ascii=False),
@@ -1515,15 +2262,27 @@ def update_material(mat_id: int, body: MaterialSaveBody):
             raise HTTPException(status_code=404, detail="素材不存在")
         tags = _normalize_tags(body.tags)
         elems = _normalize_material_elements(body.elements)
+        domain = (body.domain or "story").strip().lower() or "story"
+        if domain == "auto":
+            domain = "story"
+        asset_kind = _normalize_asset_kind(body.asset_kind)
+        motif_id = int(body.motif_id or 0) if asset_kind != "motif" else 0
+        motif_meta = _normalize_motif_meta(body.motif_meta)
         conn.execute(
             """
             UPDATE story_materials
-            SET title = ?, material_type = ?, tags_json = ?, summary = ?,
+            SET title = ?, domain = ?, drive_tag = ?, asset_kind = ?, motif_id = ?, motif_meta_json = ?,
+                material_type = ?, tags_json = ?, summary = ?,
                 content = ?, elements_json = ?, emotion_tone = ?, source_info = ?, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
             (
                 body.title.strip(),
+                domain,
+                (body.drive_tag or "").strip(),
+                asset_kind,
+                motif_id,
+                json.dumps(motif_meta, ensure_ascii=False),
                 body.material_type.strip(),
                 json.dumps(tags, ensure_ascii=False),
                 body.summary.strip(),
@@ -1670,6 +2429,16 @@ def start_fusion_outline(body: FusionOutlineBody):
             ).fetchone()
             if acc_row:
                 account_info = dict(acc_row)
+
+        inferred_domain = (body.domain or "").strip().lower()
+        if not inferred_domain or inferred_domain in ("all", "auto"):
+            if framework and framework.get("domain"):
+                inferred_domain = framework["domain"]
+            elif materials and materials[0].get("domain"):
+                inferred_domain = materials[0]["domain"]
+            else:
+                inferred_domain = "story"
+        domain_pack = resolve_domain_pack(conn, inferred_domain)
     finally:
         conn.close()
 
@@ -1697,6 +2466,7 @@ def start_fusion_outline(body: FusionOutlineBody):
             status="running",
             input_data={
                 "framework_id": fw_id,
+                "domain": domain_pack["id"],
                 "material_ids": body.material_ids,
                 "material_roles": roles_clean,
                 "pov_variant": body.pov_variant,
@@ -1714,6 +2484,7 @@ def start_fusion_outline(body: FusionOutlineBody):
                 cfg=cfg,
                 model_override=body.model,
                 material_roles=roles_clean,
+                domain_pack=domain_pack,
             )
             conn_w = get_db_connection()
             try:
@@ -1721,13 +2492,14 @@ def start_fusion_outline(body: FusionOutlineBody):
                 cur.execute(
                     """
                     INSERT INTO story_fusions (
-                        title, framework_id, framework_title, material_ids_json, material_roles_json,
+                        title, domain, framework_id, framework_title, material_ids_json, material_roles_json,
                         account_id, pov_variant, output_format, ai_engine,
                         filled_slots_json, outline_summary, status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'outline')
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'outline')
                     """,
                     (
                         fused["title"],
+                        domain_pack["id"],
                         fw_id,
                         fw_title,
                         json.dumps(body.material_ids, ensure_ascii=False),
@@ -1810,11 +2582,17 @@ def start_fusion_script(fusion_id: int, body: FusionScriptBody):
             ).fetchone()
             if acc_row:
                 account_info = dict(acc_row)
+        domain_pack = resolve_domain_pack(conn, fusion.get("domain"))
     finally:
         conn.close()
 
     job_id = f"scr_{uuid.uuid4().hex[:10]}"
-    fmt_label = "纯对白/旁白故事剧本" if body.output_format == "dialogue" else "AI 漫剧分镜剧本"
+    fmt_labels = {
+        "dialogue": "纯对白/旁白故事剧本",
+        "talking_head": "口播干货/商业拆解逐字稿",
+        "comic_storyboard": "AI 漫剧分镜剧本",
+    }
+    fmt_label = fmt_labels.get((body.output_format or "").strip().lower(), "AI 漫剧分镜剧本")
     _set_job(job_id, status="running", step=f"正在扩写【{fmt_label}】...", progress=40, result=None, error="")
 
     def _worker():
@@ -1841,6 +2619,7 @@ def start_fusion_script(fusion_id: int, body: FusionScriptBody):
                 engine=engine,
                 cfg=cfg,
                 model_override=body.model,
+                domain_pack=domain_pack,
             )
             conn_w = get_db_connection()
             try:

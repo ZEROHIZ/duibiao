@@ -480,10 +480,46 @@
         }
     }
 
+    function focusBloggerWorkNote(noteId) {
+        const targetId = String(noteId || "").trim();
+        if (!targetId) return;
+
+        let idx = _worksFilteredNotes.findIndex((n) => String(n.id) === targetId);
+        if (idx === -1) {
+            _worksFilterMode = "all";
+            _worksSearchQuery = "";
+            const searchInp = document.getElementById("works-search-input");
+            if (searchInp) searchInp.value = "";
+            document.querySelectorAll("#detail-tab-works .works-filter-pill").forEach((btn) => {
+                btn.classList.toggle("active", btn.getAttribute("data-works-filter") === "all");
+            });
+            _applyWorksFilterAndRender(true);
+            idx = _worksFilteredNotes.findIndex((n) => String(n.id) === targetId);
+        }
+
+        if (idx >= _worksVisibleLimit) {
+            _worksVisibleLimit = idx + 10;
+            _applyWorksFilterAndRender(false);
+        }
+
+        const row = document.getElementById(`works-row-${targetId}`);
+        if (!row) return;
+
+        const drawer = document.getElementById(`drawer-works-${targetId}`);
+        if (!drawer || drawer.style.display === "none") {
+            toggleCommentsDrawer(targetId, "works");
+        }
+        switchNoteContentTab("works", targetId, "desc");
+        setTimeout(() => {
+            row.scrollIntoView({ behavior: "smooth", block: "center" });
+        }, 120);
+    }
+
     window.renderNoteDrawerInnerHtml = renderNoteDrawerInnerHtml;
     window.switchNoteContentTab = switchNoteContentTab;
     window.copyNoteDrawerContent = copyNoteDrawerContent;
     window.toggleCommentsDrawer = toggleCommentsDrawer;
     window.loadBloggerAllWorks = loadBloggerAllWorks;
+    window.focusBloggerWorkNote = focusBloggerWorkNote;
 })();
 

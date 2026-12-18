@@ -379,6 +379,7 @@ function _renderTrendingMainList(reset = true) {
                     </div>
                     <div style="display:flex;gap:0.4rem;align-items:center;flex-shrink:0;">
                         <span class="trending-heat">${_escapeHtml(entry.max_heat || "-")}</span>
+                        <button type="button" class="btn-text btn-send-trend-topic" data-trend-idx="${_trendingRenderedCount + idx}" style="font-size:0.72rem;padding:0.12rem 0.48rem;border:1px solid var(--accent-primary);color:var(--accent-primary);" title="直接送进选题与成稿库">🚀 送选题</button>
                         <button type="button" class="btn-text btn-copy-trend" data-copy="${_escapeHtml(entry.rep_title)}" style="font-size:0.72rem;padding:0.1rem 0.4rem;border:1px solid var(--border-primary);" title="复制标题">复制</button>
                     </div>
                 </div>
@@ -406,6 +407,7 @@ function _renderTrendingMainList(reset = true) {
                     <div style="display:flex;gap:0.4rem;align-items:center;flex-shrink:0;">
                         <span class="trending-badge">${_escapeHtml(entry.source)}</span>
                         <span class="trending-heat">${_escapeHtml(entry.heat || "-")}</span>
+                        <button type="button" class="btn-text btn-send-trend-topic" data-trend-idx="${_trendingRenderedCount + idx}" style="font-size:0.72rem;padding:0.12rem 0.48rem;border:1px solid var(--accent-primary);color:var(--accent-primary);" title="直接送进选题与成稿库">🚀 送选题</button>
                         <button type="button" class="btn-text btn-copy-trend" data-copy="${_escapeHtml(entry.title)}" style="font-size:0.72rem;padding:0.1rem 0.4rem;border:1px solid var(--border-primary);">复制</button>
                     </div>
                 </div>
@@ -432,6 +434,49 @@ function _renderTrendingMainList(reset = true) {
             const text = btn.getAttribute("data-copy") || "";
             if (text) {
                 copyTextToClipboard(text).then(() => showToast("✓ 已复制热搜标题", "success"));
+            }
+        });
+    });
+
+    container.querySelectorAll(".btn-send-trend-topic").forEach((btn) => {
+        if (btn.dataset.bound) return;
+        btn.dataset.bound = "1";
+        btn.addEventListener("click", async () => {
+            const idxNum = Number(btn.getAttribute("data-trend-idx"));
+            const entry = dataset[idxNum];
+            if (!entry) return;
+            const repTitle = entry.rep_title || entry.title || "";
+            const repItem = Array.isArray(entry.items) && entry.items.length ? entry.items[0] : entry;
+            const prevTxt = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = "送入中...";
+            try {
+                const res = await fetch(`${API_BASE}/api/recommendations/send-to-topic`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        account_id: 0,
+                        title: repTitle,
+                        before_text: entry.hot_reason || "",
+                        after_text: entry.graft_angle || "",
+                        why_today: `${entry.topic_value || ""} · ${repItem.source || ""}`,
+                        source_type: "trending",
+                        item_id: String(repItem.id || ""),
+                        item_key: repItem.id ? `trend:${repItem.id}` : "",
+                        source_label: `全网热点 · ${repItem.source || (entry.platforms || [])[0] || "热榜"}`,
+                        url: entry.rep_url || entry.url || "",
+                        domain: "commentary",
+                    }),
+                });
+                const json = await res.json();
+                if (!res.ok) throw new Error(json.detail || "送入选题库失败");
+                const d = json.data || {};
+                btn.textContent = "✓ 已送";
+                showToast(`✅ 已送进【${d.account_name || "选题池"}】！前往「选题与成稿库」即可出稿`, "success");
+            } catch (e) {
+                showToast(`送入选题库失败: ${e.message}`, "error");
+                btn.disabled = false;
+                btn.textContent = prevTxt;
             }
         });
     });
