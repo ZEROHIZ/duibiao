@@ -1,15 +1,16 @@
 """
 web/backend/services/daily_briefing.py
-核心职责：提供按大类完全隔离的「每日精选早报」生成、自动判类缓存、事件聚类与三栏快照持久化服务。
+核心职责：提供按大类完全隔离的「每日精选早报」生成、自动判类缓存、事件聚类、转录后单卡原地重析与快照持久化服务。
 主要功能：
 1. 自动判类与持久缓存（classify_and_cache_domains）：对尚未归类的候选条目批量调用轻量 LLM 判定所属赛道（story/business/knowledge/commentary/none）并写入 content_domain_cache，一次判类长期复用。
 2. 规则预聚类（_cluster_candidates）：将同一热点/工具的多条推文或热搜归入同一事件簇，避免同事件刷屏。
 3. 单类目多轮完整正文三栏策划（_curate_domain_briefing_with_llm）：仅围绕当前目标赛道逐批审阅完整正文，先判 keep: true/false 淘汰跑偏与水货，再精准分流至「爆款对标案例 / 今日风向与新玩法 / 顺手收库的实操细节」。
-4. 每日按赛道快照存取：支持单类目独立重刷、往期翻阅，以及单行待看/星标/完成/跳过状态按类目隔离持久化。
+4. 每日按赛道快照存取与防重复分析闭环：支持单类目独立重刷、往期翻阅、单行状态持久化；转录完成后实时回填正文并触发单卡幂等原地重析（reanalyze_briefing_cards_for_note）；口播轨对“未转录上榜→现已转录”豁免冷却，故事轨跨天直接复用已带逐字稿分析过的卡片。
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import sqlite3
@@ -65,6 +66,55 @@ except ImportError:
     from services.task_logger import create_task_run, finish_task_run
 
 _pregen_lock = threading.Lock()
+_reanalyze_lock = threading.Lock()
+
+
+def _is_valid_transcript_desc(desc: Any) -> bool:
+    """判断 blogger_notes.desc 是否为已落地的有效逐字稿/文案（非空、非直链、非失败/取消标记）。"""
+    desc_s = str(desc or "").strip()
+    if not desc_s:
+        return False
+    low = desc_s.lower()
+    if low.startswith("http://") or low.startswith("https://"):
+        return False
+    if desc_s.startswith("[已取消转录]") or desc_s.startswith("[转录失败"):
+        return False
+    return True
+
+
+def _build_note_full_content(
+    title: str,
+    desc: Any,
+    summary: Any = "",
+    cleaned_summary: Any = "",
+) -> Tuple[str, str, bool, int]:
+    """与 recommender._clean_note_text_for_ai 对齐，返回 (preview, full_content, has_transcript, transcript_chars)。"""
+    title_clean = re.sub(r"#\S+", "", str(title or "")).strip() or str(title or "无标题作品")
+    sum_str = str(cleaned_summary or summary or "").strip()
+    if not _is_valid_transcript_desc(desc):
+        preview = "（暂无逐字稿，建议先拉片识别画面内容）"
+        parts = [f"[未转录视频·仅有标题，严禁编造正文，需先拉片] 标题：{title_clean}"]
+        if sum_str:
+            parts.append(f"AI摘要：{sum_str[:1200]}")
+        return preview, "\n".join(parts), False, 0
+    cleaned_desc = re.sub(r"#\S+", "", str(desc or "")).strip()
+    preview = (sum_str or cleaned_desc)[:180]
+    parts = []
+    if sum_str:
+        parts.append(f"【AI摘要】{sum_str[:800]}")
+    parts.append(f"【完整文案/逐字稿】{cleaned_desc[:2200]}")
+    return preview, "\n".join(parts), True, len(cleaned_desc)
+
+
+def _card_analyzed_with_transcript(card: Dict[str, Any]) -> bool:
+    """判断该早报卡片的文案是否已经基于完整逐字稿由 AI 分析过（防重复分析依据）。"""
+    if not isinstance(card, dict):
+        return False
+    src = card.get("source") if isinstance(card.get("source"), dict) else {}
+    if "analyzed_with_transcript" in src:
+        return bool(src.get("analyzed_with_transcript"))
+    # 兼容未带 analyzed_with_transcript 字段的历史快照
+    return bool(src.get("has_transcript")) and "未转录" not in str(card.get("title") or "")
 
 _ASCII_STOPWORDS = {
     "this", "that", "with", "from", "have", "your", "they", "will", "just", "here",
@@ -164,6 +214,7 @@ def _pack_source_snapshot(it: Dict[str, Any]) -> Dict[str, Any]:
         "published_at": str(it.get("published_at") or ""),
         "has_transcript": bool(it.get("has_transcript")),
         "transcript_chars": int(it.get("transcript_chars") or 0),
+        "analyzed_with_transcript": bool(it.get("analyzed_with_transcript", it.get("has_transcript"))),
         "score": int(it.get("score") or 0),
         "viral_multiple": float(m.get("viral_multiple") or 0.0),
         "bookmark_ratio": float(m.get("bookmark_ratio") or 0.0),
@@ -403,6 +454,8 @@ def _build_fallback_domain_briefing(
                 sec = "trends_plays"
             before_def = "传统做法或常规视角停留在表面，耗时间或抓不住重点。"
 
+        src_snap = _pack_source_snapshot(p)
+        src_snap["analyzed_with_transcript"] = False
         card = {
             "brief_id": f"{target_domain}_{sec}_b{idx}",
             "section": sec,
@@ -413,7 +466,7 @@ def _build_fallback_domain_briefing(
             "before_text": before_def,
             "after_text": (p.get("preview") or p.get("title") or "")[:64],
             "why_today": _format_metric_summary(p),
-            "source": _pack_source_snapshot(p),
+            "source": src_snap,
             "plays": plays if (not is_story and sec in ("trends_plays", "actionable_details")) else [],
             "cluster_total": 1 + len(cl["sub_items"]),
         }
@@ -656,6 +709,7 @@ def _curate_domain_briefing_with_llm(
                 break
 
         src_snap = _pack_source_snapshot(p)
+        src_snap["analyzed_with_transcript"] = bool(src_snap.get("has_transcript"))
         src_snap["domain"] = target_domain
         src_snap["domain_name"] = target_domain_name
         if isinstance(src_snap.get("meta"), dict):
@@ -718,8 +772,8 @@ def _sync_live_db_flags(conn: sqlite3.Connection, sections: Dict[str, Any]) -> N
                     continue
                 iid = str(src.get("item_id") or "")
                 st = str(src.get("source_type") or "")
-                if st == "benchmark" and iid.isdigit():
-                    note_ids.add(int(iid))
+                if st == "benchmark" and iid:
+                    note_ids.add(iid)
                 elif st == "x" and iid:
                     x_ids.add(iid)
 
@@ -728,30 +782,25 @@ def _sync_live_db_flags(conn: sqlite3.Connection, sections: Dict[str, Any]) -> N
         ph_n = ",".join("?" for _ in note_ids)
         for nr in conn.execute(
             f"""
-            SELECT n.id, n.cover_url, n.desc, n.published_at, COALESCE(n.likes, 0) AS likes,
-                   COALESCE(b.avg_likes, 0) AS avg_likes
+            SELECT n.id, n.title, n.cover_url, n.desc, n.summary, n.cleaned_summary, n.published_at,
+                   COALESCE(n.likes, 0) AS likes, COALESCE(b.avg_likes, 0) AS avg_likes
             FROM blogger_notes n
             JOIN bloggers b ON n.blogger_id = b.id
             WHERE n.id IN ({ph_n})
             """,
             list(note_ids),
         ).fetchall():
-            desc_s = str(nr["desc"] or "").strip()
-            low_d = desc_s.lower()
-            is_untx = (
-                not desc_s
-                or low_d.startswith("http://")
-                or low_d.startswith("https://")
-                or desc_s.startswith("[已取消转录]")
-                or desc_s.startswith("[转录失败")
+            preview_txt, full_content_txt, has_tx, tx_chars = _build_note_full_content(
+                nr["title"], nr["desc"], nr["summary"], nr["cleaned_summary"]
             )
-            clean_d = "" if is_untx else re.sub(r"#\S+", "", desc_s).strip()
             likes_v = int(nr["likes"] or 0)
             avg_v = max(500, int(nr["avg_likes"] or 0))
             note_meta_map[str(nr["id"])] = {
                 "media_url": str(nr["cover_url"] or "").strip(),
-                "has_transcript": not is_untx,
-                "transcript_chars": len(clean_d),
+                "has_transcript": has_tx,
+                "transcript_chars": tx_chars,
+                "full_content": full_content_txt,
+                "preview": preview_txt,
                 "likes": likes_v,
                 "viral_multiple": round(likes_v / avg_v, 2),
                 "published_at": str(nr["published_at"] or "")[:16],
@@ -793,8 +842,15 @@ def _sync_live_db_flags(conn: sqlite3.Connection, sections: Dict[str, Any]) -> N
         if st == "benchmark" and iid in note_meta_map:
             nm = note_meta_map[iid]
             src["media_url"] = nm["media_url"] or src.get("media_url") or ""
+            prev_chars = int(src.get("transcript_chars") or 0)
             src["has_transcript"] = nm["has_transcript"]
             src["transcript_chars"] = nm["transcript_chars"]
+            if nm["has_transcript"] and (
+                not src.get("full_content")
+                or "[未转录视频" in str(src.get("full_content") or "")
+                or nm["transcript_chars"] > prev_chars
+            ):
+                src["full_content"] = nm["full_content"]
             src["likes"] = nm["likes"]
             src["viral_multiple"] = nm["viral_multiple"]
             if nm["published_at"]:
@@ -814,6 +870,11 @@ def _sync_live_db_flags(conn: sqlite3.Connection, sections: Dict[str, Any]) -> N
             continue
         for card in items:
             _patch_src(card.get("source") or {})
+            if key == "evergreen_stories" and "暂无逐字稿" in str(card.get("after_text") or ""):
+                csrc = card.get("source") or {}
+                nm = note_meta_map.get(str(csrc.get("item_id") or ""))
+                if nm and nm["has_transcript"] and nm.get("preview"):
+                    card["after_text"] = nm["preview"][:72]
             for pl in card.get("plays") or []:
                 _patch_src(pl.get("source") or {})
 
@@ -925,7 +986,11 @@ def _get_recently_shown_item_keys(
     target_date: str,
     lookback_days: int = 7,
 ) -> set:
-    """收集 target_date 之前 lookback_days 天内已上过早报的 item_key，防止次日重复推送。"""
+    """
+    收集 target_date 之前 lookback_days 天内已上过早报的 item_key，防止次日重复推送。
+    豁免规则：若某对标笔记（note:<id>）在窗口期内仅在未转录状态下上过榜，且如今数据库已有有效逐字稿，
+    则放行一次让它用完整逐字稿重析上榜；一旦以已转录状态分析过，后续将正常冷却。
+    """
     days = int(lookback_days or 0)
     if days <= 0:
         return set()
@@ -940,7 +1005,8 @@ def _get_recently_shown_item_keys(
         (target_date, start_date),
     ).fetchall()
 
-    seen: set = set()
+    note_analyzed_with_tx: Dict[str, bool] = {}
+    other_seen: set = set()
 
     def _collect_cards(cards: Any) -> None:
         if not isinstance(cards, list):
@@ -950,10 +1016,19 @@ def _get_recently_shown_item_keys(
                 continue
             src = c.get("source")
             if isinstance(src, dict) and src.get("item_key"):
-                seen.add(str(src["item_key"]))
+                ik = str(src["item_key"])
+                if ik.startswith("note:"):
+                    note_analyzed_with_tx[ik] = bool(note_analyzed_with_tx.get(ik) or _card_analyzed_with_transcript(c))
+                else:
+                    other_seen.add(ik)
             for pl in c.get("plays") or []:
                 if isinstance(pl, dict) and isinstance(pl.get("source"), dict) and pl["source"].get("item_key"):
-                    seen.add(str(pl["source"]["item_key"]))
+                    pik = str(pl["source"]["item_key"])
+                    if pik.startswith("note:"):
+                        pl_tx = bool(pl["source"].get("analyzed_with_transcript", pl["source"].get("has_transcript")))
+                        note_analyzed_with_tx[pik] = bool(note_analyzed_with_tx.get(pik) or pl_tx)
+                    else:
+                        other_seen.add(pik)
 
     for r in rows:
         pl = _safe_json_loads(r["payload_json"], {})
@@ -970,7 +1045,68 @@ def _get_recently_shown_item_keys(
         for legacy_sec in ("featured", "details_pool"):
             _collect_cards(pl.get(legacy_sec))
 
+    # 仅对“此前从未在已转录状态下分析过”的 note:<id> 查库判断是否现已转录
+    untx_note_ids: Dict[str, str] = {}
+    for ik, was_tx in note_analyzed_with_tx.items():
+        if not was_tx:
+            nid = ik.split(":", 1)[1].strip()
+            if nid:
+                untx_note_ids[nid] = ik
+
+    exempt_keys: set = set()
+    if untx_note_ids:
+        ph = ",".join("?" for _ in untx_note_ids)
+        for nr in conn.execute(f"SELECT id, desc FROM blogger_notes WHERE id IN ({ph})", list(untx_note_ids.keys())).fetchall():
+            if _is_valid_transcript_desc(nr["desc"]):
+                exempt_keys.add(untx_note_ids[str(nr["id"])])
+
+    seen = set(other_seen)
+    for ik in note_analyzed_with_tx:
+        if ik not in exempt_keys:
+            seen.add(ik)
     return seen
+
+
+def _load_reusable_analyzed_cards(
+    conn: sqlite3.Connection,
+    target_date: str,
+    target_domain: str,
+    lookback_days: int = 7,
+) -> Dict[str, Dict[str, Any]]:
+    """故事轨跨天复用：找出窗口内最近一次已带逐字稿分析过的对标卡片，避免每天对已转录老视频重复调 LLM。"""
+    days = max(1, int(lookback_days or 7))
+    try:
+        dt = datetime.strptime(target_date, "%Y-%m-%d")
+    except Exception:
+        return {}
+    start_date = (dt - timedelta(days=days)).strftime("%Y-%m-%d")
+
+    rows = conn.execute(
+        "SELECT payload_json FROM daily_briefings WHERE brief_date < ? AND brief_date >= ? ORDER BY brief_date DESC",
+        (target_date, start_date),
+    ).fetchall()
+
+    reusable: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        pl = _safe_json_loads(r["payload_json"], {})
+        if not isinstance(pl, dict):
+            continue
+        sec_obj = (pl.get("domains") or {}).get(target_domain)
+        if not isinstance(sec_obj, dict):
+            continue
+        for sec in ("benchmark_cases", "actionable_details"):
+            for card in sec_obj.get(sec) or []:
+                if not isinstance(card, dict):
+                    continue
+                src = card.get("source") if isinstance(card.get("source"), dict) else {}
+                ik = str(src.get("item_key") or "")
+                if not ik or ik in reusable:
+                    continue
+                if str(src.get("source_type") or "") != "benchmark":
+                    continue
+                if _card_analyzed_with_transcript(card):
+                    reusable[ik] = copy.deepcopy(card)
+    return reusable
 
 
 def get_or_create_briefing(
@@ -1144,14 +1280,85 @@ def get_or_create_briefing(
         domain_pool = [it for it in raw_pool if it.get("domain") == target_domain]
         clusters = _cluster_candidates(domain_pool)
 
-        sections, curate_mode = _curate_domain_briefing_with_llm(
-            clusters,
-            target_domain=target_domain,
-            target_domain_name=target_domain_name,
-            cfg=eff_cfg,
-            dom_name_map=dom_name_map,
-            track=target_track,
-        )
+        if target_track == "story" and not eff_force:
+            reuse_days = max(7, int(story_window_days or eff_cfg.get("freshness_days") or 7))
+            reusable_map = _load_reusable_analyzed_cards(conn, target_date, target_domain, lookback_days=reuse_days)
+            reused_pairs: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+            fresh_clusters: List[Dict[str, Any]] = []
+            for cl in clusters:
+                p = cl["primary"]
+                ik = str(p.get("item_key") or "")
+                if p.get("source_type") == "benchmark" and bool(p.get("has_transcript")) and ik in reusable_map:
+                    reused_pairs.append((cl, reusable_map[ik]))
+                else:
+                    fresh_clusters.append(cl)
+
+            if fresh_clusters:
+                fresh_sections, fresh_mode = _curate_domain_briefing_with_llm(
+                    fresh_clusters,
+                    target_domain=target_domain,
+                    target_domain_name=target_domain_name,
+                    cfg=eff_cfg,
+                    dom_name_map=dom_name_map,
+                    track=target_track,
+                )
+            else:
+                fresh_sections = {"benchmark_cases": [], "trends_plays": [], "actionable_details": []}
+                fresh_mode = "reused_only"
+
+            if reused_pairs:
+                merged_bench: List[Dict[str, Any]] = list(fresh_sections["benchmark_cases"])
+                merged_details: List[Dict[str, Any]] = list(fresh_sections["actionable_details"])
+                seen_iks = {
+                    str((c.get("source") or {}).get("item_key") or "")
+                    for c in (merged_bench + merged_details)
+                }
+                reused_cnt = 0
+                for r_idx, (cl, prev_card) in enumerate(reused_pairs, 1):
+                    p = cl["primary"]
+                    ik = str(p.get("item_key") or "")
+                    if not ik or ik in seen_iks:
+                        continue
+                    seen_iks.add(ik)
+                    card_copy = copy.deepcopy(prev_card)
+                    sec = str(card_copy.get("section") or "benchmark_cases").strip().lower()
+                    if sec not in ("benchmark_cases", "actionable_details"):
+                        sec = "benchmark_cases"
+                    fresh_snap = _pack_source_snapshot(p)
+                    fresh_snap["analyzed_with_transcript"] = True
+                    fresh_snap["domain"] = target_domain
+                    fresh_snap["domain_name"] = target_domain_name
+                    card_copy["brief_id"] = f"{target_domain}_{sec}_R{r_idx}"
+                    card_copy["section"] = sec
+                    card_copy["domain"] = target_domain
+                    card_copy["domain_name"] = target_domain_name
+                    card_copy["source"] = fresh_snap
+                    card_copy["plays"] = []
+                    card_copy["cluster_total"] = 1 + len(cl["sub_items"])
+                    if sec == "benchmark_cases" and len(merged_bench) < 5:
+                        merged_bench.append(card_copy)
+                        reused_cnt += 1
+                    elif sec == "actionable_details" and len(merged_details) < 6:
+                        merged_details.append(card_copy)
+                        reused_cnt += 1
+                sections = {
+                    "benchmark_cases": merged_bench[:5],
+                    "trends_plays": [],
+                    "actionable_details": merged_details[:6],
+                }
+                curate_mode = f"reused_cached({reused_cnt})" if not fresh_clusters else f"reused({reused_cnt})+{fresh_mode}"
+            else:
+                sections = fresh_sections
+                curate_mode = fresh_mode
+        else:
+            sections, curate_mode = _curate_domain_briefing_with_llm(
+                clusters,
+                target_domain=target_domain,
+                target_domain_name=target_domain_name,
+                cfg=eff_cfg,
+                dom_name_map=dom_name_map,
+                track=target_track,
+            )
         evergreen_cards = (
             _pack_evergreen_cards(feed.get("evergreen_stories") or [], target_domain_name, target_domain=target_domain)
             if target_track == "story"
@@ -1519,3 +1726,246 @@ def update_briefing_item_state(
             record_recommendation_feedback(conn, item_key, source_type, "dismiss", meta)
 
     return {"brief_date": target_date, "brief_item_id": bid, "state": st, "item_states": states_map}
+
+
+def reanalyze_briefing_cards_for_note(
+    note_id: Any,
+    brief_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    语音转录成功后触发的单卡幂等原地重析：
+    - 仅扫描当天早报快照中 source_type=benchmark 且 item_id=note_id 且尚未带逐字稿分析的卡片；
+    - 已经基于有效逐字稿分析过的卡片直接跳过（零 LLM 消耗）；
+    - LLM 调用在写锁之外执行，成功后持锁重读并仅替换命中的这一张卡片文案及 motif_groups。
+    """
+    nid_str = str(note_id or "").strip()
+    if not nid_str:
+        return {"status": "skipped", "reason": "empty_note_id", "updated": 0}
+    target_date = (brief_date or "").strip() or datetime.now().strftime("%Y-%m-%d")
+
+    init_db()
+    conn = get_db_connection()
+    try:
+        note_row = conn.execute(
+            """
+            SELECT n.id, n.title, n.desc, n.summary, n.cleaned_summary, n.cover_url, n.published_at,
+                   COALESCE(n.likes, 0) AS likes, COALESCE(n.collects, 0) AS collects,
+                   COALESCE(n.comments, 0) AS comments, b.name AS blogger_name,
+                   COALESCE(b.avg_likes, 0) AS avg_likes
+            FROM blogger_notes n
+            JOIN bloggers b ON n.blogger_id = b.id
+            WHERE n.id = ?
+            """,
+            (nid_str,),
+        ).fetchone()
+        if not note_row or not _is_valid_transcript_desc(note_row["desc"]):
+            return {"status": "skipped", "reason": "no_valid_transcript", "updated": 0}
+
+        row = conn.execute("SELECT payload_json FROM daily_briefings WHERE brief_date = ?", (target_date,)).fetchone()
+        if not row:
+            return {"status": "skipped", "reason": "no_briefing_today", "updated": 0}
+
+        payload = _safe_json_loads(row["payload_json"], {})
+        domains_payload = payload.get("domains") if isinstance(payload, dict) and isinstance(payload.get("domains"), dict) else {}
+
+        matches: List[Tuple[str, str, int, str]] = []
+        for dom_id, sec_obj in domains_payload.items():
+            if not isinstance(sec_obj, dict):
+                continue
+            for sec_name in PLAN_B_SECTIONS:
+                cards = sec_obj.get(sec_name)
+                if not isinstance(cards, list):
+                    continue
+                for idx, card in enumerate(cards):
+                    if not isinstance(card, dict):
+                        continue
+                    src = card.get("source") if isinstance(card.get("source"), dict) else {}
+                    if str(src.get("source_type") or "") != "benchmark":
+                        continue
+                    if str(src.get("item_id") or "") != nid_str:
+                        continue
+                    if _card_analyzed_with_transcript(card):
+                        continue
+                    matches.append((dom_id, sec_name, idx, str(card.get("brief_id") or "")))
+
+        if not matches:
+            return {"status": "skipped", "reason": "no_matching_untranscribed_card", "updated": 0}
+
+        cfg = get_rec_config(conn)
+        domains_list = list_domains(conn, include_disabled=True)
+        dom_meta_map = {d["id"]: d for d in domains_list}
+        dom_name_map = {d["id"]: d["name"] for d in domains_list}
+        app_cfg = _load_app_cfg()
+
+        title_clean = re.sub(r"#\S+", "", str(note_row["title"] or "")).strip() or str(note_row["title"] or "无标题作品")
+        preview_txt, full_content_txt, has_tx, tx_chars = _build_note_full_content(
+            note_row["title"], note_row["desc"], note_row["summary"], note_row["cleaned_summary"]
+        )
+        if not has_tx:
+            return {"status": "skipped", "reason": "no_valid_transcript", "updated": 0}
+
+        likes_v = int(note_row["likes"] or 0)
+        avg_v = max(500, int(note_row["avg_likes"] or 0))
+        viral_mult = round(likes_v / avg_v, 2)
+    finally:
+        conn.close()
+
+    # 锁外按赛道单卡重跑 LLM
+    pending_patches: List[Tuple[str, str, int, str, Dict[str, Any], str]] = []
+    errors: List[str] = []
+    for dom_id, sec_name, idx, bid in matches:
+        dom_meta = dom_meta_map.get(dom_id) or {}
+        dom_name = dom_name_map.get(dom_id, dom_id)
+        dom_track = str(dom_meta.get("track") or ("story" if dom_id == "story" else "talk")).strip().lower()
+        eff_cfg = get_domain_effective_config(cfg, dom_id, track=dom_track)
+        eng_choice = eff_cfg.get("auto_engine") or "auto"
+        mod_choice = eff_cfg.get("auto_model") or None
+
+        try:
+            resolved_eng = resolve_engine(eng_choice, app_cfg)
+        except Exception as e:
+            errors.append(f"{dom_id}: no_engine ({e})")
+            continue
+
+        sys_prompt = (
+            get_prompt("daily_briefing_story", DEFAULT_STORY_BRIEFING_PROMPT)
+            if dom_track == "story"
+            else get_prompt("daily_briefing_curate", DEFAULT_DAILY_BRIEFING_PROMPT)
+        )
+        sys_prompt = (
+            sys_prompt
+            + "\n\n【补充说明】该条视频刚刚完成语音转录并已上榜今日早报。"
+            "请基于最新完整逐字稿重写标题、局面/以前、落点/这样与推荐理由，移除任何“未转录/待拉片”提示，保持 keep=true。"
+        )
+        single_item = {
+            "item_key": f"note:{nid_str}",
+            "source_type": "benchmark",
+            "source_label": f"对标 · {note_row['blogger_name']}",
+            "blogger_name": str(note_row["blogger_name"] or ""),
+            "item_id": nid_str,
+            "title": title_clean,
+            "preview": preview_txt,
+            "full_content": full_content_txt,
+            "media_url": str(note_row["cover_url"] or "").strip(),
+            "published_at": str(note_row["published_at"] or "")[:16],
+            "has_transcript": True,
+            "transcript_chars": tx_chars,
+            "analyzed_with_transcript": True,
+            "metrics": {
+                "likes": likes_v,
+                "collects": int(note_row["collects"] or 0),
+                "comments": int(note_row["comments"] or 0),
+                "viral_multiple": viral_mult,
+            },
+            "domain": dom_id,
+            "domain_name": dom_name,
+        }
+        single_cluster = {"primary": single_item, "sub_items": []}
+        try:
+            res = _evaluate_domain_briefing_batch(
+                [("C1", single_cluster)],
+                dom_id,
+                dom_name,
+                resolved_eng,
+                app_cfg,
+                mod_choice,
+                sys_prompt,
+                track=dom_track,
+            )
+            if res and isinstance(res[0], dict) and isinstance(res[0].get("row"), dict):
+                pending_patches.append((dom_id, sec_name, idx, bid, res[0]["row"], resolved_eng))
+            else:
+                errors.append(f"{dom_id}: llm_empty_review")
+        except Exception as e:
+            errors.append(f"{dom_id}: {e}")
+
+    if not pending_patches:
+        return {"status": "no_update", "reason": "llm_unavailable_or_empty", "errors": errors, "updated": 0}
+
+    t0 = time.time()
+    updated_count = 0
+    touched_domains: List[str] = []
+    with _reanalyze_lock:
+        wconn = get_db_connection()
+        try:
+            row = wconn.execute("SELECT payload_json FROM daily_briefings WHERE brief_date = ?", (target_date,)).fetchone()
+            if not row:
+                return {"status": "skipped", "reason": "briefing_deleted", "updated": 0}
+            payload = _safe_json_loads(row["payload_json"], {})
+            domains_payload = payload.get("domains") if isinstance(payload, dict) and isinstance(payload.get("domains"), dict) else {}
+
+            for dom_id, sec_name, idx, bid, review_row, _eng in pending_patches:
+                sec_obj = domains_payload.get(dom_id)
+                if not isinstance(sec_obj, dict):
+                    continue
+                cards = sec_obj.get(sec_name)
+                if not isinstance(cards, list) or idx >= len(cards):
+                    continue
+                cur_card = cards[idx]
+                if not isinstance(cur_card, dict):
+                    continue
+                cur_src = cur_card.get("source") if isinstance(cur_card.get("source"), dict) else {}
+                if bid and str(cur_card.get("brief_id") or "") != bid:
+                    continue
+                if str(cur_src.get("item_id") or "") != nid_str or _card_analyzed_with_transcript(cur_card):
+                    continue
+
+                new_title = str(review_row.get("title") or "").strip()
+                if new_title:
+                    cur_card["title"] = new_title
+                if review_row.get("highlight") is not None:
+                    cur_card["highlight"] = str(review_row.get("highlight") or "").strip()
+                if review_row.get("before_text"):
+                    cur_card["before_text"] = str(review_row.get("before_text")).strip()
+                if review_row.get("after_text"):
+                    cur_card["after_text"] = str(review_row.get("after_text")).strip()
+                if review_row.get("why_today"):
+                    cur_card["why_today"] = str(review_row.get("why_today")).strip()
+
+                cur_src["full_content"] = full_content_txt
+                cur_src["has_transcript"] = True
+                cur_src["transcript_chars"] = tx_chars
+                cur_src["analyzed_with_transcript"] = True
+                cur_src["likes"] = likes_v
+                cur_src["viral_multiple"] = viral_mult
+                cur_card["source"] = cur_src
+                cards[idx] = cur_card
+
+                sec_obj["motif_groups"] = _build_motif_groups(
+                    list(sec_obj.get("benchmark_cases") or []) + list(sec_obj.get("actionable_details") or []),
+                    conn=wconn,
+                )
+                updated_count += 1
+                if dom_id not in touched_domains:
+                    touched_domains.append(dom_id)
+
+            if updated_count > 0:
+                payload["domains"] = domains_payload
+                wconn.execute(
+                    "UPDATE daily_briefings SET payload_json = ?, updated_at = CURRENT_TIMESTAMP WHERE brief_date = ?",
+                    (json.dumps(payload, ensure_ascii=False), target_date),
+                )
+                wconn.commit()
+        finally:
+            wconn.close()
+
+    if updated_count > 0:
+        run_id = create_task_run(
+            category="ai_gen",
+            task_type="daily_briefing_reanalyze",
+            task_label="早报单卡重析（转录完成）",
+            target_name=f"{target_date} · note:{nid_str} ({title_clean[:24]})",
+            engine=pending_patches[0][5],
+            model_name="",
+            status="running",
+            input_data={"brief_date": target_date, "note_id": nid_str, "domains": touched_domains},
+        )
+        finish_task_run(
+            run_id,
+            status="success",
+            summary=f"转录完成后原地重析 {updated_count} 张早报卡片（{','.join(touched_domains)}）",
+            output_data={"nav_tab": "dashboard", "brief_date": target_date, "note_id": nid_str, "updated": updated_count},
+            started_ts=t0,
+        )
+
+    return {"status": "success" if updated_count > 0 else "skipped", "updated": updated_count, "domains": touched_domains, "errors": errors}

@@ -545,6 +545,21 @@ def transcription_worker_loop():
                             recalculate_blogger_stats(blogger_name)
                         except Exception as re_err:
                             print(f"[语音转录后台 Worker] 重算指标失败: {re_err}")
+
+                        # 4.6. 异步触发今日早报对应单卡原地重析（仅重跑仍为未转录状态的卡片，已带逐字稿分析过的自动跳过）
+                        def _async_reanalyze_briefing(target_note_id=note_id):
+                            try:
+                                try:
+                                    from web.backend.services.daily_briefing import reanalyze_briefing_cards_for_note
+                                except ImportError:
+                                    from services.daily_briefing import reanalyze_briefing_cards_for_note
+                                res = reanalyze_briefing_cards_for_note(target_note_id)
+                                if res.get("updated", 0) > 0:
+                                    print(f"[语音转录后台 Worker] 已原地重析视频 [{target_note_id}] 的 {res['updated']} 张早报卡片。")
+                            except Exception as ba_err:
+                                print(f"[语音转录后台 Worker] 早报单卡重析失败: {ba_err}")
+
+                        threading.Thread(target=_async_reanalyze_briefing, daemon=True).start()
                         
                     conn.close()
                     time.sleep(1) # 视频间隔安全休眠
