@@ -41,9 +41,9 @@ _monitor_started = False
 DEFAULT_DOMAIN_CONFIGS: Dict[str, Dict[str, Any]] = {
     "story": {
         "enabled": True,
-        "weight_benchmark": 80,
+        "weight_benchmark": 100,
         "weight_trending": 0,
-        "weight_x": 20,
+        "weight_x": 0,
         "boost_keywords": [],
         "block_keywords": [],
         "min_viral_multiple": 1.2,
@@ -122,9 +122,9 @@ def _default_domain_config(domain_id: str, track: str = "talk") -> Dict[str, Any
     if t == "story" or dom == "story":
         return {
             "enabled": True,
-            "weight_benchmark": 80,
+            "weight_benchmark": 100,
             "weight_trending": 0,
-            "weight_x": 20,
+            "weight_x": 0,
             "boost_keywords": [],
             "block_keywords": [],
             "min_viral_multiple": 1.2,
@@ -1515,6 +1515,23 @@ def _get_item_raw_text_for_split(conn: sqlite3.Connection, item_type: str, item_
     raise ValueError(f"不支持的条目类型: {item_type}")
 
 
+def _is_viral_enough_for_motif(item: Dict[str, Any]) -> bool:
+    """判断一条推荐内容是否属于“已经大爆过、值得提炼常青/短期母题”的高信号内容。"""
+    st = str(item.get("source_type") or "").strip().lower()
+    m = item.get("metrics") or {}
+    likes = int(m.get("likes") or 0)
+    if st == "x":
+        bookmarks = int(m.get("bookmarks") or 0)
+        b_ratio = float(m.get("bookmark_ratio") or 0.0)
+        reasons_str = " ".join(str(x) for x in (item.get("reasons") or [])).lower()
+        has_hot_sig = any(k in reasons_str for k in ("dark_horse", "both", "gem", "viral", "high_signal", "hot"))
+        return bool(bookmarks >= 100 or likes >= 500 or b_ratio >= 0.025 or has_hot_sig)
+    if st == "benchmark":
+        viral_mult = float(m.get("viral_multiple") or 0.0)
+        return bool(viral_mult >= 1.5 or likes >= 50000)
+    return False
+
+
 def ingest_recommendation_item(
     item_type: str,
     item_id: str,
@@ -1569,7 +1586,29 @@ def ingest_recommendation_item(
             conn.close()
         return {"status": "success", "mode": "video_extract", "job_id": res["job_id"], "engine": res["engine"]}
 
-    # 纯文本拆解：detail_only（口播快车道轻量存步骤/数字/金句弹药）或 text_split（两轮守门+母题脱壳）
+    # X 推文幂等防重（保留）：同一条推文若已入库直接跳过，不再重复调 LLM；
+    # 但不再一刀切硬锁 detail_only，让大爆推文与手动拆解可进入两轮母题守门（判长青/短期7-14-30天+反双胞胎）。
+    if t == "x":
+        conn_chk = get_db_connection()
+        try:
+            x_row = conn_chk.execute(
+                "SELECT status, COALESCE(material_id, 0) AS material_id FROM x_tweets WHERE tweet_id = ?",
+                (iid,),
+            ).fetchone()
+            if x_row and (str(x_row["status"] or "") == "used" or int(x_row["material_id"] or 0) > 0):
+                return {
+                    "status": "skipped",
+                    "mode": "detail_only",
+                    "decision": "skip",
+                    "skip_reason": "该 X 推文已入库，自动跳过避免重复添加",
+                    "motif": None,
+                    "details": [],
+                    "details_count": 0,
+                }
+        finally:
+            conn_chk.close()
+
+    # 纯文本拆解：detail_only（轻量存步骤/数字/金句弹药）或 text_split（两轮守门+常青/短期母题提炼）
     app_cfg = _load_app_cfg()
     resolved_eng = resolve_engine(engine or "auto", app_cfg)
     conn = get_db_connection()
@@ -1674,6 +1713,14 @@ def run_auto_ingest_cycle(force_text: bool = False, force_video: bool = False) -
         intel_candidates: List[Dict[str, Any]] = []
         story_candidates: List[Dict[str, Any]] = []
         try:
+            try:
+                try:
+                    from web.backend.routers.story_studio import cleanup_expired_motifs
+                except ImportError:
+                    from routers.story_studio import cleanup_expired_motifs
+                cleanup_expired_motifs(conn)
+            except Exception:
+                pass
             cfg = get_rec_config(conn)
             dcs = cfg.get("domain_configs") if isinstance(cfg.get("domain_configs"), dict) else {}
             domains_list = list_domains(conn, include_disabled=False)
@@ -1700,9 +1747,16 @@ def run_auto_ingest_cycle(force_text: bool = False, force_video: bool = False) -
                     for it in feed.get("intel") or []:
                         if it.get("already_ingested") or it["item_key"] in seen_intel_keys:
                             continue
+                        st_low = str(it.get("source_type") or "").lower()
+                        # 故事轨依然跳过 X 资讯，避免 AI 推文混入情感故事库
+                        if dom_track == "story" and st_low == "x":
+                            continue
+                        # 只有“大爆过”的内容才送进两轮母题守门（自动判长青/短期7-14-30天+反双胞胎）；其余轻量只存细节
+                        is_viral = _is_viral_enough_for_motif(it)
+                        ingest_act = "text_split" if (dom_track == "story" or is_viral) else "detail_only"
                         it_copy = dict(it)
                         it_copy["_target_domain"] = dom_id
-                        it_copy["_ingest_action"] = "text_split" if dom_track == "story" else "detail_only"
+                        it_copy["_ingest_action"] = ingest_act
                         intel_candidates.append(it_copy)
                         seen_intel_keys.add(it["item_key"])
                         picked += 1

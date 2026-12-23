@@ -9,6 +9,7 @@ web/backend/routers/story_studio.py
 """
 
 import json
+import math
 import os
 import re
 import threading
@@ -16,7 +17,7 @@ import time
 import traceback
 import uuid
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
@@ -249,20 +250,102 @@ def _material_origin(source_info: str) -> str:
     return "manual"
 
 
+_ALLOWED_SHORT_TTL_DAYS = (7, 14, 30)
+
+
+def _normalize_lifecycle_fields(
+    lifecycle: Any,
+    ttl_days: Any,
+    expires_at: Any = "",
+    *,
+    recompute_expires: bool = False,
+) -> Tuple[str, int, str]:
+    """规整母题生命周期：evergreen（永久）或 short_term（7/14/30天自动过期删除）。"""
+    lc = str(lifecycle or "").strip().lower()
+    try:
+        raw_ttl = int(ttl_days or 0)
+    except Exception:
+        raw_ttl = 0
+    if lc == "short_term" or raw_ttl > 0:
+        if raw_ttl <= 0:
+            norm_ttl = 14
+        else:
+            norm_ttl = min(_ALLOWED_SHORT_TTL_DAYS, key=lambda d: (abs(d - raw_ttl), d))
+        exp_str = str(expires_at or "").strip()
+        if recompute_expires or not exp_str:
+            exp_str = (datetime.now() + timedelta(days=norm_ttl)).strftime("%Y-%m-%d %H:%M:%S")
+        return "short_term", norm_ttl, exp_str
+    return "evergreen", 0, ""
+
+
+def _compute_days_left(lifecycle: str, expires_at: str) -> Optional[int]:
+    if lifecycle != "short_term" or not expires_at:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+        try:
+            dt = datetime.strptime(expires_at[:19], fmt)
+            secs = (dt - datetime.now()).total_seconds()
+            return max(0, int(math.ceil(secs / 86400.0)))
+        except Exception:
+            continue
+    return None
+
+
+def cleanup_expired_motifs(conn) -> int:
+    """自动清理已到期的短期母题（含挂载在该母题下的细节零件），不影响长青树与未到期母题。"""
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    rows = conn.execute(
+        """
+        SELECT id FROM story_materials
+        WHERE asset_kind = 'motif'
+          AND lifecycle = 'short_term'
+          AND COALESCE(expires_at, '') != ''
+          AND expires_at <= ?
+        """,
+        (now_str,),
+    ).fetchall()
+    if not rows:
+        return 0
+    exp_ids = [int(r["id"]) for r in rows]
+    ph = ",".join("?" for _ in exp_ids)
+    conn.execute(
+        f"DELETE FROM story_materials WHERE id IN ({ph}) OR motif_id IN ({ph})",
+        exp_ids + exp_ids,
+    )
+    conn.commit()
+    return len(exp_ids)
+
+
 def _serialize_material(row) -> Dict[str, Any]:
     d = dict(row)
     mtype = d.get("material_type") or "story_seed"
     src_info = d.get("source_info") or ""
+    asset_kind = _normalize_asset_kind(d.get("asset_kind"))
+    raw_lc = str(d.get("lifecycle") or "evergreen").strip().lower()
+    raw_ttl = int(d.get("ttl_days") or 0)
+    raw_exp = str(d.get("expires_at") or "").strip()
+    if asset_kind == "motif" and (raw_lc == "short_term" or raw_ttl > 0):
+        lc = "short_term"
+        ttl = min(_ALLOWED_SHORT_TTL_DAYS, key=lambda x: (abs(x - (raw_ttl or 14)), x))
+        exp = raw_exp
+    else:
+        lc = "evergreen"
+        ttl = 0
+        exp = ""
     return {
         "id": d["id"],
         "title": d["title"],
         "domain": (d.get("domain") or "story").strip() or "story",
         "drive_tag": (d.get("drive_tag") or "").strip(),
-        "asset_kind": _normalize_asset_kind(d.get("asset_kind")),
+        "asset_kind": asset_kind,
         "motif_id": int(d.get("motif_id") or 0),
         "motif_title": "",
         "linked_details_count": 0,
         "motif_meta": _normalize_motif_meta(_safe_json_loads(d.get("motif_meta_json"), {})),
+        "lifecycle": lc,
+        "ttl_days": ttl,
+        "expires_at": exp,
+        "days_left": _compute_days_left(lc, exp),
         "material_type": mtype,
         "granularity": _material_granularity(mtype),
         "origin": _material_origin(src_info),
@@ -304,10 +387,11 @@ def _serialize_fusion(row) -> Dict[str, Any]:
 
 
 def ensure_story_studio_seeded() -> None:
-    """确保故事工坊数据表已初始化，并为历史母本补全首条跨账号变体记录。"""
+    """确保故事工坊数据表已初始化，清理已过期短期母题，并为历史母本补全首条跨账号变体记录。"""
     init_db()
     conn = get_db_connection()
     try:
+        cleanup_expired_motifs(conn)
         backfill_existing_framework_variants(conn)
     finally:
         conn.close()
@@ -393,6 +477,9 @@ class MaterialSaveBody(BaseModel):
     asset_kind: str = "seed"
     motif_id: int = 0
     motif_meta: Dict[str, Any] = {}
+    lifecycle: str = "evergreen"
+    ttl_days: int = 0
+    expires_at: str = ""
     material_type: str = "full_story"
     tags: List[str] = []
     summary: str = ""
@@ -1292,39 +1379,55 @@ def _char_bigrams(text: str) -> set:
 
 
 def _find_matching_motif_row(conn, domain: str, title: str, motif_meta: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
-    """按标题与引擎相似度检索已有的同类母题，避免自动化/连拆时重复建相似母题。"""
+    """按标题与引擎相似度检索已有的同类母题（含近义重叠与包含兜底），避免自动化/连拆时建出双胞胎母题。"""
     rows = conn.execute(
         "SELECT * FROM story_materials WHERE asset_kind = 'motif' AND domain = ? ORDER BY updated_at DESC, id DESC LIMIT 120",
         (domain or "story",),
     ).fetchall()
     if not rows:
         return None
+    norm_title = re.sub(r"[\s\W_]+", "", str(title or "").lower())
     target_str = f"{title} {(motif_meta or {}).get('engine', '')}".strip()
     target_bg = _char_bigrams(target_str)
-    if len(target_bg) < 3:
+    title_bg = _char_bigrams(title)
+    if len(target_bg) < 2 and len(title_bg) < 2:
         return None
     best_row = None
     best_score = 0.0
     for r in rows:
         m = _serialize_material(r)
-        cand_str = f"{m['title']} {(m.get('motif_meta') or {}).get('engine', '')}".strip()
+        cand_norm = re.sub(r"[\s\W_]+", "", str(m["title"] or "").lower())
+        cand_str = f"{m['title']} {m.get('summary') or ''} {(m.get('motif_meta') or {}).get('engine', '')}".strip()
         cand_bg = _char_bigrams(cand_str)
+        cand_title_bg = _char_bigrams(m["title"])
         if not cand_bg:
             continue
         inter = len(target_bg & cand_bg)
         union = len(target_bg | cand_bg)
-        sim = inter / max(1, union)
-        if sim > best_score:
-            best_score = sim
+        jaccard = inter / max(1, union)
+        title_cov = 0.0
+        if title_bg and cand_title_bg:
+            title_cov = len(title_bg & cand_title_bg) / max(1, min(len(title_bg), len(cand_title_bg)))
+        # 短标题高重合（例如“榜单第一名可能是刷出来的假货” vs “榜单第一和安全绿灯都可能被刷出来”）
+        title_inter = len(title_bg & cand_title_bg) if (title_bg and cand_title_bg) else 0
+        if min(len(norm_title), len(cand_norm)) >= 6 and title_cov >= 0.70:
+            score = max(jaccard, 0.72)
+        elif title_inter >= 5 and title_cov >= 0.42:
+            score = max(jaccard, 0.46)
+        else:
+            score = jaccard
+        if score > best_score:
+            best_score = score
             best_row = m
-    return best_row if best_score >= 0.45 else None
+    return best_row if best_score >= 0.40 else None
 
 
 def list_existing_motifs_brief(conn, limit: int = 60) -> List[Dict[str, Any]]:
-    """读取库内已有母题简要清单，供 AI 语义比对是否直接挂载到已有母题。"""
+    """读取库内已有母题简要清单（先清理过期短期母题），供 AI 语义比对是否直接挂载到已有母题。"""
+    cleanup_expired_motifs(conn)
     rows = conn.execute(
         """
-        SELECT id, domain, title, summary
+        SELECT id, domain, title, summary, lifecycle, ttl_days
         FROM story_materials
         WHERE asset_kind = 'motif'
         ORDER BY updated_at DESC, id DESC
@@ -1338,6 +1441,8 @@ def list_existing_motifs_brief(conn, limit: int = 60) -> List[Dict[str, Any]]:
             "domain": str(r["domain"] or "story"),
             "title": str(r["title"] or ""),
             "summary": str(r["summary"] or ""),
+            "lifecycle": str(r["lifecycle"] or "evergreen"),
+            "ttl_days": int(r["ttl_days"] or 0),
         }
         for r in rows
     ]
@@ -2071,6 +2176,7 @@ def list_materials(
     domain: Optional[str] = Query(None),
     drive_tag: Optional[str] = Query(None),
     asset_kind: Optional[str] = Query(None),
+    lifecycle: Optional[str] = Query(None),
     motif_id: Optional[int] = Query(None),
     origin: Optional[str] = Query(None),
     granularity: Optional[str] = Query(None),
@@ -2081,6 +2187,7 @@ def list_materials(
     ensure_story_studio_seeded()
     conn = get_db_connection()
     try:
+        cleanup_expired_motifs(conn)
         rows = conn.execute("SELECT * FROM story_materials ORDER BY updated_at DESC, id DESC").fetchall()
         all_items = [_serialize_material(r) for r in rows]
 
@@ -2105,6 +2212,8 @@ def list_materials(
             items = [it for it in items if it["drive_tag"] == drive_tag]
         if asset_kind and asset_kind != "all":
             items = [it for it in items if it["asset_kind"] == asset_kind]
+        if lifecycle and lifecycle != "all":
+            items = [it for it in items if it["asset_kind"] == "motif" and it.get("lifecycle") == lifecycle]
         if motif_id and motif_id > 0:
             items = [it for it in items if it["id"] == motif_id or int(it.get("motif_id") or 0) == motif_id]
         if origin and origin != "all":
@@ -2148,14 +2257,21 @@ def _insert_material_row(conn, body: Dict[str, Any]) -> int:
     motif_meta = _normalize_motif_meta(body.get("motif_meta"))
     drive_tag = str(body.get("drive_tag") or "").strip()
     mtype = str(body.get("material_type") or ("snippet" if asset_kind == "detail" else "story_seed")).strip()
+    if asset_kind == "motif":
+        lc, ttl, exp = _normalize_lifecycle_fields(
+            body.get("lifecycle"), body.get("ttl_days"), body.get("expires_at"), recompute_expires=not bool(body.get("expires_at"))
+        )
+    else:
+        lc, ttl, exp = "evergreen", 0, ""
 
     cursor = conn.cursor()
     cursor.execute(
         """
         INSERT INTO story_materials (
             title, domain, drive_tag, asset_kind, motif_id, motif_meta_json,
+            lifecycle, ttl_days, expires_at,
             material_type, tags_json, summary, content, elements_json, emotion_tone, source_info
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             str(body.get("title") or "未命名素材").strip(),
@@ -2164,6 +2280,9 @@ def _insert_material_row(conn, body: Dict[str, Any]) -> int:
             asset_kind,
             motif_id,
             json.dumps(motif_meta, ensure_ascii=False),
+            lc,
+            ttl,
+            exp,
             mtype,
             json.dumps(tags, ensure_ascii=False),
             str(body.get("summary") or "").strip(),
@@ -2574,10 +2693,20 @@ def update_material(mat_id: int, body: MaterialSaveBody):
         asset_kind = _normalize_asset_kind(body.asset_kind)
         motif_id = int(body.motif_id or 0) if asset_kind != "motif" else 0
         motif_meta = _normalize_motif_meta(body.motif_meta)
+        if asset_kind == "motif":
+            lc, ttl, exp = _normalize_lifecycle_fields(
+                body.lifecycle,
+                body.ttl_days,
+                body.expires_at,
+                recompute_expires=not bool(body.expires_at),
+            )
+        else:
+            lc, ttl, exp = "evergreen", 0, ""
         conn.execute(
             """
             UPDATE story_materials
             SET title = ?, domain = ?, drive_tag = ?, asset_kind = ?, motif_id = ?, motif_meta_json = ?,
+                lifecycle = ?, ttl_days = ?, expires_at = ?,
                 material_type = ?, tags_json = ?, summary = ?,
                 content = ?, elements_json = ?, emotion_tone = ?, source_info = ?, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
@@ -2589,6 +2718,9 @@ def update_material(mat_id: int, body: MaterialSaveBody):
                 asset_kind,
                 motif_id,
                 json.dumps(motif_meta, ensure_ascii=False),
+                lc,
+                ttl,
+                exp,
                 body.material_type.strip(),
                 json.dumps(tags, ensure_ascii=False),
                 body.summary.strip(),

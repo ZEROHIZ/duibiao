@@ -82,6 +82,7 @@
         selectedMatTag: "all",
         matSearch: "",
         activeMaterialId: null,
+        activeMotifDetails: {},
         materialDetailEditing: false,
         selectedMaterialIds: new Set(),
         materialRoles: {},
@@ -1003,17 +1004,16 @@
                     const sheets = j.sheets || [];
                     const sheetsPreview = sheets.length
                         ? `<div class="ss-sheet-grid" style="margin-top:0.65rem;">${sheets
-                              .map(
-                                  (s) => `<figure class="ss-sheet-card" data-zoom-src="${_esc(s.web_url || "")}">
+                            .map(
+                                (s) => `<figure class="ss-sheet-card" data-zoom-src="${_esc(s.web_url || "")}">
                                       <img src="${_esc(s.web_url || "")}" alt="${_esc(s.filename || "")}">
-                                      <figcaption>${
-                                          s.start_sec !== null && s.start_sec !== undefined
-                                              ? `${s.start_sec}s–${s.end_sec}s`
-                                              : _esc(s.filename || "")
-                                      }</figcaption>
+                                      <figcaption>${s.start_sec !== null && s.start_sec !== undefined
+                                        ? `${s.start_sec}s–${s.end_sec}s`
+                                        : _esc(s.filename || "")
+                                    }</figcaption>
                                   </figure>`
-                              )
-                              .join("")}</div>`
+                            )
+                            .join("")}</div>`
                         : "";
                     statusBox.innerHTML = `
                         <div class="ss-progress-line"><strong>[${j.progress || 0}%]</strong> ${_esc(j.step || "处理中...")}</div>
@@ -1268,16 +1268,14 @@
                         ${winStrip}
                         <h3 class="ss-fw-summary-title">${_esc(fw.title)}</h3>
                         <div class="ss-tag-row" style="margin-bottom:0.2rem;">${domBadge}${driveBadge}${hookBadge}${ipPills}${tagsHtml}</div>
-                        ${
-                            fw.core_engine
-                                ? `<div class="ss-fw-summary-engine">${_esc(fw.core_engine)}</div>`
-                                : ""
-                        }
-                        ${
-                            fw.emotion_arc
-                                ? `<div class="ss-fw-summary-arc">${_esc(fw.emotion_arc)}</div>`
-                                : ""
-                        }
+                        ${fw.core_engine
+                        ? `<div class="ss-fw-summary-engine">${_esc(fw.core_engine)}</div>`
+                        : ""
+                    }
+                        ${fw.emotion_arc
+                        ? `<div class="ss-fw-summary-arc">${_esc(fw.emotion_arc)}</div>`
+                        : ""
+                    }
                         <div class="ss-fw-summary-footer">
                             <button type="button" class="btn-text ss-btn-open-fw" data-fw-id="${fw.id}" style="border:1px solid var(--ink-primary); padding:0.28rem 0.65rem; font-size:0.78rem;">查看完整槽位详情 →</button>
                             <button type="button" class="btn-primary ss-btn-use-fw-card" data-fw-id="${fw.id}" style="width:auto; padding:0.3rem 0.7rem; font-size:0.78rem;">⚡ 去融合</button>
@@ -1466,13 +1464,13 @@
                 <span class="k-label">一鱼多吃视角变体</span>
                 <div class="ss-variants-list">
                     ${(fw.pov_variants || [])
-                        .map(
-                            (v) => `<div class="ss-variant-item">
+                .map(
+                    (v) => `<div class="ss-variant-item">
                                 <strong>${_esc(v.name)}</strong>：${_esc(v.hook_idea || "")}
                                 ${v.curve ? `<span class="ss-variant-curve">｜${_esc(v.curve)}</span>` : ""}
                             </div>`
-                        )
-                        .join("")}
+                )
+                .join("")}
                 </div>
             </div>`
             : "";
@@ -1482,26 +1480,25 @@
                 <summary>查看关联画面拼图 (${fw.contact_sheets.length} 张 · 每张6帧) / 原文底稿</summary>
                 <div class="ss-sheet-grid">
                     ${fw.contact_sheets
-                        .map(
-                            (s) => `<figure class="ss-sheet-card" data-zoom-src="${_esc(s.web_url || "")}">
+                .map(
+                    (s) => `<figure class="ss-sheet-card" data-zoom-src="${_esc(s.web_url || "")}">
                                 <img src="${_esc(s.web_url || "")}" alt="${_esc(s.filename || "")}" loading="lazy">
-                                <figcaption>${
-                                    s.start_sec !== null && s.start_sec !== undefined
-                                        ? `${s.start_sec}s – ${s.end_sec}s`
-                                        : _esc(s.filename || "")
-                                }</figcaption>
+                                <figcaption>${s.start_sec !== null && s.start_sec !== undefined
+                            ? `${s.start_sec}s – ${s.end_sec}s`
+                            : _esc(s.filename || "")
+                        }</figcaption>
                             </figure>`
-                        )
-                        .join("")}
+                )
+                .join("")}
                 </div>
                 ${fw.source_transcript ? `<pre class="ss-transcript-pre">${_esc(fw.source_transcript)}</pre>` : ""}
             </details>`
             : fw.source_transcript
-            ? `<details class="ss-fw-details">
+                ? `<details class="ss-fw-details">
                 <summary>查看清理后原文底稿</summary>
                 <pre class="ss-transcript-pre">${_esc(fw.source_transcript)}</pre>
             </details>`
-            : "";
+                : "";
 
         const mergeTargets = (state.frameworks || []).filter((x) => x.id !== fw.id);
         const mergeCtrlHtml = mergeTargets.length
@@ -1531,9 +1528,8 @@
                         </div>
                     </div>
                 </div>
-                ${
-                    variantsList.length
-                        ? `<div class="table-container ss-slots-table-wrap">
+                ${variantsList.length
+                ? `<div class="table-container ss-slots-table-wrap">
                             <table class="ss-variants-table">
                                 <thead>
                                     <tr>
@@ -1546,11 +1542,11 @@
                                 </thead>
                                 <tbody>
                                     ${variantsList
-                                        .map((v) => {
-                                            const isWin = Number(v.viral_multiple || 0) >= 1.5;
-                                            const isPending = v.match_status === "pending";
-                                            const modeTxt = v.source_mode === "forensic" ? "已拉片" : v.source_mode === "text_scan" ? "文本归档" : "手动";
-                                            return `
+                    .map((v) => {
+                        const isWin = Number(v.viral_multiple || 0) >= 1.5;
+                        const isPending = v.match_status === "pending";
+                        const modeTxt = v.source_mode === "forensic" ? "已拉片" : v.source_mode === "text_scan" ? "文本归档" : "手动";
+                        return `
                                                 <tr data-variant-id="${v.id}">
                                                     <td>
                                                         <div class="ss-var-blogger">${_esc(v.blogger_name)}</div>
@@ -1578,13 +1574,13 @@
                                                     </td>
                                                 </tr>
                                             `;
-                                        })
-                                        .join("")}
+                    })
+                    .join("")}
                                 </tbody>
                             </table>
                         </div>`
-                        : `<div class="ss-empty-hint">暂无变体记录。点击顶部「⚡ 批量扫描对标归档母本」即可自动汇总多账号同款改法。</div>`
-                }
+                : `<div class="ss-empty-hint">暂无变体记录。点击顶部「⚡ 批量扫描对标归档母本」即可自动汇总多账号同款改法。</div>`
+            }
             </div>
         `;
 
@@ -1619,45 +1615,43 @@
                 ${fw.core_engine ? `<div class="ss-engine-line"><strong>核心情节套路：</strong>${_esc(fw.core_engine)}</div>` : ""}
                 ${fw.emotion_arc ? `<div class="ss-arc-line"><strong>情绪节奏曲线（管心跳起伏，非母题）：</strong>${_esc(fw.emotion_arc)}</div>` : ""}
                 ${(() => {
-                    const hk = fw.hook_3s || {};
-                    const ipm = fw.ip_memes || {};
-                    const hasHook = Boolean(hk.hook_type || hk.conflict_or_curiosity || hk.visual_hook || hk.opening_line);
-                    const ips = Array.isArray(ipm.ips) ? ipm.ips : [];
-                    const memes = Array.isArray(ipm.memes) ? ipm.memes : [];
-                    return `
+                const hk = fw.hook_3s || {};
+                const ipm = fw.ip_memes || {};
+                const hasHook = Boolean(hk.hook_type || hk.conflict_or_curiosity || hk.visual_hook || hk.opening_line);
+                const ips = Array.isArray(ipm.ips) ? ipm.ips : [];
+                const memes = Array.isArray(ipm.memes) ? ipm.memes : [];
+                return `
                         <div class="ss-struct-grid">
                             <div class="ss-struct-box">
                                 <div class="ss-struct-head">
                                     <span>⚡ 前 3 秒钩子</span>
                                     ${hk.hook_type ? `<span class="ss-drive-pill">${_esc(hk.hook_type)}</span>` : ""}
                                 </div>
-                                ${
-                                    hasHook
-                                        ? `
+                                ${hasHook
+                        ? `
                                     ${hk.conflict_or_curiosity ? `<div class="ss-struct-line"><strong>冲突/猎奇点：</strong>${_esc(hk.conflict_or_curiosity)}</div>` : ""}
                                     ${hk.visual_hook ? `<div class="ss-struct-line"><strong>画面抓手：</strong>${_esc(hk.visual_hook)}</div>` : ""}
                                     ${hk.opening_line ? `<div class="ss-struct-line"><strong>开头原话：</strong>${_esc(hk.opening_line)}</div>` : ""}
                                 `
-                                        : `<div class="ss-struct-empty">暂未单独拆出前 3 秒钩子（新拉片将自动提取）</div>`
-                                }
+                        : `<div class="ss-struct-empty">暂未单独拆出前 3 秒钩子（新拉片将自动提取）</div>`
+                    }
                             </div>
                             <div class="ss-struct-box">
                                 <div class="ss-struct-head">
                                     <span>🎭 用到的 IP / 梗</span>
                                 </div>
-                                ${
-                                    ips.length || memes.length || ipm.adaptation_way
-                                        ? `
+                                ${ips.length || memes.length || ipm.adaptation_way
+                        ? `
                                     ${ips.length ? `<div class="ss-ip-row">${ips.map((x) => `<span class="ss-ip-pill">IP · ${_esc(x)}</span>`).join("")}</div>` : ""}
                                     ${memes.length ? `<div class="ss-ip-row">${memes.map((x) => `<span class="ss-ip-pill is-meme">梗 · ${_esc(x)}</span>`).join("")}</div>` : ""}
                                     ${ipm.adaptation_way ? `<div class="ss-struct-line"><strong>借壳/改法：</strong>${_esc(ipm.adaptation_way)}</div>` : ""}
                                 `
-                                        : `<div class="ss-struct-empty">纯原创剧情，未借壳外部 IP / 热梗</div>`
-                                }
+                        : `<div class="ss-struct-empty">纯原创剧情，未借壳外部 IP / 热梗</div>`
+                    }
                             </div>
                         </div>
                     `;
-                })()}
+            })()}
 
                 ${renderSlotsTableHtml(fw.slots, false)}
                 ${variantsTableHtml}
@@ -1870,41 +1864,38 @@
                             <div class="k-label">视觉事实故事还原</div>
                             <div class="ss-forensic-story-box">${_esc(fd["故事还原"] || "暂无故事还原数据")}</div>
                         </div>
-                        ${
-                            Object.keys(audience).length
-                                ? `<div>
+                        ${Object.keys(audience).length
+                    ? `<div>
                                     <div class="k-label">观众画像</div>
                                     <div class="ss-forensic-story-box" style="font-size:0.82rem;">
                                         人群：${_esc(audience["年龄段"] || "—")} / ${_esc(audience["性别分布"] || "—")} ｜ 场景：${_esc(audience["观看场景"] || "—")} ｜ 动机：${_esc(audience["观看动机"] || "—")}
                                     </div>
                                 </div>`
-                                : ""
-                        }
+                    : ""
+                }
                     </div>
 
                     <div class="ss-forensic-box">
                         <h4 class="aside-title" style="margin:0;">叙事结构与镜头级优化</h4>
                         ${narrative["选题分析"] ? `<div class="ss-forensic-story-box">${_esc(narrative["选题分析"])}</div>` : ""}
-                        ${
-                            (narrative["视频结构"] || []).length
-                                ? `<div>
+                        ${(narrative["视频结构"] || []).length
+                    ? `<div>
                                     <div class="k-label">视频结构阶段</div>
                                     ${(narrative["视频结构"] || [])
-                                        .map(
-                                            (st) => `<div class="ss-forensic-frame-line"><strong>[${_esc(st["阶段"] || "")}]</strong> ${_esc(st["描述"] || "")}</div>`
-                                        )
-                                        .join("")}
+                        .map(
+                            (st) => `<div class="ss-forensic-frame-line"><strong>[${_esc(st["阶段"] || "")}]</strong> ${_esc(st["描述"] || "")}</div>`
+                        )
+                        .join("")}
                                 </div>`
-                                : ""
-                        }
-                        ${
-                            shotsOpt.length
-                                ? `<div>
+                    : ""
+                }
+                        ${shotsOpt.length
+                    ? `<div>
                                     <div class="k-label">镜头级优化路径</div>
                                     <div style="display:flex; flex-direction:column; gap:0.45rem;">
                                         ${shotsOpt
-                                            .map(
-                                                (sh) => `<div class="ss-forensic-shot-card">
+                        .map(
+                            (sh) => `<div class="ss-forensic-shot-card">
                                                     <div style="display:flex; justify-content:space-between; font-weight:700;">
                                                         <span>🎬 ${_esc(sh["镜头号"] || "")}</span>
                                                         <span style="color:var(--accent-primary);">评分：${sh["评分"] ?? "--"} / 5.0</span>
@@ -1912,24 +1903,23 @@
                                                     <div style="margin-top:0.2rem; color:var(--ink-secondary);">问题：${_esc(sh["主要问题"] || "")}</div>
                                                     <div style="margin-top:0.15rem;">优化：${_esc(sh["优化路径"] || "")}</div>
                                                 </div>`
-                                            )
-                                            .join("")}
+                        )
+                        .join("")}
                                     </div>
                                 </div>`
-                                : ""
-                        }
-                        ${
-                            globalSug.length
-                                ? `<div>
+                    : ""
+                }
+                        ${globalSug.length
+                    ? `<div>
                                     <div class="k-label">全局修改建议</div>
                                     ${globalSug
-                                        .map(
-                                            (g) => `<div class="ss-forensic-frame-line"><strong>${_esc(g["问题"] || "")}</strong> → ${_esc(g["建议"] || "")}（效果:${_esc(g["预估效果"] || "-")} / 难度:${_esc(g["修改难度"] || "-")}）</div>`
-                                        )
-                                        .join("")}
+                        .map(
+                            (g) => `<div class="ss-forensic-frame-line"><strong>${_esc(g["问题"] || "")}</strong> → ${_esc(g["建议"] || "")}（效果:${_esc(g["预估效果"] || "-")} / 难度:${_esc(g["修改难度"] || "-")}）</div>`
+                        )
+                        .join("")}
                                 </div>`
-                                : ""
-                        }
+                    : ""
+                }
                     </div>
                 </div>
             `;
@@ -1943,11 +1933,10 @@
                 <div class="ss-forensic-box">
                     <h4 class="aside-title" style="margin:0;">🧪 提炼公式：${_esc(formula["公式命名"] || "未命名公式")}</h4>
                     <div class="ss-forensic-formula-grid">
-                        ${
-                            nodes.length
-                                ? nodes
-                                      .map(
-                                          (n, idx) => `<div class="ss-forensic-shot-card">
+                        ${nodes.length
+                    ? nodes
+                        .map(
+                            (n, idx) => `<div class="ss-forensic-shot-card">
                                               <div style="display:flex; justify-content:space-between; margin-bottom:0.4rem;">
                                                   <span class="ss-mat-type-badge">节点 #${idx + 1}</span>
                                                   <strong>${_esc(n["转折点名称"] || "")}</strong>
@@ -1956,10 +1945,10 @@
                                               <div style="margin-bottom:0.3rem;"><strong>叙事功能：</strong>${_esc(n["功能"] || "")}</div>
                                               <div style="padding:0.4rem; border:1px dashed var(--accent-primary); background:var(--accent-light);">💡 替换举例：${_esc(n["元素替换举例"] || "")}</div>
                                           </div>`
-                                      )
-                                      .join("")
-                                : `<div class="ss-empty-hint">暂无结构拆解节点</div>`
-                        }
+                        )
+                        .join("")
+                    : `<div class="ss-empty-hint">暂无结构拆解节点</div>`
+                }
                     </div>
                 </div>
             `;
@@ -1976,15 +1965,14 @@
             body.innerHTML = `
                 ${missingSheetsNotice}
                 <div class="ss-forensic-timeline-list">
-                    ${
-                        tl.length
-                            ? tl
-                                  .map((item, idx) => {
-                                      const shot = item["分镜"] || item || {};
-                                      const dialogues = shot["对话内容"] || [];
-                                      const frames = shot["逐帧拆分"] || [];
-                                      const matchedSheets = _matchSheetsForShot(shot, sheets, idx, tl.length);
-                                      const detailHtml = `
+                    ${tl.length
+                    ? tl
+                        .map((item, idx) => {
+                            const shot = item["分镜"] || item || {};
+                            const dialogues = shot["对话内容"] || [];
+                            const frames = shot["逐帧拆分"] || [];
+                            const matchedSheets = _matchSheetsForShot(shot, sheets, idx, tl.length);
+                            const detailHtml = `
                                           <div>
                                               <div class="ss-tag-row" style="margin-bottom:0.4rem;">
                                                   <span class="ss-mat-type-badge">分镜 #${idx + 1}</span>
@@ -1994,43 +1982,42 @@
                                                   ${shot["滤镜/色调"] ? `<span class="ss-tone-badge">色调: ${_esc(shot["滤镜/色调"])}</span>` : ""}
                                               </div>
                                               ${shot["空间关系"] ? `<div style="font-size:0.82rem; color:var(--ink-secondary); margin-bottom:0.35rem;">空间关系：${_esc(shot["空间关系"])}</div>` : ""}
-                                              ${
-                                                  dialogues.length
-                                                      ? `<div style="font-size:0.82rem; margin-bottom:0.35rem;">${dialogues
-                                                            .map((d) => `<div><strong>${_esc(d["角色"] || "")}</strong> [${_esc(d["时间"] || "")}]：${_esc(d["台词"] || "")}</div>`)
-                                                            .join("")}</div>`
-                                                      : ""
-                                              }
+                                              ${dialogues.length
+                                    ? `<div style="font-size:0.82rem; margin-bottom:0.35rem;">${dialogues
+                                        .map((d) => `<div><strong>${_esc(d["角色"] || "")}</strong> [${_esc(d["时间"] || "")}]：${_esc(d["台词"] || "")}</div>`)
+                                        .join("")}</div>`
+                                    : ""
+                                }
                                               ${frames
-                                                  .map(
-                                                      (f) => `<div class="ss-forensic-frame-line"><code>[${_esc(f["时间戳"] || "")}]</code> ${_esc(f["描述"] || "")}</div>`
-                                                  )
-                                                  .join("")}
+                                    .map(
+                                        (f) => `<div class="ss-forensic-frame-line"><code>[${_esc(f["时间戳"] || "")}]</code> ${_esc(f["描述"] || "")}</div>`
+                                    )
+                                    .join("")}
                                           </div>
                                       `;
 
-                                      if (!matchedSheets.length) {
-                                          return `<div class="ss-forensic-shot-card">${detailHtml}</div>`;
-                                      }
+                            if (!matchedSheets.length) {
+                                return `<div class="ss-forensic-shot-card">${detailHtml}</div>`;
+                            }
 
-                                      const mediaHtml = `<div class="ss-tl-media-col">${matchedSheets
-                                          .map((s) => {
-                                              const rangeTxt =
-                                                  s.start_sec !== null && s.start_sec !== undefined
-                                                      ? `${s.start_sec}s–${s.end_sec}s`
-                                                      : _esc(s.filename || "拼图");
-                                              return `<div class="ss-tl-sheet-thumb" data-zoom-src="${_esc(s.web_url || "")}" title="点击全屏放大 6 合 1 关键帧拼图">
+                            const mediaHtml = `<div class="ss-tl-media-col">${matchedSheets
+                                .map((s) => {
+                                    const rangeTxt =
+                                        s.start_sec !== null && s.start_sec !== undefined
+                                            ? `${s.start_sec}s–${s.end_sec}s`
+                                            : _esc(s.filename || "拼图");
+                                    return `<div class="ss-tl-sheet-thumb" data-zoom-src="${_esc(s.web_url || "")}" title="点击全屏放大 6 合 1 关键帧拼图">
                                                   <img src="${_esc(s.web_url || "")}" alt="${_esc(rangeTxt)}" loading="lazy">
                                                   <div class="ss-tl-sheet-cap"><span>${_esc(rangeTxt)}</span><span>🔍 点击放大</span></div>
                                               </div>`;
-                                          })
-                                          .join("")}</div>`;
+                                })
+                                .join("")}</div>`;
 
-                                      return `<div class="ss-forensic-shot-card"><div class="ss-tl-shot-grid">${mediaHtml}${detailHtml}</div></div>`;
-                                  })
-                                  .join("")
-                            : `<div class="ss-empty-hint">暂无逐秒时间线记录</div>`
-                    }
+                            return `<div class="ss-forensic-shot-card"><div class="ss-tl-shot-grid">${mediaHtml}${detailHtml}</div></div>`;
+                        })
+                        .join("")
+                    : `<div class="ss-empty-hint">暂无逐秒时间线记录</div>`
+                }
                 </div>
             `;
             body.querySelectorAll(".ss-tl-sheet-thumb[data-zoom-src]").forEach((el) => {
@@ -2094,39 +2081,36 @@
                 .join("");
 
             body.innerHTML = `
-                ${
-                    nodes.length
-                        ? `<div class="ss-graph-svg-wrap">
+                ${nodes.length
+                    ? `<div class="ss-graph-svg-wrap">
                             <svg width="720" height="${svgH}" viewBox="0 0 720 ${svgH}" style="display:block; margin:0 auto;">
                                 ${edgeSvg}
                                 ${nodeSvg}
                             </svg>
                         </div>`
-                        : ""
+                    : ""
                 }
                 <div class="ss-forensic-grid">
                     <div class="ss-forensic-box">
                         <div class="k-label">实体属性明细</div>
-                        ${
-                            nodes
-                                .map((n) => {
-                                    const attrs = Object.entries(n.attributes || {})
-                                        .map(([k, v]) => `${_esc(k)}: ${_esc(v)}`)
-                                        .join(" ｜ ");
-                                    return `<div class="ss-forensic-frame-line"><strong>[${_esc(n.type || "")}] ${_esc(n.label || "")}</strong>${attrs ? `<div style="color:var(--ink-secondary);">${attrs}</div>` : ""}</div>`;
-                                })
-                                .join("") || `<div class="ss-empty-hint">无节点</div>`
-                        }
+                        ${nodes
+                    .map((n) => {
+                        const attrs = Object.entries(n.attributes || {})
+                            .map(([k, v]) => `${_esc(k)}: ${_esc(v)}`)
+                            .join(" ｜ ");
+                        return `<div class="ss-forensic-frame-line"><strong>[${_esc(n.type || "")}] ${_esc(n.label || "")}</strong>${attrs ? `<div style="color:var(--ink-secondary);">${attrs}</div>` : ""}</div>`;
+                    })
+                    .join("") || `<div class="ss-empty-hint">无节点</div>`
+                }
                     </div>
                     <div class="ss-forensic-box">
                         <div class="k-label">因果关系链</div>
-                        ${
-                            edges
-                                .map(
-                                    (e) => `<div class="ss-forensic-frame-line"><strong>${_esc(e.source)} → ${_esc(e.target)}</strong> [${_esc(e.label || "")}]：${_esc(e.description || "")}</div>`
-                                )
-                                .join("") || `<div class="ss-empty-hint">无关系记录</div>`
-                        }
+                        ${edges
+                    .map(
+                        (e) => `<div class="ss-forensic-frame-line"><strong>${_esc(e.source)} → ${_esc(e.target)}</strong> [${_esc(e.label || "")}]：${_esc(e.description || "")}</div>`
+                    )
+                    .join("") || `<div class="ss-empty-hint">无关系记录</div>`
+                }
                     </div>
                 </div>
             `;
@@ -2414,6 +2398,17 @@
             .forEach((det) => addMaterialToRecipe(det.id, "auto_blend"));
     }
 
+    function _formatMotifLifecycleBadge(mat) {
+        if (!mat || (mat.asset_kind || "seed") !== "motif") return "";
+        if (mat.lifecycle === "short_term") {
+            const left = mat.days_left !== null && mat.days_left !== undefined ? Number(mat.days_left) : null;
+            const label = left !== null ? `⏳ 短期·剩${left}天` : `⏳ 短期·${Number(mat.ttl_days || 14)}天`;
+            const tip = mat.expires_at ? `到期自动删除：${mat.expires_at}` : "短期热点母题，到期自动删除";
+            return `<span class="ss-lifecycle-pill is-short" title="${_esc(tip)}">${_esc(label)}</span>`;
+        }
+        return `<span class="ss-lifecycle-pill is-evergreen" title="长青树母题，长期保留可反复拍">🌲 长青</span>`;
+    }
+
     function renderMaterialsList() {
         const container = document.getElementById("ss-materials-list");
         const selBar = document.getElementById("ss-mat-selection-bar");
@@ -2466,7 +2461,7 @@
                             <div class="ss-mat-domain-sub">${_esc(driveSub)}</div>
                         </td>
                         <td class="ss-mat-col-main">
-                            <div class="ss-mat-row-title">${_esc(m.title)}</div>
+                            <div class="ss-mat-row-title">${_esc(m.title)} ${_formatMotifLifecycleBadge(m)}</div>
                             ${coreLine ? `<div class="ss-mat-row-sub">${_esc(coreLine)}</div>` : ""}
                         </td>
                         <td class="ss-mat-col-rel" onclick="event.stopPropagation()">${relHtml}</td>
@@ -2584,6 +2579,21 @@
         if (gridView) gridView.style.display = "none";
         if (detailView) detailView.style.display = "block";
         renderMaterialDetail(found);
+
+        // 若该母题记录有挂载细节，但当前筛选列表中未包含全部子细节，自动补拉真实挂载细节避免误显 0 条
+        const expectedCnt = Number(found.linked_details_count || 0);
+        const localCnt = state.materials.filter((x) => Number(x.motif_id) === found.id).length;
+        if (found.asset_kind === "motif" && expectedCnt > 0 && localCnt < expectedCnt) {
+            _api(`/api/story-studio/materials?motif_id=${found.id}`)
+                .then((items) => {
+                    if (!Array.isArray(items)) return;
+                    state.activeMotifDetails[found.id] = items.filter((x) => Number(x.motif_id) === found.id);
+                    if (state.activeMaterialId === found.id && !state.materialDetailEditing) {
+                        renderMaterialDetail(found);
+                    }
+                })
+                .catch(() => { });
+        }
     }
 
     function closeMaterialDetail() {
@@ -2693,9 +2703,20 @@
                                 <input type="text" id="ss-mat-edit-side-b" value="${_esc(mm.side_b || "")}">
                             </div>
                         </div>
-                        <div class="form-group">
-                            <label for="ss-mat-edit-engine" id="ss-mat-edit-engine-label">${_esc(ms.engine_label)}</label>
-                            <input type="text" id="ss-mat-edit-engine" value="${_esc(mm.engine || "")}">
+                        <div class="ss-seed-edit-grid">
+                            <div class="form-group">
+                                <label for="ss-mat-edit-engine" id="ss-mat-edit-engine-label">${_esc(ms.engine_label)}</label>
+                                <input type="text" id="ss-mat-edit-engine" value="${_esc(mm.engine || "")}">
+                            </div>
+                            <div class="form-group">
+                                <label for="ss-mat-edit-ttl">母题有效期（短期到期自动删除）</label>
+                                <select id="ss-mat-edit-ttl">
+                                    <option value="0" ${mat.lifecycle !== "short_term" ? "selected" : ""}>🌲 长青树（永久保留）</option>
+                                    <option value="7" ${mat.lifecycle === "short_term" && Number(mat.ttl_days) === 7 ? "selected" : ""}>⏳ 短期 · 7 天后自动删除</option>
+                                    <option value="14" ${mat.lifecycle === "short_term" && Number(mat.ttl_days) === 14 ? "selected" : ""}>⏳ 短期 · 14 天后自动删除</option>
+                                    <option value="30" ${mat.lifecycle === "short_term" && Number(mat.ttl_days) === 30 ? "selected" : ""}>⏳ 短期 · 30 天后自动删除</option>
+                                </select>
+                            </div>
                         </div>
                     </div>
                     <div class="form-group">
@@ -2767,7 +2788,9 @@
             .filter(Boolean)
             .join("");
 
-        const linkedDetails = kind === "motif" ? state.materials.filter((x) => Number(x.motif_id) === mat.id) : [];
+        const localLinkedDetails = kind === "motif" ? state.materials.filter((x) => Number(x.motif_id) === mat.id) : [];
+        const cachedLinkedDetails = kind === "motif" && Array.isArray(state.activeMotifDetails[mat.id]) ? state.activeMotifDetails[mat.id] : [];
+        const linkedDetails = cachedLinkedDetails.length > localLinkedDetails.length ? cachedLinkedDetails : localLinkedDetails;
         const hasMotifMeta = mm.side_a || mm.side_b || mm.engine;
         const linkedSectionHtml =
             kind === "motif"
@@ -2776,19 +2799,17 @@
                         <span class="ss-seed-section-label">套路结构 &amp; 关联细节</span>
                         <button type="button" id="ss-btn-detail-pack-motif" class="btn-text ss-seed-ai-btn">⚡ 打包母题+细节去融合</button>
                     </div>
-                    ${
-                        hasMotifMeta
-                            ? `<div class="ss-motif-meta-grid" style="margin-bottom:0.85rem;">
+                    ${hasMotifMeta
+                    ? `<div class="ss-motif-meta-grid" style="margin-bottom:0.85rem;">
                                 <div><span class="ss-mm-k">${_esc(ms.side_a_label)}</span><div class="ss-mm-v">${_esc(mm.side_a || "—")}</div></div>
                                 <div><span class="ss-mm-k">${_esc(ms.side_b_label)}</span><div class="ss-mm-v">${_esc(mm.side_b || "—")}</div></div>
                                 <div><span class="ss-mm-k">${_esc(ms.engine_label)}</span><div class="ss-mm-v">${_esc(mm.engine || "—")}</div></div>
                             </div>`
-                            : ""
-                    }
+                    : ""
+                }
                     <div class="ss-seed-section-label" style="margin-bottom:0.45rem;">挂载的具体细节（${linkedDetails.length} 条）</div>
-                    ${
-                        linkedDetails.length
-                            ? `<table class="magazine-table ss-detail-subtable">
+                    ${linkedDetails.length
+                    ? `<table class="magazine-table ss-detail-subtable">
                                 <thead>
                                     <tr>
                                         <th style="width:26%;">细节名称</th>
@@ -2798,22 +2819,22 @@
                                 </thead>
                                 <tbody>
                                     ${linkedDetails
-                                        .map(
-                                            (d) => `<tr data-jump-mat-id="${d.id}" style="cursor:pointer;">
+                        .map(
+                            (d) => `<tr data-jump-mat-id="${d.id}" style="cursor:pointer;">
                                                 <td><strong>${_esc(d.title)}</strong></td>
                                                 <td>${_esc(d.content || d.summary || "—")}</td>
                                                 <td class="ss-mat-col-time" title="${_esc(d.created_at || "")}">${_esc(_formatMatTimeShort(d.created_at))}</td>
                                             </tr>`
-                                        )
-                                        .join("")}
+                        )
+                        .join("")}
                                 </tbody>
                             </table>`
-                            : `<div class="ss-seed-empty">暂无挂载细节，可在「投喂语料拆母题」或「手工录入」时关联到此母题。</div>`
-                    }
+                    : `<div class="ss-seed-empty">暂无挂载细节，可在「投喂语料拆母题」或「手工录入」时关联到此母题。</div>`
+                }
                 </section>`
                 : mat.motif_id > 0 && mat.motif_title
-                ? `<div class="ss-linked-motif-line" style="margin-bottom:0.85rem;">所属母题：<button type="button" id="ss-btn-detail-jump-motif" class="btn-text">${_esc(mat.motif_title)} →</button></div>`
-                : "";
+                    ? `<div class="ss-linked-motif-line" style="margin-bottom:0.85rem;">所属母题：<button type="button" id="ss-btn-detail-jump-motif" class="btn-text">${_esc(mat.motif_title)} →</button></div>`
+                    : "";
 
         const elemsSectionHtml =
             kind !== "motif" || nonEmptyElemRows
@@ -2847,26 +2868,25 @@
                 <div class="ss-seed-meta-row">
                     <span class="ss-domain-pill">${_esc(getDomainName(domId))}</span>
                     <span class="ss-seed-type-tag">${_esc(kindLabel)}</span>
+                    ${_formatMotifLifecycleBadge(mat)}
                     ${mat.drive_tag ? `<span class="ss-drive-pill">${_esc(mat.drive_tag)}</span>` : ""}
                     ${tags.slice(0, 3).map((t) => `<span class="ss-seed-tag-inline">#${_esc(t)}</span>`).join("")}
                 </div>
 
                 ${linkedSectionHtml}
 
-                ${
-                    mat.summary
-                        ? `<div class="ss-seed-hook"><span class="ss-seed-kicker">核心一句话</span><p>${_esc(mat.summary)}</p></div>`
-                        : ""
-                }
+                ${mat.summary
+                ? `<div class="ss-seed-hook"><span class="ss-seed-kicker">核心一句话</span><p>${_esc(mat.summary)}</p></div>`
+                : ""
+            }
 
-                ${
-                    mat.content
-                        ? `<section class="ss-seed-body">
+                ${mat.content
+                ? `<section class="ss-seed-body">
                             <div class="ss-seed-section-label">${kind === "motif" ? "怎么套用" : "具体内容 / 原文细节"}</div>
                             <div class="ss-seed-prose">${_esc(mat.content)}</div>
                         </section>`
-                        : ""
-                }
+                : ""
+            }
 
                 ${elemsSectionHtml}
             </article>
@@ -2905,11 +2925,13 @@
         const motif_meta =
             asset_kind === "motif"
                 ? {
-                      side_a: (document.getElementById("ss-mat-edit-side-a")?.value || "").trim(),
-                      side_b: (document.getElementById("ss-mat-edit-side-b")?.value || "").trim(),
-                      engine: (document.getElementById("ss-mat-edit-engine")?.value || "").trim(),
-                  }
+                    side_a: (document.getElementById("ss-mat-edit-side-a")?.value || "").trim(),
+                    side_b: (document.getElementById("ss-mat-edit-side-b")?.value || "").trim(),
+                    engine: (document.getElementById("ss-mat-edit-engine")?.value || "").trim(),
+                }
                 : {};
+        const ttl_days = asset_kind === "motif" ? Number(document.getElementById("ss-mat-edit-ttl")?.value || 0) : 0;
+        const lifecycle = asset_kind === "motif" && ttl_days > 0 ? "short_term" : "evergreen";
         const emotion_tone = (document.getElementById("ss-mat-edit-tone")?.value || "").trim();
         const tagsRaw = (document.getElementById("ss-mat-edit-tags")?.value || "").trim();
         const summary = (document.getElementById("ss-mat-edit-summary")?.value || "").trim();
@@ -2938,6 +2960,8 @@
                     asset_kind,
                     motif_id,
                     motif_meta,
+                    lifecycle,
+                    ttl_days,
                     material_type: asset_kind === "detail" ? "snippet" : origMaterialType,
                     tags,
                     summary,
@@ -3003,11 +3027,13 @@
         const motif_meta =
             asset_kind === "motif"
                 ? {
-                      side_a: (document.getElementById("ss-mat-form-side-a")?.value || "").trim(),
-                      side_b: (document.getElementById("ss-mat-form-side-b")?.value || "").trim(),
-                      engine: (document.getElementById("ss-mat-form-engine")?.value || "").trim(),
-                  }
+                    side_a: (document.getElementById("ss-mat-form-side-a")?.value || "").trim(),
+                    side_b: (document.getElementById("ss-mat-form-side-b")?.value || "").trim(),
+                    engine: (document.getElementById("ss-mat-form-engine")?.value || "").trim(),
+                }
                 : {};
+        const ttl_days = asset_kind === "motif" ? Number(document.getElementById("ss-mat-form-ttl")?.value || 0) : 0;
+        const lifecycle = asset_kind === "motif" && ttl_days > 0 ? "short_term" : "evergreen";
         const tagsRaw = document.getElementById("ss-mat-form-tags").value.trim();
         const emotion_tone = document.getElementById("ss-mat-form-tone").value.trim();
         const content = document.getElementById("ss-mat-form-content").value.trim();
@@ -3024,6 +3050,8 @@
                     asset_kind,
                     motif_id,
                     motif_meta,
+                    lifecycle,
+                    ttl_days,
                     material_type: asset_kind === "detail" ? "snippet" : "story_seed",
                     tags,
                     emotion_tone,

@@ -72,9 +72,9 @@ BUILTIN_DOMAINS: List[Dict[str, Any]] = [
             },
         ],
         "motif_schema": {
-            "side_a_label": "起手状态",
-            "side_b_label": "关键变化",
-            "engine_label": "情绪落点",
+            "side_a_label": "谁受委屈/卡在哪",
+            "side_b_label": "主角做了什么",
+            "engine_label": "为啥让人看哭/解气",
         },
         "role_labels": {
             "auto_blend": "自由混融（全部要素）",
@@ -430,6 +430,7 @@ _LEGACY_MOTIF_SIDE_A_TRIGGERS = {
     "大家以为",
     "常见错法",
     "嘴上说的",
+    "起手状态",
 }
 
 

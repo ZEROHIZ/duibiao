@@ -18,7 +18,7 @@
         rel="stylesheet">
 
     <!-- Custom Style Sheet -->
-    <link rel="stylesheet" href="style.css?v=20261218_2">
+    <link rel="stylesheet" href="style.css?v=20261224_1">
 
     <!-- GSAP for Smooth Stagger Animations -->
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.2/dist/gsap.min.js"></script>
@@ -701,6 +701,15 @@
                                         <div class="form-group" style="margin-top:0.35rem;">
                                             <label for="ss-mat-form-engine" id="ss-mat-form-engine-label">反转 / 认知引擎</label>
                                             <input type="text" id="ss-mat-form-engine" placeholder="核心信息差或认知落差机制">
+                                        </div>
+                                        <div class="form-group" style="margin-top:0.35rem;">
+                                            <label for="ss-mat-form-ttl">母题有效期（短期到期自动删除）</label>
+                                            <select id="ss-mat-form-ttl">
+                                                <option value="0" selected>🌲 长青树（永久保留）</option>
+                                                <option value="7">⏳ 短期 · 7 天后自动删除</option>
+                                                <option value="14">⏳ 短期 · 14 天后自动删除</option>
+                                                <option value="30">⏳ 短期 · 30 天后自动删除</option>
+                                            </select>
                                         </div>
                                     </div>
                                     <div class="form-group" style="margin-top:0.45rem;">
@@ -3532,7 +3541,7 @@
     <script src="modules/my_accounts.js?v=20261215_2"></script>
     <script src="modules/task_logs.js?v=20261126_2"></script>
     <script src="modules/note_works.js?v=20261214_6"></script>
-    <script src="modules/story_studio.js?v=20261218_2"></script>
+    <script src="modules/story_studio.js?v=20261224_1"></script>
     <script src="modules/prompts_ui.js?v=20261201_1"></script>
     <script src="modules/x_lists.js?v=20261209_3"></script>
     <script src="modules/recommendations.js?v=20261218_1"></script>

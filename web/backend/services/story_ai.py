@@ -1482,7 +1482,7 @@ def organize_material_with_ai(
 正反示例参考（第1轮只抽具体细节，不总结母题）：
 - ❌ 原文只有“离开地球前必看20部电影”没实质内容 -> keep=false, skip_reason="纯引流标题党，没有具体片单和可用干货", details=[]
 - ❌ 原文只是“某某公司发布了XX新模型支持抠图” -> keep=false, skip_reason="纯产品发版快讯，既无故事也无具体实操步骤或数字对比", details=[]
-- ✅ 故事细节反梗概：不拆“开头/中段/结局三段剧透”，只抽：1) 动作巧思：菜店老板收下画纸还认真找真钱，把施舍变体面交易；2) 给台阶原话：“你给我的可以在我这儿买；我找你的，外面也能用”；3) 格局金句：“你不是他儿子，我也不是他爹，他花的钱是他自己花的”。
+- ✅ 故事细节反梗概（必须抽具体弹药，不要写开头/中段/结局剧透）：1) 旧东西：磨毛的羽绒服袖口和穿了好几年的旧鞋；2) 刺耳原话：“这是哪家的保姆吧？”；3) 退缩原话：“你自己去吧，妈就不过去了，给你丢人。”；4) 翻盘动作：“那就让他们看着，我背的是我妈。”
 - ✅ 细节去术语 ❌ 1091元克价破千的心理锚点 -> ✅ 金饰涨到1091元一克，买三金贵出几千块
 
 待评估与抽细节的完整语料：
@@ -1601,8 +1601,27 @@ def organize_material_with_ai(
             else ""
         )
 
+        eff_track = str((effective_dom_pack or {}).get("track") or ("story" if eff_dom_id == "story" else "talk")).strip().lower()
+        if eff_track == "story":
+            motif_examples_block = """- ✅ 仅具体工具版本参数 / 单条台词碎片（撑不起 5 个不同标题） -> decision="detail_only", existing_motif_id=0, motif=null
+- ✅ 库里已有等价母题（换了近义词也算） -> decision="attach_existing", existing_motif_id=<已有ID>, motif=null
+- ✅ 故事长青母题（lifecycle="evergreen", ttl_days=0）：title="怕给你丢人想往后躲，你偏当众把他捧起来"，side_a="在大家都体面的场合被人看不起，自己也怕连累对方丢脸，想偷偷走开"，side_b="不跟嘴碎的人吵架，直接当着所有人面做件显眼的事认下他"，engine="这件事正好还了对方当年为他做过的同款情分，所以一下看哭"，content="照着写凑齐4样：1) 大家都光鲜的场合+旁人一句看不起；2) 一件旧东西+一句“我自己去别给你丢人”；3) 主角不怼人，当众做个显眼动作认下他；4) 提一嘴当年对方也这么对自己（别当众卖惨或教育旁人，只轻描淡写提一个具体动作，留给观众和旁人自己反应）。可换：婚礼接爸、领奖请老师上台、聚会拉老友坐主位。"
+- ✅ 故事治愈母题（lifecycle="evergreen", ttl_days=0）：title="快撑不住时，被身边平常小事悄悄接住"，side_a="一个人硬扛着委屈快崩溃，不好意思开口求人"，side_b="身边人没讲大道理，只是顺手留了碗热饭或拉他坐下"，engine="全程不用坏人，就靠这点不声张的好让人看哭"，content="照着写凑齐3样：1) 主角忍着累或委屈；2) 一个不起眼的小照顾；3) 当场卸下防备的小动作。可换：加班回家、异地生病、刚被辞退。" """
+            motif_content_hint = "90~150字真大白话，按“照着写凑齐几样：1)... 2)... 3)... 4)...（别当众卖惨或教育旁人）”写给没看过原文的人看，最后给 3 个能直接换的新场景"
+        else:
+            motif_examples_block = """- ❌ 把单条观点/标题当母题（错误）：`别靠嘴反复叮嘱，把规矩写进流程卡住`、`榜单第一名可能是刷出来的假货`（只能拍 1 条，不是母题！）
+- ❌ 拿空泛分类词当母题（错误）：`避坑打假`、`干货教程`、`商业拆解`
+- ✅ 仅某个软件按钮步骤 / 一次性行情数字 -> decision="detail_only", existing_motif_id=0, motif=null
+- ✅ 库里已有等价母题（换了近义词也算） -> decision="attach_existing", existing_motif_id=<已有ID>, motif=null
+- ✅ 行业长青母题（lifecycle="evergreen", ttl_days=0）：
+  - 生活示例：title="过年总被问对象" / "过年总被问成绩"（每年都能反复拍 10 条不同标题！）
+  - 商业示例：title="看起来排第一或很火的东西，到底是不是刷出来的"，side_a="大家看到排第一、下载多、标着安全，就觉得靠谱直接信"，side_b="用真例子或 3 步自查法戳破刷量和水分"，engine="帮普通人省钱避坑，今年拍AI榜、明年拍餐厅榜、后年拍家电榜都有人看"，content="照着拍凑齐3样：1) 大家最爱信的榜单/认证/排队现象；2) 1个翻车或刷量真例子；3) 普通人1分钟照抄的验真办法。可换：AI插件榜、网红餐厅榜、家电数码评测榜。"
+  - AI效率示例：title="别反复叮嘱AI，怎么让它一次干对"，lifecycle="evergreen", ttl_days=0
+- ✅ 短期热点母题（lifecycle="short_term", ttl_days=7/14/30）：title="某新功能刚上线，普通人到底值不值得冲"，ttl_days=14（这半个月能拍好几条不同角度，过期自动删除）"""
+            motif_content_hint = "90~150字真大白话，按“照着拍凑齐3样：1) 大家最常信/最常踩的坑；2) 真例子或对比；3) 普通人照抄的几步做法；可换哪3个行业或工具再拍”来写，确保下面能一口气写出5个不同标题"
+
         round2_sys = get_prompt("story_classify_motif_route", DEFAULT_CLASSIFY_MOTIF_ROUTE_PROMPT)
-        round2_user = f"""已判定所属大类：【{eff_dom_name}】（{eff_dom_id}）
+        round2_user = f"""已判定所属大类：【{eff_dom_name}】（{eff_dom_id}｜轨道：{eff_track}）
 可选驱动标签：[{' / '.join(eff_ctx.get('drive_tags') or [])}]{eff_guidelines}
 
 【第 1 轮提炼结果】
@@ -1613,32 +1632,32 @@ def organize_material_with_ai(
 【原文本参考片段】
 {raw_text.strip()[:1500]}
 
-【库里已有母题清单（同类套路优先挂进已有 ID，不要重复建母题）】
+【库里已有母题清单（只要核心意思相同，哪怕换了近义词也必须返回 attach_existing，严禁新建双胞胎！）】
 {motif_lines}
 
-母题脱壳与分流示例：
-- ✅ 仅具体工具版本参数 / 当天行情价（会过期，不建母题） -> decision="detail_only", existing_motif_id=0, motif=null
-- ✅ 库里已有等价套路 -> decision="attach_existing", existing_motif_id=<已有ID>, motif=null
-- ✅ 故事母题彻底脱壳（含对立/温暖）：title="善意串通：把施舍伪装成体面交易"，side_a="坚持按体面规矩办事、绝不肯白拿施舍的执念方"，side_b="看穿真相但不戳破，暗中配合把假戏演成真交易的好心人"，engine="第三者不知情跳出来质疑占便宜，反手揭开对方已默默配合很久"，content="适合养老记忆衰退、贫困助学、职场护短等3个以上题材，靠一个合理动作替弱者守住尊严。"
-- ✅ 无对立治愈/蜕变型母题：title="快撑不住时，被身边平常小事悄悄接住"，side_a="主角独自硬扛压力快崩溃，忍着不开口求助"，side_b="亲友/陌生人没讲大道理，顺手用一顿饭或留一把椅子替他撑腰"，engine="全程无需坏人，靠不声张的体贴让观众看哭"，content="适合独居打工人、跨代际温情、邻里互助题材，不靠吵架照样催泪。"
+母题检验标准与示例（问一句：“它下面能不能一口气写出 5 个不同标题？”）：
+{motif_examples_block}
 
 请严格返回合法 JSON：
 {{
   "decision": "detail_only | attach_existing | new_motif",
   "existing_motif_id": 0,
   "motif": {{
-    "title": "8~18字彻底脱壳、3年不过期的大白话通用套路名（绝不出现具体人名/职业/道具/软件版本号）",
+    "title": "6~18字真大白话行业母题名（能长出5个不同标题的树干，不是单条观点句，也不要空泛分类词）",
     "drive_tag": "从【{eff_ctx['drive_tags_str']}】选1个最贴切的",
-    "summary": "25字以内脱壳版一句话核心（同样严禁出现具体人名道具版本号）",
-    "content": "80字以内，用大白话写清起手、变化和能直接套写哪 3 个别的新场景（支持治愈/蜕变/揭秘/对立任一，严禁复述原片剧情）",
+    "lifecycle": "evergreen 或 short_term",
+    "ttl_days": 0,
+    "summary": "25字以内真大白话一句话说清这个母题（不要写死原片人名/单个软件版本）",
+    "content": "{motif_content_hint}",
     "tags": ["1~2个短标签"],
     "motif_meta": {{
-      "side_a": "{eff_ms['side_a_label']}（25字以内脱壳版通用描述，严禁原片人名道具）",
-      "side_b": "{eff_ms['side_b_label']}（25字以内脱壳版通用描述，严禁原片人名道具）",
-      "engine": "{eff_ms['engine_label']}（25字以内脱壳版情感或价值落点，严禁硬编反派）"
+      "side_a": "{eff_ms['side_a_label']}（25字以内大白话）",
+      "side_b": "{eff_ms['side_b_label']}（25字以内大白话）",
+      "engine": "{eff_ms['engine_label']}（25字以内大白话，说清为啥能反复火）"
     }}
   }}
-}}"""
+}}
+注意：若 lifecycle="evergreen"，ttl_days 固定填 0；若 lifecycle="short_term"，ttl_days 只能从 7 / 14 / 30 里选一个（到期系统自动删除）。"""
 
         raw_r2 = _run_llm(engine, cfg, round2_sys, round2_user, expect_json=True, model_override=model_override)
         parsed_r2 = _extract_json_block(raw_r2) if isinstance(raw_r2, str) else {}
@@ -1668,11 +1687,24 @@ def organize_material_with_ai(
             if isinstance(m_tags, str):
                 m_tags = [x.strip() for x in re.split(r"[,，、/\s]+", m_tags) if x.strip()]
             motif_drive = _pick_drive_tag(raw_motif.get("drive_tag"), drive_tag, eff_ctx)
+            raw_lc = str(raw_motif.get("lifecycle") or "evergreen").strip().lower()
+            try:
+                raw_ttl = int(raw_motif.get("ttl_days") or 0)
+            except Exception:
+                raw_ttl = 0
+            if raw_lc == "short_term" or raw_ttl > 0:
+                norm_lc = "short_term"
+                norm_ttl = min((7, 14, 30), key=lambda d: (abs(d - (raw_ttl or 14)), d))
+            else:
+                norm_lc = "evergreen"
+                norm_ttl = 0
             motif_obj = {
                 "title": str(raw_motif.get("title") or "").strip(),
                 "domain": eff_dom_id,
                 "drive_tag": motif_drive,
                 "asset_kind": "motif",
+                "lifecycle": norm_lc,
+                "ttl_days": norm_ttl,
                 "material_type": "story_seed",
                 "granularity": "story_seed",
                 "tags": [str(x).strip() for x in m_tags if str(x).strip()][:2] or [eff_dom_name],

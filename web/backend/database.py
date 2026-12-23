@@ -426,8 +426,15 @@ def init_db():
         cursor.execute("ALTER TABLE story_materials ADD COLUMN motif_id INTEGER DEFAULT 0;")
     if "motif_meta_json" not in mat_cols:
         cursor.execute("ALTER TABLE story_materials ADD COLUMN motif_meta_json TEXT DEFAULT '{}';")
+    if "lifecycle" not in mat_cols:
+        cursor.execute("ALTER TABLE story_materials ADD COLUMN lifecycle TEXT DEFAULT 'evergreen';")
+    if "ttl_days" not in mat_cols:
+        cursor.execute("ALTER TABLE story_materials ADD COLUMN ttl_days INTEGER DEFAULT 0;")
+    if "expires_at" not in mat_cols:
+        cursor.execute("ALTER TABLE story_materials ADD COLUMN expires_at TEXT DEFAULT '';")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_materials_domain_kind ON story_materials(domain, asset_kind, updated_at DESC);")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_materials_motif_id ON story_materials(motif_id);")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_story_materials_expires ON story_materials(lifecycle, expires_at);")
 
     cursor.execute("PRAGMA table_info(story_fusions)")
     fusion_cols = [col[1] for col in cursor.fetchall()]
