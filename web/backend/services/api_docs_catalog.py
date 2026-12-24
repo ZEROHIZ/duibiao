@@ -657,12 +657,25 @@ API_DOCS_CATALOG: List[Dict[str, Any]] = [
         "id": "bloggers",
         "num": 6,
         "title": "6. 对标博主大盘与快捷录入",
-        "badge": "对标监控 · 22 个接口",
+        "badge": "对标监控 · 26 个接口",
         "subtitle": "对标账号增删改、Apple 快捷指令分享链接秒录入、爆款笔记拉取、创作指南 `SKILL.md` 查询与爬虫触发。",
         "endpoint_grid": [
             {"method": "GET", "path": "/api/bloggers", "desc": "获取全部对标博主及其作品数、转评赞均值与最新笔记摘要"},
-            {"method": "POST", "path": "/api/bloggers", "desc": "录入新对标博主（支持顺序填满自动分流得到知识库）"},
-            {"method": "POST", "path": "/api/bloggers/shortcut", "desc": "iOS 快捷指令 / 剪贴板分享口令自动提取 URL 并建档", "detail_id": "blog-shortcut"},
+            {"method": "POST", "path": "/api/bloggers", "desc": "录入新对标博主/主页链接（支持抖音/小红书/B站分享口令与自动分流得到知识库）"},
+            {"method": "POST", "path": "/api/bloggers/shortcut", "desc": "快捷指令 · 仅收录单条抖音视频入灵感库（支持中文多选 mode：好开头/好故事/好创意/好选题/仅收藏）", "detail_id": "blog-shortcut"},
+            {"method": "POST", "path": "/api/inbox/detect-link", "desc": "识别分享文本是单条视频还是博主主页"},
+            {"method": "GET", "path": "/api/inbox/items", "desc": "查询单条灵感库（支持 kind / tag / q 筛选与全部手打标签汇总）", "detail_id": "inbox-items"},
+            {"method": "POST", "path": "/api/inbox/clip", "desc": "单条抖音视频入库并直接下载原视频（仅勾好开头时自动切前 15 秒）"},
+            {"method": "PATCH", "path": "/api/inbox/items/{note_id}", "desc": "修改单条灵感视频的多选类型（inbox_kinds）、手打标签或备注"},
+            {"method": "POST", "path": "/api/inbox/items/{note_id}/analyze", "desc": "后台异步执行前15秒开头/完整故事/剪辑脑洞拆解"},
+            {"method": "POST", "path": "/api/inbox/items/{note_id}/push-topic", "desc": "仅限含「好选题」的条目：结合目标选题库及其绑定对标账号 AI 改写并推入选题库", "detail_id": "inbox-push-topic"},
+            {"method": "POST", "path": "/api/notes/{note_id}/transcribe", "desc": "手动触发任意单条视频语音转录（不受博主 is_transcribe=0 限制，自动走本地或 Kaggle GPU）"},
+            {"method": "POST", "path": "/api/transcribe/kaggle/test", "desc": "测试 Kaggle KGAT Token 连通性、自动识别用户名及检查 Whisper 模型缓存状态"},
+            {"method": "POST", "path": "/api/transcribe/kaggle/init-cache", "desc": "在 Kaggle CPU 容器一次性构建私有 faster-whisper 模型缓存（不耗 GPU 额度）"},
+            {"method": "GET", "path": "/api/inbox/jobs/{job_id}", "desc": "轮询单条灵感拆解或改写推入任务进度"},
+            {"method": "POST", "path": "/api/inbox/items/{note_id}/save-to-details", "desc": "将开头或创意拆解结果转存进细节库"},
+            {"method": "POST", "path": "/api/inbox/items/{note_id}/follow-author", "desc": "顺手一键关注原作者转正为长期对标博主"},
+            {"method": "DELETE", "path": "/api/inbox/items/{note_id}", "desc": "删除单条灵感视频并清理本地 MP4 文件"},
             {"method": "DELETE", "path": "/api/bloggers/{blogger_id}", "desc": "删除对标博主及相关本地缓存"},
             {"method": "PUT", "path": "/api/bloggers/{blogger_id}/category", "desc": "修改博主分类（另有 /name, /home_url, /platform, /is_transcribe, /biji_url）"},
             {"method": "GET", "path": "/api/bloggers/{name}/notes", "desc": "获取指定博主的爆款作品列表（支持排序与逐字稿/AI摘要）", "detail_id": "blog-notes"},
@@ -674,26 +687,83 @@ API_DOCS_CATALOG: List[Dict[str, Any]] = [
         "endpoints": [
             {
                 "id": "blog-shortcut",
-                "title": "快捷指令 / 分享口令一键录入博主",
+                "title": "快捷指令 · 收录单条抖音视频（独立接口）",
                 "method": "POST",
                 "path": "/api/bloggers/shortcut",
-                "summary": "从抖音/小红书分享整段口令中正则提取 `http(s)` 主页链接；留空 `name` 时自动用短链生成临时名并在首次爬取时回填真实昵称。",
+                "summary": "仅用于收录**单条抖音视频**入「单条灵感库」（与 `POST /api/inbox/clip` 等价；录入对标博主/主页链接请使用 `POST /api/bloggers`，传主页链接本接口会返回 400）。`auto_analyze=false` 默认仅存链接、元数据、标签与备注，不下载不转录不拆解；`auto_analyze=true` 直接下载原视频（`mode=好开头` 自动 FFmpeg 切前 15 秒并删原大文件），不走 Whisper 转录，直接后台看关键帧字幕拆解。",
                 "params": [
-                    {"name": "text", "in": "Body", "type": "string", "required": "是", "desc": "直接粘贴的平台分享口令或主页链接"},
-                    {"name": "name", "in": "Body", "type": "string", "required": "否", "desc": "博主昵称，留空由爬虫自动回填"},
+                    {"name": "text", "in": "Body", "type": "string", "required": "是", "desc": "直接粘贴的抖音单条视频分享口令或 `/video/` 链接"},
+                    {"name": "mode", "in": "Body", "type": "string|array", "required": "否", "desc": "单条视频分类（**支持多选**，逗号分隔字符串或数组）：`好开头`（hook，单独选时下载切前 15 秒）| `好故事`（story，全片）| `好创意`（idea，全片）| `好选题`（topic，解锁改写推入选题库）| `仅收藏`（默认，inbox）"},
+                    {"name": "tags", "in": "Body", "type": "string|array", "required": "否", "desc": "手打分类标签（支持中文逗号/顿号/空格分隔，如 `婆媳,神转场`）"},
+                    {"name": "note", "in": "Body", "type": "string", "required": "否", "desc": "可选备注（如“开头摔碗特写很绝”）"},
+                    {"name": "auto_analyze", "in": "Body", "type": "boolean|string", "required": "否", "desc": "默认 `false`（仅保存元数据/标签/备注，不下载视频、不转录、不拆解）；传 `true` 或 `自动分析` 直接下载原视频并由 AI 看关键帧字幕拆解（不走语音转录）"},
                 ],
                 "request_example": """{
-  "name": "",
-  "text": "8- 长按复制此条消息，打开抖音搜索 https://v.douyin.com/eumOKrzcYh8/"
+  "text": "8- 长按复制此条消息，打开抖音搜索 https://v.douyin.com/xxxxx/",
+  "mode": ["好开头", "好选题"],
+  "tags": "婆媳,神转场",
+  "note": "开头摔碗特写很抓人",
+  "auto_analyze": false
 }""",
                 "response_example": """{
   "status": "success",
-  "message": "博主录入成功",
+  "type": "video",
+  "message": "单条视频已收藏（好开头）",
   "data": {
-    "id": 179,
-    "name": "未命名_eumOKrzcYh8",
-    "home_url": "https://v.douyin.com/eumOKrzcYh8/"
+    "id": "7512345678901234567",
+    "inbox_kind": "hook",
+    "inbox_kind_label": "好开头",
+    "inbox_kinds": ["hook", "topic"],
+    "inbox_kind_labels": ["好开头", "好选题"],
+    "has_topic_kind": true,
+    "custom_tags": ["婆媳", "神转场"],
+    "local_video_path": "",
+    "duration_sec": 45
   }
+}""",
+            },
+            {
+                "id": "inbox-items",
+                "title": "查询单条灵感库列表与手打标签汇总",
+                "method": "GET",
+                "path": "/api/inbox/items",
+                "summary": "按固定类型（好开头/好故事/好创意/仅收藏）、自定义手打标签及关键词筛选单条视频，同时返回各类型计数与去重标签清单。",
+                "params": [
+                    {"name": "kind", "in": "Query", "type": "string", "required": "否", "desc": "`all`（默认）| `hook` | `story` | `idea` | `topic` | `inbox`（也支持中文）"},
+                    {"name": "tag", "in": "Query", "type": "string", "required": "否", "desc": "按单个手打标签精确筛选"},
+                    {"name": "q", "in": "Query", "type": "string", "required": "否", "desc": "搜索标题、备注、作者、标签、逐字稿或拆解内容"},
+                ],
+                "request_example": 'curl "{BASE_URL}/api/inbox/items?kind=hook&tag=%E5%A9%86%E5%AA%B3"',
+                "response_example": """{
+  "status": "success",
+  "data": {
+    "items": [],
+    "counts": {"all": 3, "hook": 1, "story": 1, "idea": 1, "topic": 1, "inbox": 0},
+    "all_tags": [{"tag": "婆媳", "count": 2}]
+  }
+}""",
+            },
+            {
+                "id": "inbox-push-topic",
+                "title": "将「好选题」灵感结合对标账号 AI 改写并推入选题库",
+                "method": "POST",
+                "path": "/api/inbox/items/{note_id}/push-topic",
+                "summary": "仅允许 `inbox_kinds` 包含 `topic`（好选题）的条目调用（否则返回 400）。后台异步读取目标选题库（`my_accounts`）定位及已绑定对标博主（`SKILL.md` + 高赞标题），清洗原视频 `#话题` 噪声后用 LLM 改写成原生 6 维新选题卡写入 `my_account_topics`，并把推入记录写入 `inbox_analysis_json.pushed_topics`。通过 `GET /api/inbox/jobs/{job_id}` 轮询结果。",
+                "params": [
+                    {"name": "note_id", "in": "Path", "type": "string", "required": "是", "desc": "单条灵感视频 ID"},
+                    {"name": "account_id", "in": "Body", "type": "integer", "required": "是", "desc": "目标选题库 ID（来自 `GET /api/my-accounts`）"},
+                    {"name": "extra_angle", "in": "Body", "type": "string", "required": "否", "desc": "本次额外切入角度补充"},
+                    {"name": "engine", "in": "Body", "type": "string", "required": "否", "desc": "LLM 引擎，默认 `auto`"},
+                    {"name": "model", "in": "Body", "type": "string", "required": "否", "desc": "指定模型名称（可选）"},
+                ],
+                "request_example": """{
+  "account_id": 2,
+  "extra_angle": "聚焦普通打工人避坑视角"
+}""",
+                "response_example": """{
+  "status": "success",
+  "job_id": "ptp_a1b2c3d4e5",
+  "account_name": "商业财经主号"
 }""",
             },
             {

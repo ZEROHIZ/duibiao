@@ -901,6 +901,7 @@ def build_recommendations(
             FROM blogger_notes n
             JOIN bloggers b ON n.blogger_id = b.id
             WHERE n.blogger_id IN ({ph})
+              AND COALESCE(b.platform, '') != 'inbox'
             ORDER BY COALESCE(n.likes, 0) DESC
             LIMIT 300
             """,
@@ -917,6 +918,7 @@ def build_recommendations(
                    COALESCE(b.category, '') AS blogger_category, COALESCE(b.platform, 'douyin') AS platform
             FROM blogger_notes n
             JOIN bloggers b ON n.blogger_id = b.id
+            WHERE COALESCE(b.platform, '') != 'inbox'
             ORDER BY COALESCE(n.likes, 0) DESC
             LIMIT 300
             """

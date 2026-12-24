@@ -18,7 +18,7 @@
         rel="stylesheet">
 
     <!-- Custom Style Sheet -->
-    <link rel="stylesheet" href="style.css?v=20261224_1">
+    <link rel="stylesheet" href="style.css?v=20261224_9">
 
     <!-- GSAP for Smooth Stagger Animations -->
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.2/dist/gsap.min.js"></script>
@@ -904,6 +904,7 @@
                         <div class="detail-inner-tabs" style="margin-bottom: 2rem;">
                             <button class="inner-tab active" id="subtab-bloggers-list">博主监控管理</button>
                             <button class="inner-tab" id="subtab-notes-timeline">最新作品流总览</button>
+                            <button class="inner-tab" id="subtab-inbox-clips">单条灵感库</button>
                         </div>
                     </div>
 
@@ -1043,6 +1044,11 @@
                                 </tbody>
                             </table>
                         </div>
+                    </div>
+
+                    <!-- Subview 3: Single-Video Inbox Clips View -->
+                    <div id="blogger-inbox-view" class="subview">
+                        <div id="inbox-clips-root"></div>
                     </div>
 
                     <!-- Blogger Detail Distillation View -->
@@ -1736,13 +1742,31 @@
                                         style="color: var(--accent-primary);" title="删除当前选题库">🗑️</button>
                                 </div>
 
-                                <!-- 1 行可选方向/红线补充 -->
+                                <!-- 1 行可选方向/红线补充 + 极简/完整档案模式切换 -->
                                 <div class="my-acc-direction-row">
                                     <label for="my-acc-input-direction"
                                         style="font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700; color: var(--ink-secondary); white-space: nowrap;">📌
                                         方向/红线：</label>
                                     <input type="text" id="my-acc-input-direction"
                                         placeholder="1行补充（强烈建议填）：例如“给攒了10~30万想开店的打工转型者看，帮他们算清房租/加盟避坑账，绝不讲暴富玄学”" />
+                                    <div class="my-acc-profile-switch" role="group" aria-label="定位模式切换">
+                                        <button type="button" class="my-acc-mode-tab active" data-profile-mode="simple">极简</button>
+                                        <button type="button" class="my-acc-mode-tab" data-profile-mode="full">完整档案</button>
+                                    </div>
+                                </div>
+
+                                <!-- 可选展开：完整 19 维账号定位档案 & AI 反推 -->
+                                <div id="my-acc-profile-panel" class="my-acc-profile-panel" style="display:none;">
+                                    <div class="my-acc-profile-panel-head">
+                                        <span class="my-acc-profile-panel-hint">完整档案会按 L1/L2/L3 注入选题与成稿（点上方「保存」生效）</span>
+                                        <div class="my-acc-profile-panel-ops">
+                                            <span id="my-acc-profile-count" class="my-acc-profile-count">已填 0/19</span>
+                                            <button type="button" id="btn-my-acc-ai-draft" class="btn-primary my-acc-ai-draft-btn">✨ AI 反推定位</button>
+                                            <button type="button" id="btn-my-acc-clear-profile" class="btn-text" style="font-size:0.74rem;">清空档案</button>
+                                        </div>
+                                    </div>
+                                    <div id="my-acc-profile-feedback" class="my-acc-profile-feedback" style="display:none;"></div>
+                                    <div id="my-acc-profile-fields" class="my-acc-profile-fields"></div>
                                 </div>
 
                                 <!-- 永远可见的对标源条 -->
@@ -2454,15 +2478,47 @@
                                 <div class="settings-field-item">
                                     <label for="setting-enable-transcribe">后台语音转录服务 (TRANSCRIBER)</label>
                                     <select id="setting-enable-transcribe" required>
-                                        <option value="true">开启自动转录 (自动扫描数据库并调用 WHISPER 转录视频)</option>
-                                        <option value="false">关闭自动转录 (停止扫描转录服务)</option>
+                                        <option value="true">开启自动转录 (标为「好选题」及手动单条转录自动运行)</option>
+                                        <option value="false">关闭自动转录 (停止自动队列，仅保留手动单条转录)</option>
                                     </select>
                                 </div>
 
                                 <div class="settings-field-item">
+                                    <label for="setting-transcribe-provider">转录执行引擎 (PROVIDER)</label>
+                                    <select id="setting-transcribe-provider">
+                                        <option value="local">本地 Whisper API（局域网 / 本机服务）</option>
+                                        <option value="kaggle">云端 Kaggle GPU（T4 免费额度，批处理用完即消）</option>
+                                    </select>
+                                </div>
+
+                                <div id="setting-whisper-local-group" class="settings-field-item">
                                     <label for="setting-whisper-url">WHISPER API 接口地址</label>
                                     <input type="url" id="setting-whisper-url"
-                                        placeholder="http://192.168.110.30:7211/transcribe" required>
+                                        placeholder="http://192.168.110.30:7211/transcribe">
+                                </div>
+
+                                <div id="setting-whisper-kaggle-group" class="settings-kaggle-box" style="display:none;">
+                                    <div class="settings-two-col">
+                                        <div class="settings-field-item">
+                                            <label for="setting-kaggle-token">KAGGLE API TOKEN（仅存本地 config.json）</label>
+                                            <input type="password" id="setting-kaggle-token" placeholder="KGAT_...">
+                                        </div>
+                                        <div class="settings-field-item">
+                                            <label for="setting-kaggle-username">KAGGLE 用户名（留空自动识别）</label>
+                                            <input type="text" id="setting-kaggle-username" placeholder="留空自动识别">
+                                        </div>
+                                    </div>
+                                    <div class="settings-kaggle-ops">
+                                        <div class="settings-field-item" style="max-width: 180px;">
+                                            <label for="setting-kaggle-batch-wait">攒批等待秒数</label>
+                                            <input type="number" id="setting-kaggle-batch-wait" min="0" max="120" value="25">
+                                        </div>
+                                        <div class="settings-kaggle-btns">
+                                            <button type="button" id="btn-test-kaggle" class="btn-outline-flat">测试连接</button>
+                                            <button type="button" id="btn-init-kaggle-cache" class="btn-outline-flat">预热模型缓存</button>
+                                        </div>
+                                    </div>
+                                    <div id="kaggle-test-status" class="settings-kaggle-status">提示：本机 FFmpeg 抽超轻 MP3 后上传至私有临时脚本，T4 转录完立即 os._exit(0) 停表销毁；预热缓存一次后无需重复下载模型。</div>
                                 </div>
 
                                 <div class="settings-two-col">
@@ -3534,19 +3590,77 @@
         </div>
     </div>
 
+    <!-- Global Quick Feed Modal (reuse native ss-modal-backdrop for centered overlay) -->
+    <div id="modal-quick-feed" class="ss-modal-backdrop" style="display:none;">
+        <div class="ss-modal-card qf-modal-content">
+            <div class="ss-modal-head">
+                <div>
+                    <h3 class="aside-title" style="margin:0;">⚡ 快捷投喂</h3>
+                    <p class="qf-subtitle">贴入抖音分享口令或链接，自动识别「单条视频」或「博主主页」</p>
+                </div>
+                <button type="button" id="qf-btn-close" class="btn-text qf-close-btn">✕</button>
+            </div>
+            <form id="qf-form" class="editorial-form">
+                <div class="form-group">
+                    <label for="qf-input-text">分享文案 / 链接</label>
+                    <textarea id="qf-input-text" rows="3" placeholder="直接粘贴抖音分享口令、短链 v.douyin.com 或博主主页链接..." required></textarea>
+                    <div id="qf-detect-badge" class="qf-detect-badge">粘贴链接或分享口令后自动识别</div>
+                </div>
+
+                <div id="qf-video-fields">
+                    <div class="form-group">
+                        <label>投喂类型（可多选；快捷指令 mode 支持中文或数组：好开头 / 好故事 / 好创意 / 好选题）</label>
+                        <div class="qf-mode-group">
+                            <button type="button" class="qf-mode-pill active" data-qf-mode="好开头">⚡ 好开头<small>自动切前15秒</small></button>
+                            <button type="button" class="qf-mode-pill" data-qf-mode="好故事">🎬 好故事<small>下载全片拉片</small></button>
+                            <button type="button" class="qf-mode-pill" data-qf-mode="好创意">💡 好创意<small>拆剪辑与脑洞</small></button>
+                            <button type="button" class="qf-mode-pill" data-qf-mode="好选题">🎯 好选题<small>改写推选题库</small></button>
+                            <button type="button" class="qf-mode-pill" data-qf-mode="仅收藏">📌 仅收藏<small>先存链接备选</small></button>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="qf-tags-input">自定义分类标签（手打，逗号/空格分隔）</label>
+                        <input type="text" id="qf-tags-input" placeholder="如：婆媳、AI短片、神转场">
+                        <div id="qf-history-tags" class="qf-history-tags"></div>
+                    </div>
+                    <div class="form-group">
+                        <label for="qf-note-input">备注（可选，记一句为啥存它）</label>
+                        <input type="text" id="qf-note-input" placeholder="如：开头摔碗特写太抓人">
+                    </div>
+                    <label class="qf-checkbox-row">
+                        <input type="checkbox" id="qf-auto-analyze">
+                        <span>下载原视频并自动 AI 拆解（看画面字幕直接拆，不勾则仅保存链接与标签）</span>
+                    </label>
+                </div>
+
+                <div id="qf-blogger-fields" style="display:none;">
+                    <div class="form-group">
+                        <label for="qf-blogger-name">博主昵称（可选，留空自动解析）</label>
+                        <input type="text" id="qf-blogger-name" placeholder="留空将自动从链接识别">
+                    </div>
+                </div>
+
+                <div class="qf-submit-row">
+                    <button type="submit" id="qf-btn-submit" class="btn-primary">立即投喂</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <!-- Modular UI Logic Scripts -->
     <script src="modules/explore.js?v=20261126_2"></script>
     <script src="modules/settings_ui.js?v=20261126_2"></script>
     <script src="modules/trending.js?v=20261215_2"></script>
-    <script src="modules/my_accounts.js?v=20261215_2"></script>
+    <script src="modules/my_accounts.js?v=20261224_8"></script>
     <script src="modules/task_logs.js?v=20261126_2"></script>
-    <script src="modules/note_works.js?v=20261214_6"></script>
+    <script src="modules/note_works.js?v=20261224_9"></script>
     <script src="modules/story_studio.js?v=20261224_1"></script>
     <script src="modules/prompts_ui.js?v=20261201_1"></script>
     <script src="modules/x_lists.js?v=20261209_3"></script>
     <script src="modules/recommendations.js?v=20261218_1"></script>
     <script src="modules/api_docs.js?v=20261217_1"></script>
-    <script src="app.js?v=20261217_1"></script>
+    <script src="modules/inbox_clips.js?v=20261224_9"></script>
+    <script src="app.js?v=20261224_9"></script>
 </body>
 
 </html>

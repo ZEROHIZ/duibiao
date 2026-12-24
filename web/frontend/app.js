@@ -26,7 +26,7 @@ document.addEventListener("DOMContentLoaded", () => {
 function initTheme() {
     const savedTheme = localStorage.getItem("theme");
     const systemPrefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-    
+
     if (savedTheme === "dark" || (!savedTheme && systemPrefersDark)) {
         document.documentElement.setAttribute("data-theme", "dark");
         document.getElementById("theme-toggle").innerText = "LIGHT MODE";
@@ -39,7 +39,7 @@ function initTheme() {
 function toggleTheme() {
     const currentTheme = document.documentElement.getAttribute("data-theme");
     const toggleBtn = document.getElementById("theme-toggle");
-    
+
     if (currentTheme === "dark") {
         document.documentElement.setAttribute("data-theme", "light");
         localStorage.setItem("theme", "light");
@@ -49,7 +49,7 @@ function toggleTheme() {
         localStorage.setItem("theme", "dark");
         toggleBtn.innerText = "LIGHT MODE";
     }
-    
+
     // 如果博主图表已渲染，在主题切换后重新渲染以配合文字颜色
     if (activeBloggerName) {
         refreshCategoryChartTheme();
@@ -440,13 +440,13 @@ function setupEventListeners() {
                     b.style.background = "transparent";
                     b.style.color = "var(--ink-primary)";
                 });
-                
+
                 e.target.classList.add("active");
                 e.target.style.background = "var(--ink-primary)";
                 e.target.style.color = "var(--bg-primary)";
-                
+
                 const modeVal = e.target.getAttribute("data-mode-val");
-                
+
                 if (activeBloggerName) {
                     loadMarkdownFile(activeBloggerName, targetType, modeVal);
                 }
@@ -462,12 +462,12 @@ function setupEventListeners() {
                 showToast("未选定当前激活的博主！", "error");
                 return;
             }
-            
+
             const maxVideosInput = document.getElementById("detail-max-videos");
             const maxVideos = maxVideosInput ? parseInt(maxVideosInput.value) : 5;
-            
+
             showToast(`已开始将博主“${activeBloggerName}”的同步任务(抓取 ${maxVideos} 条)提交至后台队列...`, "info");
-            
+
             // 请求后端开始同步，传递 max_videos 覆盖参数
             fetch(`${API_BASE}/api/crawl/run?blogger=${encodeURIComponent(activeBloggerName)}&max_videos=${maxVideos}`, { method: "POST" })
                 .then(res => res.json())
@@ -522,22 +522,22 @@ function setupEventListeners() {
     if (settingsForm) {
         settingsForm.addEventListener("submit", handleSystemSettingsSubmit);
     }
-    
+
     const btnSyncAll = document.getElementById("btn-sync-all");
     if (btnSyncAll) {
         btnSyncAll.addEventListener("click", handleSyncAllClick);
     }
-    
+
     const btnCancelAllQueued = document.getElementById("btn-cancel-all-queued");
     if (btnCancelAllQueued) {
         btnCancelAllQueued.addEventListener("click", handleCancelAllQueuedClick);
     }
-    
+
     const btnTranscribeNow = document.getElementById("btn-transcribe-now");
     if (btnTranscribeNow) {
         btnTranscribeNow.addEventListener("click", handleTranscribeNowClick);
     }
-    
+
     const btnTestFeishu = document.getElementById("btn-test-feishu");
     if (btnTestFeishu) {
         btnTestFeishu.addEventListener("click", handleTestFeishuClick);
@@ -728,7 +728,7 @@ function setupEventListeners() {
     const selectGoogleModel = document.getElementById("select-google-model");
     const inputGoogleModelCustom = document.getElementById("input-google-model-custom");
     const btnSaveGoogleModel = document.getElementById("btn-save-google-model");
-    
+
     if (selectGoogleModel && inputGoogleModelCustom) {
         selectGoogleModel.addEventListener("change", (e) => {
             if (e.target.value === "custom") {
@@ -801,7 +801,7 @@ function setupEventListeners() {
     const inputOpenaiModelCustom = document.getElementById("input-openai-model-custom");
     const btnSaveOpenaiModel = document.getElementById("btn-save-openai-model");
     const btnFetchOpenaiModels = document.getElementById("btn-fetch-openai-models");
-    
+
     if (btnFetchOpenaiModels) {
         btnFetchOpenaiModels.addEventListener("click", async () => {
             btnFetchOpenaiModels.disabled = true;
@@ -827,7 +827,7 @@ function setupEventListeners() {
             }
         });
     }
-    
+
     if (selectOpenaiModel && inputOpenaiModelCustom) {
         selectOpenaiModel.addEventListener("change", (e) => {
             if (e.target.value === "custom") {
@@ -852,7 +852,7 @@ function setupEventListeners() {
                 const resGet = await fetch(`${API_BASE}/api/settings`);
                 const settings = await resGet.json();
                 settings.openai_model = modelVal;
-                
+
                 const resPut = await fetch(`${API_BASE}/api/settings`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -911,24 +911,24 @@ function setupEventListeners() {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ account_id: "all", max_posts: 20 })
             })
-            .then(res => res.json())
-            .then(json => {
-                if (json.status === "success") {
-                    const modeLabel = json.mode === "protocol" ? "协议模式" : "浏览器模式";
-                    showToast(`⚡ 得到文案同步任务已启动 (${modeLabel})！正在跳至【任务日志】查看实时进度...`, "success");
-                    switchTab("logs");
-                    setTimeout(() => {
-                        if (typeof loadLogsPageData === "function") {
-                            loadLogsPageData(json.task_id);
-                        }
-                    }, 500);
-                } else {
-                    showToast(`启动失败: ${json.message || "未知错误"}`, "error");
-                }
-            })
-            .catch(err => {
-                showToast(`网络请求失败: ${err.message}`, "error");
-            });
+                .then(res => res.json())
+                .then(json => {
+                    if (json.status === "success") {
+                        const modeLabel = json.mode === "protocol" ? "协议模式" : "浏览器模式";
+                        showToast(`⚡ 得到文案同步任务已启动 (${modeLabel})！正在跳至【任务日志】查看实时进度...`, "success");
+                        switchTab("logs");
+                        setTimeout(() => {
+                            if (typeof loadLogsPageData === "function") {
+                                loadLogsPageData(json.task_id);
+                            }
+                        }, 500);
+                    } else {
+                        showToast(`启动失败: ${json.message || "未知错误"}`, "error");
+                    }
+                })
+                .catch(err => {
+                    showToast(`网络请求失败: ${err.message}`, "error");
+                });
         });
     }
 
@@ -1001,7 +1001,7 @@ function setupEventListeners() {
                     if (inputInterval) inputInterval.value = json.interval_hours || 6;
 
                     if (modeDescDiv) {
-                        modeDescDiv.innerHTML = isDaily 
+                        modeDescDiv.innerHTML = isDaily
                             ? `模式: <b>每天固定时间 (${json.daily_time || '03:00'})</b>`
                             : `模式: <b>自定义时间间隔 (每 ${json.interval_hours || 6} 小时)</b>`;
                     }
@@ -1047,19 +1047,19 @@ function setupEventListeners() {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ enabled, schedule_mode, interval_hours, daily_time })
             })
-            .then(res => res.json())
-            .then(json => {
-                if (json.status === "success") {
-                    showToast(json.message || "定时同步设置保存成功！", "success");
-                    if (modalBijiSchedule) modalBijiSchedule.style.display = "none";
-                    loadBijiScheduleStatus();
-                } else {
-                    showToast(`保存失败: ${json.message}`, "error");
-                }
-            })
-            .catch(err => {
-                showToast(`网络请求异常: ${err.message}`, "error");
-            });
+                .then(res => res.json())
+                .then(json => {
+                    if (json.status === "success") {
+                        showToast(json.message || "定时同步设置保存成功！", "success");
+                        if (modalBijiSchedule) modalBijiSchedule.style.display = "none";
+                        loadBijiScheduleStatus();
+                    } else {
+                        showToast(`保存失败: ${json.message}`, "error");
+                    }
+                })
+                .catch(err => {
+                    showToast(`网络请求异常: ${err.message}`, "error");
+                });
         });
     }
 
@@ -1112,9 +1112,13 @@ function setupEventListeners() {
     // 对标子页签事件
     const subtabList = document.getElementById("subtab-bloggers-list");
     const subtabTimeline = document.getElementById("subtab-notes-timeline");
+    const subtabInbox = document.getElementById("subtab-inbox-clips");
     if (subtabList && subtabTimeline) {
         subtabList.addEventListener("click", () => switchBloggerSubTab("list"));
         subtabTimeline.addEventListener("click", () => switchBloggerSubTab("timeline"));
+    }
+    if (subtabInbox) {
+        subtabInbox.addEventListener("click", () => switchBloggerSubTab("inbox"));
     }
 
     // 复制创作指南/灵魂底稿原始 Markdown
@@ -1163,24 +1167,24 @@ function setupEventListeners() {
 function showToast(message, type = "info") {
     const container = document.getElementById("toast-container");
     if (!container) return;
-    
+
     const toast = document.createElement("div");
     toast.className = "toast";
-    
+
     // 状态边框色适配
     if (type === "success") {
         toast.style.borderColor = "#4a8a5f";
     } else if (type === "error") {
         toast.style.borderColor = "#c94f3b";
     }
-    
+
     toast.innerHTML = `
         <span>${message}</span>
         <button class="toast-close">✕</button>
     `;
-    
+
     container.appendChild(toast);
-    
+
     const removeToast = () => {
         if (!toast.parentNode) return;
         if (canUseGsapMotion()) {
@@ -1197,7 +1201,7 @@ function showToast(message, type = "info") {
 
     // 绑定关闭按钮
     toast.querySelector(".toast-close").addEventListener("click", removeToast);
-    
+
     // 飞入动画 (无 GSAP 时直接显示)
     if (canUseGsapMotion()) {
         gsap.to(toast, {
@@ -1210,7 +1214,7 @@ function showToast(message, type = "info") {
         toast.style.opacity = "1";
         toast.style.transform = "translateY(0)";
     }
-    
+
     // 4秒后自动移除
     setTimeout(removeToast, 4000);
 }
@@ -1264,11 +1268,11 @@ function switchTab(tabId, force = false) {
                 prevSection.style.opacity = "";
                 prevSection.style.transform = "";
                 nextSection.classList.add("active");
-                
+
                 // 加载目标页数据
                 loadTabData(tabId);
-                
-                gsap.fromTo(nextSection, 
+
+                gsap.fromTo(nextSection,
                     { opacity: 0, y: 15 },
                     { opacity: 1, y: 0, duration: 0.45, ease: "power3.out" }
                 );
@@ -1563,7 +1567,7 @@ async function loadKnowledgeBaseData(niche = null, query = null) {
     try {
         const res = await fetch(url);
         const data = await res.json();
-        
+
         if (!niche && !query) {
             renderNicheFilters(data);
         }
@@ -1616,7 +1620,7 @@ async function loadKnowledgeBaseData(niche = null, query = null) {
 function renderNicheFilters(data) {
     const filterContainer = document.getElementById("k-niche-filters");
     filterContainer.innerHTML = `<button class="filter-tag active" data-niche="all">全部赛道</button>`;
-    
+
     const niches = new Set();
     data.forEach(item => {
         if (item.niche) {
@@ -1652,20 +1656,27 @@ function switchBloggerSubTab(tab) {
     bloggerSubTab = tab;
     const subtabList = document.getElementById("subtab-bloggers-list");
     const subtabTimeline = document.getElementById("subtab-notes-timeline");
+    const subtabInbox = document.getElementById("subtab-inbox-clips");
     const listView = document.getElementById("blogger-list-view");
     const timelineView = document.getElementById("blogger-timeline-view");
+    const inboxView = document.getElementById("blogger-inbox-view");
+
+    [subtabList, subtabTimeline, subtabInbox].forEach((el) => el && el.classList.remove("active"));
+    [listView, timelineView, inboxView].forEach((el) => el && el.classList.remove("active-subview"));
 
     if (tab === "list") {
-        subtabTimeline.classList.remove("active");
-        subtabList.classList.add("active");
-        timelineView.classList.remove("active-subview");
-        listView.classList.add("active-subview");
+        if (subtabList) subtabList.classList.add("active");
+        if (listView) listView.classList.add("active-subview");
         loadBloggersList();
+    } else if (tab === "inbox") {
+        if (subtabInbox) subtabInbox.classList.add("active");
+        if (inboxView) inboxView.classList.add("active-subview");
+        if (window.InboxClips && typeof window.InboxClips.load === "function") {
+            window.InboxClips.load();
+        }
     } else {
-        subtabList.classList.remove("active");
-        subtabTimeline.classList.add("active");
-        listView.classList.remove("active-subview");
-        timelineView.classList.add("active-subview");
+        if (subtabTimeline) subtabTimeline.classList.add("active");
+        if (timelineView) timelineView.classList.add("active-subview");
         loadAllWorksTimeline();
     }
 }
@@ -1674,7 +1685,7 @@ function switchBloggerLayout(mode) {
     bloggerLayoutMode = mode;
     const tableContainer = document.getElementById("blogger-table-container");
     const gridContainer = document.getElementById("blogger-grid-container");
-    
+
     if (mode === "table") {
         gridContainer.classList.remove("active-layout");
         tableContainer.classList.add("active-layout");
@@ -2033,7 +2044,7 @@ async function loadBloggersList() {
     }
     const tableBody = document.querySelector("#table-bloggers-management tbody");
     const gridContainer = document.getElementById("blogger-grid-container");
-    
+
     tableBody.innerHTML = `<tr><td colspan="10" class="lead-text">加载对标账号中...</td></tr>`;
     gridContainer.innerHTML = `<div class="lead-text">加载对标账号中...</div>`;
 
@@ -2070,37 +2081,36 @@ async function loadBloggersList() {
             const tr = document.createElement("tr");
             tr.style.cursor = "pointer";
             const urlVal = b.home_url || "";
-            
+
             // 处理最新视频数据
             const latestTitle = b.latest_note_title ? b.latest_note_title.substring(0, 20) + "..." : "待更新/无数据";
             const latestTime = b.latest_note_time ? b.latest_note_time.substring(5, 16) : "—";
-            
+
             // 主营定位标签
             const catVal = b.category || "待诊断";
             const categoryBadge = `<span class="editable-field" data-id="${b.id}" data-field="category" title="双击可直接修改主营定位领域" style="cursor: pointer; border-bottom: 1px dashed var(--ink-secondary); font-size: 0.95rem; font-family: var(--font-sans); display: inline-block; padding-bottom: 2px;">${catVal}</span>`;
-            
+
             // 是否有深度蒸馏报告判断
             const hasDistilled = b.total_notes > 0;
             // 允许所有博主都可以点击进入详情页，对于未同步博主也提供详情按钮以方便同步
             const distillActionHtml = `<button class="btn-text" style="color: var(--accent-primary)" onclick="loadBloggerDetail('${b.name}')">蒸馏拆解</button>`;
 
-            // 语音转录开关按钮
-            const isTranscribe = b.is_transcribe !== 0;
-            const transcribeBtnHtml = `<button class="btn-text" style="color: ${isTranscribe ? 'var(--accent-primary)' : 'var(--ink-secondary)'}; border: 1px solid ${isTranscribe ? 'var(--accent-primary)' : 'var(--ink-tertiary)'}; padding: 0.15rem 0.4rem; font-size: 0.8rem; background: transparent; cursor: pointer; border-radius: 2px;" onclick="toggleBloggerTranscribe(${b.id}, ${b.is_transcribe})">${isTranscribe ? '已开启' : '已关闭'}</button>`;
+            // 语音转录开关按钮（默认 0 = 等得到同步，可手动切为 1 = 自动转录）
+            const isTranscribe = b.is_transcribe === 1;
+            const transcribeBtnHtml = `<button class="btn-text" title="点击切换：等得到（默认，省算力） / 自动转录（新视频不等得到直接转）" style="color: ${isTranscribe ? 'var(--accent-primary)' : 'var(--ink-secondary)'}; border: 1px solid ${isTranscribe ? 'var(--accent-primary)' : 'var(--ink-tertiary)'}; padding: 0.15rem 0.45rem; font-size: 0.78rem; background: transparent; cursor: pointer; border-radius: 2px;" onclick="toggleBloggerTranscribe(${b.id}, ${isTranscribe ? 1 : 0})">${isTranscribe ? '自动转录' : '等得到'}</button>`;
 
             // 平台属性 Badge 标签
-            const platformBadge = `<span class="editable-field" data-id="${b.id}" data-field="platform" title="双击可快速修改平台" style="cursor: pointer; font-size: 0.75rem; border: 1px solid var(--ink-tertiary); padding: 0.1rem 0.35rem; border-radius: 2px; color: var(--ink-secondary); font-family: var(--font-sans); display: inline-block; vertical-align: middle;">${
-                b.platform === 'bilibili' ? 'B站' : 
-                b.platform === 'xiaohongshu' ? '小红书' : 
-                b.platform === 'wechat_channels' ? '视频号' : '抖音'
-            }</span>`;
+            const platformBadge = `<span class="editable-field" data-id="${b.id}" data-field="platform" title="双击可快速修改平台" style="cursor: pointer; font-size: 0.75rem; border: 1px solid var(--ink-tertiary); padding: 0.1rem 0.35rem; border-radius: 2px; color: var(--ink-secondary); font-family: var(--font-sans); display: inline-block; vertical-align: middle;">${b.platform === 'bilibili' ? 'B站' :
+                b.platform === 'xiaohongshu' ? '小红书' :
+                    b.platform === 'wechat_channels' ? '视频号' : '抖音'
+                }</span>`;
 
             // 仅保留删除操作按钮，改名改为双击文字
             const deleteHtml = `<button class="btn-text" style="color: var(--accent-primary); margin-left: 0.75rem;" onclick="deleteBloggerConfirm(${b.id}, '${b.name}')">删除</button>`;
             const actionsHtml = `<div style="display: flex; align-items: center; justify-content: flex-start;">${distillActionHtml}${deleteHtml}</div>`;
 
             // 监控主页链接 Badge
-            const urlBadge = urlVal 
+            const urlBadge = urlVal
                 ? `<span class="editable-field home-url-link" data-id="${b.id}" data-field="home_url" data-url="${urlVal}" title="单击在新标签页打开，双击编辑链接" style="cursor: pointer; border-bottom: 1px dashed var(--accent-primary); color: var(--accent-primary); font-family: var(--font-sans); font-size: 0.88rem; font-weight: 500; display: inline-block; padding-bottom: 2px;">主页链接 ↗</span>`
                 : `<span class="editable-field home-url-link" data-id="${b.id}" data-field="home_url" data-url="" title="双击配置个人主页链接" style="cursor: pointer; border-bottom: 1px dashed var(--ink-tertiary); color: var(--ink-tertiary); font-family: var(--font-sans); font-size: 0.85rem; display: inline-block; padding-bottom: 2px;">未配置 (双击设置)</span>`;
 
@@ -2199,19 +2209,19 @@ async function loadBloggersList() {
         tableBody.querySelectorAll(".editable-field").forEach(el => {
             let clickTimer = null;
             const field = el.getAttribute("data-field");
-            
+
             if (field === "home_url" || field === "biji_url") {
                 el.addEventListener("click", (e) => {
                     e.stopPropagation();
                     const url = el.getAttribute("data-url");
                     if (!url || el.classList.contains("editing")) return;
-                    
+
                     if (clickTimer) clearTimeout(clickTimer);
                     clickTimer = setTimeout(() => {
                         window.open(url, "_blank");
                     }, 250);
                 });
-                
+
                 el.addEventListener("dblclick", (e) => {
                     e.stopPropagation();
                     if (clickTimer) {
@@ -2287,7 +2297,7 @@ async function loadBloggersList() {
 function startInlineEdit(el) {
     if (el.classList.contains("editing")) return;
     el.classList.add("editing");
-    
+
     const bloggerId = el.getAttribute("data-id");
     const field = el.getAttribute("data-field");
     let originalValue = el.innerText;
@@ -2296,7 +2306,7 @@ function startInlineEdit(el) {
     } else if (originalValue === "未配置 (双击设置)" || originalValue === "双击配置个人主页链接..." || originalValue === "⚠️ 未保存 (双击设置)") {
         originalValue = "";
     }
-    
+
     let input;
     if (field === "platform") {
         input = document.createElement("select");
@@ -2320,7 +2330,7 @@ function startInlineEdit(el) {
         input.type = "text";
         input.value = originalValue;
     }
-    
+
     input.style.width = "100%";
     input.style.fontFamily = (field === "home_url" || field === "biji_url") ? "var(--font-mono)" : "var(--font-sans)";
     input.style.fontSize = el.style.fontSize;
@@ -2330,20 +2340,20 @@ function startInlineEdit(el) {
     input.style.color = "var(--ink-primary)";
     input.style.padding = "0.2rem 0.4rem";
     input.style.boxSizing = "border-box";
-    
+
     el.innerHTML = "";
     el.appendChild(input);
     input.focus();
     if (input.select) {
         input.select();
     }
-    
+
     let finished = false;
-    
+
     const finishEdit = async (save) => {
         if (finished) return;
         finished = true;
-        
+
         const newValue = input.value.trim();
         let hasChanged = newValue !== originalValue;
         if (field === "platform") {
@@ -2351,7 +2361,7 @@ function startInlineEdit(el) {
             const origValNormalized = textMap[originalValue] || originalValue;
             hasChanged = newValue !== origValNormalized;
         }
-        
+
         if (save && hasChanged) {
             el.innerText = "保存中...";
             try {
@@ -2373,13 +2383,13 @@ function startInlineEdit(el) {
                     url = `${API_BASE}/api/bloggers/${bloggerId}/name`;
                     payload = { name: newValue };
                 }
-                    
+
                 const res = await fetch(url, {
                     method: "PUT",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(payload)
                 });
-                
+
                 if (res.ok) {
                     showToast("保存成功", "success");
                     loadBloggersList();
@@ -2415,11 +2425,11 @@ function startInlineEdit(el) {
             el.classList.remove("editing");
         }
     };
-    
+
     input.addEventListener("blur", () => {
         finishEdit(true);
     });
-    
+
     input.addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
             finishEdit(true);
@@ -2502,7 +2512,7 @@ function deleteBloggerConfirm(bloggerId, name) {
     const modalBody = document.getElementById("delete-modal-body");
     const confirmBtn = document.getElementById("btn-delete-confirm");
     const cancelBtn = document.getElementById("btn-delete-cancel");
-    
+
     if (!modal || !modalBody || !confirmBtn || !cancelBtn) {
         // Fallback to system confirm
         if (confirm(`警告：您确定要删除对标博主“${name}”吗？此操作会同时级联删除该博主关联的全部笔记及分析数据，且不可恢复！`)) {
@@ -2510,21 +2520,21 @@ function deleteBloggerConfirm(bloggerId, name) {
         }
         return;
     }
-    
+
     modalBody.innerHTML = `警告：您确定要删除对标博主“<strong>${name}</strong>”吗？<br/><br/>此操作会同时级联删除该博主在 SQLite 中的<b>全部作品/笔记数据、作者评论以及 AI 蒸馏分析分析结果</b>，且完全不可恢复！`;
     modal.style.display = "flex";
-    
+
     // 克隆按钮清除之前的事件绑定以防累积
     const newConfirmBtn = confirmBtn.cloneNode(true);
     confirmBtn.parentNode.replaceChild(newConfirmBtn, confirmBtn);
-    
+
     const newCancelBtn = cancelBtn.cloneNode(true);
     cancelBtn.parentNode.replaceChild(newCancelBtn, cancelBtn);
-    
+
     newCancelBtn.addEventListener("click", () => {
         modal.style.display = "none";
     });
-    
+
     newConfirmBtn.addEventListener("click", async () => {
         modal.style.display = "none";
         await executeDelete(bloggerId);
@@ -2559,7 +2569,7 @@ async function toggleBloggerTranscribe(bloggerId, currentVal) {
             body: JSON.stringify({ is_transcribe: newVal })
         });
         if (res.ok) {
-            showToast(newVal === 1 ? "已开启该账号的语音转录功能" : "已关闭该账号的语音转录功能，后续将只获取内容不进行转录", "success");
+            showToast(newVal === 1 ? "已切换为「自动转录」（新视频不等得到，直接进转录队列）" : "已切换为「等得到」（默认，等待得到同步文案）", "success");
             loadBloggersList();
         } else {
             const err = await res.json();
@@ -2571,35 +2581,144 @@ async function toggleBloggerTranscribe(bloggerId, currentVal) {
 }
 window.toggleBloggerTranscribe = toggleBloggerTranscribe;
 
+async function triggerSingleNoteTranscribe(noteId, btnEl) {
+    if (!noteId) return;
+    const orig = btnEl ? btnEl.textContent : "";
+    if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = "⏳ 入队中...";
+    }
+    try {
+        const res = await fetch(`${API_BASE}/api/notes/${encodeURIComponent(noteId)}/transcribe`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ force: false }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        showToast(data.message || "已加入单条转录队列", data.skipped ? "info" : "success");
+        if (btnEl) btnEl.textContent = data.skipped ? "已有逐字稿" : "⏳ 已入队";
+    } catch (e) {
+        showToast(`触发转录失败: ${e.message}`, "error");
+        if (btnEl) {
+            btnEl.disabled = false;
+            btnEl.textContent = orig || "🎙️ 单条转录";
+        }
+    }
+}
+window.triggerSingleNoteTranscribe = triggerSingleNoteTranscribe;
+
+function _syncTranscribeProviderUI() {
+    const provider = (document.getElementById("setting-transcribe-provider")?.value || "local").trim();
+    const localGrp = document.getElementById("setting-whisper-local-group");
+    const kaggleGrp = document.getElementById("setting-whisper-kaggle-group");
+    if (localGrp) localGrp.style.display = provider === "kaggle" ? "none" : "flex";
+    if (kaggleGrp) kaggleGrp.style.display = provider === "kaggle" ? "flex" : "none";
+}
+
+function _bindKaggleSettingsEvents() {
+    const provSel = document.getElementById("setting-transcribe-provider");
+    if (provSel && provSel.dataset.bound !== "1") {
+        provSel.dataset.bound = "1";
+        provSel.addEventListener("change", _syncTranscribeProviderUI);
+    }
+    const testBtn = document.getElementById("btn-test-kaggle");
+    if (testBtn && testBtn.dataset.bound !== "1") {
+        testBtn.dataset.bound = "1";
+        testBtn.addEventListener("click", async () => {
+            const st = document.getElementById("kaggle-test-status");
+            const payload = {
+                kaggle_api_token: (document.getElementById("setting-kaggle-token")?.value || "").trim(),
+                kaggle_username: (document.getElementById("setting-kaggle-username")?.value || "").trim(),
+                whisper_model: document.getElementById("setting-whisper-model")?.value || "medium",
+            };
+            testBtn.disabled = true;
+            if (st) st.textContent = "正在测试 Kaggle API 连通性...";
+            try {
+                const res = await fetch(`${API_BASE}/api/transcribe/kaggle/test`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+                const d = data.data || {};
+                const unameEl = document.getElementById("setting-kaggle-username");
+                if (unameEl && !unameEl.value.trim() && d.username) unameEl.value = d.username;
+                const cacheMsg = d.cache_ready ? "模型缓存已就绪 ✅" : `模型缓存状态: ${d.cache_status}（建议点「预热模型缓存」一次）`;
+                if (st) st.textContent = `连接成功：@${d.username} · 延迟 ${d.latency_ms}ms · ${cacheMsg}`;
+                showToast(`Kaggle 连接成功：@${d.username}`, "success");
+            } catch (e) {
+                if (st) st.textContent = `连接失败：${e.message}`;
+                showToast(`Kaggle 连接失败：${e.message}`, "error");
+            } finally {
+                testBtn.disabled = false;
+            }
+        });
+    }
+    const cacheBtn = document.getElementById("btn-init-kaggle-cache");
+    if (cacheBtn && cacheBtn.dataset.bound !== "1") {
+        cacheBtn.dataset.bound = "1";
+        cacheBtn.addEventListener("click", async () => {
+            const st = document.getElementById("kaggle-test-status");
+            const payload = {
+                kaggle_api_token: (document.getElementById("setting-kaggle-token")?.value || "").trim(),
+                kaggle_username: (document.getElementById("setting-kaggle-username")?.value || "").trim(),
+                whisper_model: document.getElementById("setting-whisper-model")?.value || "medium",
+            };
+            cacheBtn.disabled = true;
+            if (st) st.textContent = "正在 Kaggle CPU 容器构建私有模型缓存（不耗 GPU 额度，约 1~2 分钟）...";
+            try {
+                const res = await fetch(`${API_BASE}/api/transcribe/kaggle/init-cache`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+                const d = data.data || {};
+                const msg = d.cached ? `模型缓存已存在：${d.kernel_ref}` : `缓存构建完成：${d.kernel_ref}（耗时 ${d.build_sec}s）`;
+                if (st) st.textContent = msg;
+                showToast(msg, "success");
+            } catch (e) {
+                if (st) st.textContent = `预热失败：${e.message}`;
+                showToast(`预热模型缓存失败：${e.message}`, "error");
+            } finally {
+                cacheBtn.disabled = false;
+            }
+        });
+    }
+}
+
 
 // 加载指定博主的深度蒸馏细节
 async function loadBloggerDetail(bloggerName) {
     activeBloggerName = bloggerName;
     showBloggerSubview("detail");
-    
+
     // 初始化更新数量为全局设置的值
     const globalMaxVideosInput = document.getElementById("setting-max-videos");
     const detailMaxVideosInput = document.getElementById("detail-max-videos");
     if (globalMaxVideosInput && detailMaxVideosInput) {
         detailMaxVideosInput.value = globalMaxVideosInput.value || 5;
     }
-    
+
     switchBloggerDetailTab("overview");
 
     try {
         const res = await fetch(`${API_BASE}/api/bloggers/${encodeURIComponent(bloggerName)}/distill`);
         const data = await res.json();
-        
+
         renderBloggerProfileHeader(data.blogger);
         renderBloggerOverviewTab(data);
         renderBloggerWritingTab(data.distilled);
         renderBloggerCognitiveTab(data.distilled);
-        
+
         if (typeof loadBloggerAllWorks === "function") {
             loadBloggerAllWorks(bloggerName);
         }
         loadBloggerNotesList(bloggerName);
-        
+
         // 异步读取物理蒸馏报告及创作指南
         loadBloggerPhysicalFiles(bloggerName);
     } catch (e) {
@@ -2660,7 +2779,7 @@ async function loadMarkdownFile(bloggerName, fileType, mode) {
 async function loadBloggerPhysicalFiles(bloggerName) {
     const reportBtn = document.getElementById("btn-open-ai-report");
     const diagnosisBtn = document.getElementById("btn-open-ai-diagnosis");
-    
+
     if (reportBtn) {
         reportBtn.removeAttribute('data-report-url');
         reportBtn.style.opacity = '0.35';
@@ -2669,7 +2788,7 @@ async function loadBloggerPhysicalFiles(bloggerName) {
         diagnosisBtn.removeAttribute('data-report-url');
         diagnosisBtn.style.opacity = '0.35';
     }
-    
+
     try {
         const resA = await fetch(`${API_BASE}/api/bloggers/${encodeURIComponent(bloggerName)}/files_status?mode=A&t=${Date.now()}`);
         const jsonA = await resA.json();
@@ -2679,7 +2798,7 @@ async function loadBloggerPhysicalFiles(bloggerName) {
                 reportBtn.style.opacity = '1';
             }
         }
-        
+
         const resB = await fetch(`${API_BASE}/api/bloggers/${encodeURIComponent(bloggerName)}/files_status?mode=B&t=${Date.now()}`);
         const jsonB = await resB.json();
         if (jsonB.status === "success" && jsonB.data.report.exists) {
@@ -2688,7 +2807,7 @@ async function loadBloggerPhysicalFiles(bloggerName) {
                 diagnosisBtn.style.opacity = '1';
             }
         }
-        
+
         const skillToggle = document.querySelector('.mode-toggle-bar[data-toggle-target="skill"] .btn-mode-toggle.active');
         const activeSkillMode = skillToggle ? skillToggle.getAttribute('data-mode-val') : "A";
         loadMarkdownFile(bloggerName, "skill", activeSkillMode);
@@ -2704,17 +2823,17 @@ function formatMarkdownFallback(text) {
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;");
-    
+
     html = html.replace(/^# (.*$)/gim, '<h1>$1</h1>')
-               .replace(/^## (.*$)/gim, '<h2>$1</h2>')
-               .replace(/^### (.*$)/gim, '<h3>$1</h3>')
-               .replace(/^#### (.*$)/gim, '<h4>$1</h4>');
-               
+        .replace(/^## (.*$)/gim, '<h2>$1</h2>')
+        .replace(/^### (.*$)/gim, '<h3>$1</h3>')
+        .replace(/^#### (.*$)/gim, '<h4>$1</h4>');
+
     html = html.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
     html = html.replace(/`(.*?)`/g, '<code>$1</code>');
     html = html.replace(/^\s*-\s+(.*$)/gim, '<li>$1</li>');
     html = html.replace(/\n/g, "<br>");
-    
+
     return html;
 }
 
@@ -2787,7 +2906,7 @@ function renderBloggerOverviewTab(data) {
     const b = data.blogger;
     const dist = data.distilled;
     const statsContainer = document.getElementById("detail-stats-list");
-    
+
     let collectLikeRatio = "0.0%";
     if (b.total_likes > 0) {
         collectLikeRatio = `${(b.total_collects / b.total_likes * 100).toFixed(1)}%`;
@@ -2799,8 +2918,8 @@ function renderBloggerOverviewTab(data) {
     statsContainer.innerHTML = `
         <table class="magazine-table" style="margin-top: 0.5rem;">
             <tbody>
-                <tr><td>视频占比</td><td><strong>${b.video_count} 条 (${b.total_notes > 0 ? (b.video_count/b.total_notes*100).toFixed(0) : 0}%)</strong></td></tr>
-                <tr><td>图文占比</td><td><strong>${b.normal_count} 条 (${b.total_notes > 0 ? (b.normal_count/b.total_notes*100).toFixed(0) : 0}%)</strong></td></tr>
+                <tr><td>视频占比</td><td><strong>${b.video_count} 条 (${b.total_notes > 0 ? (b.video_count / b.total_notes * 100).toFixed(0) : 0}%)</strong></td></tr>
+                <tr><td>图文占比</td><td><strong>${b.normal_count} 条 (${b.total_notes > 0 ? (b.normal_count / b.total_notes * 100).toFixed(0) : 0}%)</strong></td></tr>
                 <tr><td>总获赞数</td><td><strong>${b.total_likes.toLocaleString()}</strong></td></tr>
                 <tr><td>总收藏数</td><td><strong>${b.total_collects.toLocaleString()}</strong></td></tr>
                 <tr><td>总评论数</td><td><strong>${b.total_comments.toLocaleString()}</strong></td></tr>
@@ -2818,7 +2937,7 @@ function renderCategoryChart(catStats) {
     const canvasEl = document.getElementById("categoryChart");
     if (!canvasEl || typeof Chart === "undefined") return;
     const ctx = canvasEl.getContext("2d");
-    
+
     if (categoryChartInstance) {
         categoryChartInstance.destroy();
     }
@@ -2927,7 +3046,7 @@ function refreshCategoryChartTheme() {
         categoryChartInstance.options.scales["y-count"].title.color = textThemeColor;
         categoryChartInstance.options.scales["y-likes"].ticks.color = textThemeColor;
         categoryChartInstance.options.scales["y-likes"].title.color = textThemeColor;
-        
+
         categoryChartInstance.data.datasets[0].backgroundColor = bgBarColor;
         categoryChartInstance.data.datasets[0].borderColor = accentThemeColor;
         categoryChartInstance.data.datasets[1].pointBackgroundColor = accentThemeColor;
@@ -2940,7 +3059,7 @@ function refreshCategoryChartTheme() {
 function renderBloggerWritingTab(dist) {
     const titleContainer = document.getElementById("detail-title-patterns");
     const patterns = dist.title_patterns || {};
-    
+
     if (Object.keys(patterns).length === 0) {
         titleContainer.innerHTML = `<div class="lead-text" style="font-style: italic;">未识别出标题公式。</div>`;
     } else {
@@ -2949,14 +3068,14 @@ function renderBloggerWritingTab(dist) {
             const item = patterns[pname];
             const div = document.createElement("div");
             div.className = "pattern-detail-item";
-            
+
             let examplesHtml = "";
             if (item.examples) {
                 item.examples.forEach(ex => {
                     examplesHtml += `<div class="pattern-example-item">“${ex}”</div>`;
                 });
             }
-            
+
             div.innerHTML = `
                 <div class="pattern-header">
                     <span class="pattern-name">${pname}标题</span>
@@ -3027,7 +3146,7 @@ async function loadBloggerNotesList(bloggerName) {
             const hasSum = Boolean((note.summary || note.cleaned_summary || "").trim());
             const sumBadge = hasSum ? `<div class="note-title-badges"><span class="note-meta-badge">AI 摘要</span></div>` : "";
 
-            const teardownBtnHtml = note.type === 'video' 
+            const teardownBtnHtml = note.type === 'video'
                 ? `<button class="btn-text" style="color: var(--accent-primary); font-weight: 600; margin-left: 0.5rem;" onclick="triggerVideoTeardown('${note.id}')">AI 拆解</button>`
                 : "";
 
@@ -3104,7 +3223,7 @@ function switchBloggerDetailTab(detailTabId) {
     document.querySelectorAll(".detail-tab-section").forEach(sec => sec.classList.remove("active"));
 
     document.querySelector(`.inner-tab[data-detail-tab="${detailTabId}"]`).classList.add("active");
-    
+
     const targetSection = document.getElementById(`detail-tab-${detailTabId}`);
     targetSection.classList.add("active");
 
@@ -3135,7 +3254,7 @@ async function loadIndustryNewsData() {
         container.innerHTML = "";
         data.forEach(item => {
             const pubDate = item.published_at ? item.published_at.substring(0, 16) : "";
-            
+
             const card = document.createElement("div");
             card.className = "news-card";
             card.innerHTML = `
@@ -3413,9 +3532,19 @@ async function loadSettingsPageData() {
     try {
         const res = await fetch(`${API_BASE}/api/settings`);
         const settings = await res.json();
-        
+
         document.getElementById("setting-whisper-url").value = settings.whisper_url || "";
         document.getElementById("setting-whisper-model").value = settings.whisper_model || "medium";
+        const provEl = document.getElementById("setting-transcribe-provider");
+        if (provEl) provEl.value = settings.transcribe_provider || "local";
+        const kTokEl = document.getElementById("setting-kaggle-token");
+        if (kTokEl) kTokEl.value = settings.kaggle_api_token || "";
+        const kUserEl = document.getElementById("setting-kaggle-username");
+        if (kUserEl) kUserEl.value = settings.kaggle_username || "";
+        const kWaitEl = document.getElementById("setting-kaggle-batch-wait");
+        if (kWaitEl) kWaitEl.value = String(settings.kaggle_batch_wait_sec !== undefined ? settings.kaggle_batch_wait_sec : 25);
+        _bindKaggleSettingsEvents();
+        _syncTranscribeProviderUI();
         document.getElementById("setting-max-videos").value = settings.max_videos || 5;
         document.getElementById("setting-transcribe-interval").value = settings.transcribe_interval || 5;
         document.getElementById("setting-headless").value = settings.headless !== false ? "true" : "false";
@@ -3427,7 +3556,7 @@ async function loadSettingsPageData() {
         if (briefTimeEl) briefTimeEl.value = settings.briefing_auto_time || "07:00";
         const briefCooldownEl = document.getElementById("setting-briefing-cooldown-days");
         if (briefCooldownEl) briefCooldownEl.value = String(settings.briefing_cooldown_days !== undefined ? settings.briefing_cooldown_days : 7);
-        
+
         document.getElementById("setting-enable-auto-crawl").value = settings.enable_auto_crawl !== false ? "true" : "false";
         document.getElementById("setting-crawl-time").value = settings.crawl_time || "03:00";
         document.getElementById("setting-enable-feishu").value = settings.enable_feishu ? "true" : "false";
@@ -3440,14 +3569,14 @@ async function loadSettingsPageData() {
         if (hotspotsDaysEl) hotspotsDaysEl.value = settings.feishu_hotspots_days !== undefined ? settings.feishu_hotspots_days : 3;
         const hotspotsHoursEl = document.getElementById("setting-feishu-hotspots-sync-hours");
         if (hotspotsHoursEl) hotspotsHoursEl.value = String(settings.feishu_hotspots_sync_hours !== undefined ? settings.feishu_hotspots_sync_hours : 2);
-        
+
         document.getElementById("setting-openai-key").value = settings.openai_api_key || "";
         document.getElementById("setting-openai-base").value = settings.openai_base_url || "https://api.openai.com/v1";
         populateOpenaiApiModelSelect(settings.openai_api_models_meta || [], settings.openai_model_name || "");
         if (settings.openai_api_key && settings.openai_base_url) {
             fetchOpenaiApiModelsForSettings(false, true);
         }
-        
+
         document.getElementById("setting-proxy-url").value = settings.proxy_url || "";
         document.getElementById("setting-google-login-cmd").value = settings.google_login_cmd || "antigravity login --no-browser";
         document.getElementById("setting-openai-login-cmd").value = settings.openai_login_cmd || "codex login --no-browser";
@@ -3498,6 +3627,10 @@ async function handleSystemSettingsSubmit(e) {
     e.preventDefault();
     const whisper_url = document.getElementById("setting-whisper-url").value.trim();
     const whisper_model = document.getElementById("setting-whisper-model").value;
+    const transcribe_provider = (document.getElementById("setting-transcribe-provider")?.value || "local").trim();
+    const kaggle_api_token = (document.getElementById("setting-kaggle-token")?.value || "").trim();
+    const kaggle_username = (document.getElementById("setting-kaggle-username")?.value || "").trim();
+    const kaggle_batch_wait_sec = parseInt(document.getElementById("setting-kaggle-batch-wait")?.value ?? "25", 10);
     const max_videos = parseInt(document.getElementById("setting-max-videos").value);
     const transcribe_interval = parseInt(document.getElementById("setting-transcribe-interval").value);
     const headless = document.getElementById("setting-headless").value === "true";
@@ -3506,7 +3639,7 @@ async function handleSystemSettingsSubmit(e) {
     const enable_auto_briefing = (document.getElementById("setting-enable-auto-briefing")?.value ?? "true") === "true";
     const briefing_auto_time = (document.getElementById("setting-briefing-auto-time")?.value || "07:00").trim();
     const briefing_cooldown_days = parseInt(document.getElementById("setting-briefing-cooldown-days")?.value ?? "7", 10);
-    
+
     const enable_auto_crawl = document.getElementById("setting-enable-auto-crawl").value === "true";
     const crawl_time = document.getElementById("setting-crawl-time").value.trim();
     const enable_feishu = document.getElementById("setting-enable-feishu").value === "true";
@@ -3516,7 +3649,7 @@ async function handleSystemSettingsSubmit(e) {
     const feishu_hotspots_base_token = (document.getElementById("setting-feishu-hotspots-base-token")?.value || "").trim();
     const feishu_hotspots_days = parseInt(document.getElementById("setting-feishu-hotspots-days")?.value ?? "3", 10);
     const feishu_hotspots_sync_hours = parseInt(document.getElementById("setting-feishu-hotspots-sync-hours")?.value ?? "2", 10);
-    
+
     const openai_api_key = document.getElementById("setting-openai-key").value.trim();
     const openai_base_url = document.getElementById("setting-openai-base").value.trim();
     const oApiSel = document.getElementById("setting-openai-model");
@@ -3541,14 +3674,18 @@ async function handleSystemSettingsSubmit(e) {
     const douyin_cookie = (document.getElementById("setting-douyin-cookie")?.value || "").trim();
     const douyin_max_comments = parseInt(document.getElementById("setting-douyin-max-comments")?.value ?? "20", 10);
     const douyin_skip_existing = (document.getElementById("setting-douyin-skip-existing")?.value ?? "true") === "true";
-    
+
     try {
-        const payload = { 
-            whisper_url, 
-            whisper_model, 
-            max_videos, 
-            transcribe_interval, 
-            headless, 
+        const payload = {
+            whisper_url,
+            whisper_model,
+            transcribe_provider,
+            kaggle_api_token,
+            kaggle_username,
+            kaggle_batch_wait_sec: Number.isNaN(kaggle_batch_wait_sec) ? 25 : kaggle_batch_wait_sec,
+            max_videos,
+            transcribe_interval,
+            headless,
             enable_transcribe,
             enable_auto_agent,
             enable_auto_briefing,
@@ -3605,14 +3742,14 @@ async function handleTestFeishuClick() {
     const feishu_hotspots_base_token = (document.getElementById("setting-feishu-hotspots-base-token")?.value || "").trim();
     const feishu_hotspots_days = parseInt(document.getElementById("setting-feishu-hotspots-days")?.value ?? "3", 10);
     const feishu_hotspots_sync_hours = parseInt(document.getElementById("setting-feishu-hotspots-sync-hours")?.value ?? "2", 10);
-    
+
     if (!feishu_chat_id || !feishu_app_id || !feishu_app_secret) {
         showToast("请先填写会话 ID、应用 ID 和应用密钥后再进行测试！", "error");
         return;
     }
-    
+
     showToast("正在发起飞书联通性测试，请稍候...", "info");
-    
+
     try {
         const res = await fetch(`${API_BASE}/api/settings/test_feishu`, {
             method: "POST",
@@ -3739,15 +3876,15 @@ async function triggerVideoTeardown(noteId) {
 async function loadOAuthPageData() {
     try {
         runCLIDiagnostics();
-        
+
         // 1) 读取绑定状态
         const resStatus = await fetch(`${API_BASE}/api/auth/status`);
         const data = await resStatus.json();
-        
+
         // 2) 读取系统设置中配置的模型信息
         const resSettings = await fetch(`${API_BASE}/api/settings`);
         const settings = await resSettings.json();
-        
+
         const selectGoogleModel = document.getElementById("select-google-model");
         const inputGoogleModelCustom = document.getElementById("input-google-model-custom");
         populateCliModelSelect(
@@ -3757,7 +3894,7 @@ async function loadOAuthPageData() {
             settings.google_model || "",
             "跟随 agy 内置默认 (自动校验)"
         );
-        
+
         const selectOpenaiModel = document.getElementById("select-openai-model");
         const inputOpenaiModelCustom = document.getElementById("input-openai-model-custom");
         populateCliModelSelect(
@@ -3773,7 +3910,7 @@ async function loadOAuthPageData() {
         const googleTokenBox = document.getElementById("google-token-box");
         const googleMasked = document.getElementById("google-masked-token");
         const googleDisconnect = document.getElementById("btn-google-disconnect");
-        
+
         if (data.google_connected) {
             googleBadge.textContent = "已绑定";
             googleBadge.className = "status-badge success";
@@ -3786,13 +3923,13 @@ async function loadOAuthPageData() {
             googleTokenBox.style.display = "none";
             googleDisconnect.style.display = "none";
         }
-        
+
         // 更新 OpenAI Card 状态
         const openaiBadge = document.getElementById("openai-status-badge");
         const openaiTokenBox = document.getElementById("openai-token-box");
         const openaiMasked = document.getElementById("openai-masked-token");
         const openaiDisconnect = document.getElementById("btn-openai-disconnect");
-        
+
         if (data.openai_connected) {
             openaiBadge.textContent = "已绑定";
             openaiBadge.className = "status-badge success";
@@ -3867,7 +4004,7 @@ function extractCleanAuthUrl(streamText, provider) {
 async function startTerminalAuth(provider) {
     const container = document.getElementById(`${provider}-terminal-container`);
     const killBtn = document.getElementById(`btn-${provider}-terminal-kill`);
-    
+
     if (!container) return;
     container.style.display = "block";
     container.innerHTML = ""; // 清空之前的内容
@@ -3875,7 +4012,7 @@ async function startTerminalAuth(provider) {
 
     const initialUrlBanner = document.getElementById(`${provider}-terminal-url-banner`);
     if (initialUrlBanner) initialUrlBanner.style.display = "none";
-    
+
     // 初始化 xterm.js
     const term = new Terminal({
         cursorBlink: true,
@@ -3890,9 +4027,9 @@ async function startTerminalAuth(provider) {
     // 载入 FitAddon 使得终端自适应宽度和高度，不被挤压
     const fitAddon = new FitAddon.FitAddon();
     term.loadAddon(fitAddon);
-    
+
     term.open(container);
-    
+
     // 延时进行适配以保证 DOM 彻底渲染完毕，并自动聚焦以接受键盘输入
     setTimeout(() => {
         try {
@@ -3915,16 +4052,16 @@ async function startTerminalAuth(provider) {
     const host = window.location.host;
     const wsUrl = `${protocol}//${host}/api/auth/terminal/ws?provider=${provider}`;
     const ws = new WebSocket(wsUrl);
-    
+
     activeTerminals[provider] = { term, ws };
 
     const codeRow = document.getElementById(`${provider}-terminal-code-row`);
     const codeInput = document.getElementById(`input-${provider}-terminal-code`);
     const codeBtn = document.getElementById(`btn-${provider}-submit-code`);
-    
+
     if (codeRow) codeRow.style.display = "flex";
     if (codeInput) codeInput.value = "";
-    
+
     const sendCodeToTerminal = () => {
         if (!codeInput) return;
         const code = codeInput.value.trim();
@@ -3940,7 +4077,7 @@ async function startTerminalAuth(provider) {
             showToast("终端会话已断开，无法发送", "error");
         }
     };
-    
+
     if (codeBtn) {
         codeBtn.onclick = sendCodeToTerminal;
     }
@@ -3964,7 +4101,7 @@ async function startTerminalAuth(provider) {
             showToast("已自动将剪贴板内容回传至终端", "info");
         }
     });
-    
+
     let rawAccumulatedStream = "";
     const urlBanner = document.getElementById(`${provider}-terminal-url-banner`);
     const urlLink = document.getElementById(`${provider}-terminal-url-link`);
@@ -3974,7 +4111,7 @@ async function startTerminalAuth(provider) {
 
         // 积累流式文本并去除 ANSI 转义序列
         rawAccumulatedStream += event.data;
-        
+
         // 使用多行精确实时提取函数
         const cleanUrl = extractCleanAuthUrl(rawAccumulatedStream, provider);
 
@@ -3986,13 +4123,13 @@ async function startTerminalAuth(provider) {
             }
         }
     };
-    
+
     term.onData((data) => {
         if (ws.readyState === WebSocket.OPEN) {
             ws.send(data);
         }
     });
-    
+
     ws.onclose = () => {
         term.write("\r\n[System] 终端会话已断开连接。\r\n");
         killBtn.style.display = "none";
@@ -4001,7 +4138,7 @@ async function startTerminalAuth(provider) {
         // 探测进程结束 2 秒后刷新绑定状态
         setTimeout(loadOAuthPageData, 2000);
     };
-    
+
     ws.onerror = (err) => {
         term.write(`\r\n[System Error] 连接出现异常: ${err.message || "连接失败"}\r\n`);
     };
@@ -4031,7 +4168,7 @@ async function bindOAuthToken(provider) {
         showToast("请输入 Token 内容！", "error");
         return;
     }
-    
+
     try {
         const res = await fetch(`${API_BASE}/api/auth/exchange`, {
             method: "POST",
@@ -4090,7 +4227,7 @@ async function runCLIDiagnostics() {
             const googleVersion = document.getElementById("google-diag-version");
             const googleInstallBtn = document.getElementById("btn-google-cli-install");
             const googleUpgradeBtn = document.getElementById("btn-google-cli-upgrade");
-            
+
             googlePath.textContent = data.google.path;
             googleVersion.textContent = data.google.version;
             if (data.google.installed) {
@@ -4104,14 +4241,14 @@ async function runCLIDiagnostics() {
                 googleInstallBtn.style.display = "inline-block";
                 if (googleUpgradeBtn) googleUpgradeBtn.style.display = "none";
             }
-            
+
             // 渲染 OpenAI CLI 状态
             const openaiStatus = document.getElementById("openai-diag-status");
             const openaiPath = document.getElementById("openai-diag-path");
             const openaiVersion = document.getElementById("openai-diag-version");
             const openaiInstallBtn = document.getElementById("btn-openai-cli-install");
             const openaiUpgradeBtn = document.getElementById("btn-openai-cli-upgrade");
-            
+
             openaiPath.textContent = data.openai.path;
             openaiVersion.textContent = data.openai.version;
             if (data.openai.installed) {
@@ -4205,13 +4342,13 @@ async function triggerCLIInstall(provider, mode = "install") {
     if (!confirm(confirmMsg)) {
         return;
     }
-    
+
     const consoleBox = document.getElementById("cli-installer-console");
     const logBox = document.getElementById("cli-installer-logs-view");
-    
+
     consoleBox.style.display = "block";
     logBox.textContent = `[System] 正在拉起后台${actionLabel}线程，请稍候...\n`;
-    
+
     try {
         const res = await fetch(`${API_BASE}/api/auth/cli/install`, {
             method: "POST",
@@ -4235,14 +4372,14 @@ async function triggerCLIInstall(provider, mode = "install") {
 async function pollCLIInstallLogs() {
     const logBox = document.getElementById("cli-installer-logs-view");
     const spinner = document.getElementById("cli-installer-spinner");
-    
+
     try {
         const res = await fetch(`${API_BASE}/api/auth/cli/install-logs`);
         const data = await res.json();
         if (res.ok && data.status === "success") {
             logBox.textContent = data.logs;
             logBox.scrollTop = logBox.scrollHeight;
-            
+
             if (data.is_running) {
                 spinner.style.display = "inline";
             } else {

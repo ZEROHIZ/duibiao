@@ -16,7 +16,7 @@ import sys
 import json
 import threading
 import time
-from fastapi import FastAPI, HTTPException, Query, BackgroundTasks, Request
+from fastapi import FastAPI, HTTPException, Query, BackgroundTasks, Request, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -43,6 +43,7 @@ from routers.my_accounts import router as my_accounts_router, start_my_accounts_
 from routers.task_runs import router as task_runs_router
 from routers.story_studio import router as story_studio_router, ensure_story_studio_seeded
 from routers.prompts import router as prompts_router
+from routers.inbox_clips import router as inbox_clips_router
 from routers.x_lists import router as x_lists_router, start_x_list_sync_monitor
 from routers.recommendations import router as recommendations_router, start_recommendations_monitor
 from services.cli_runtime import (
@@ -109,6 +110,7 @@ app.include_router(my_accounts_router)
 app.include_router(task_runs_router)
 app.include_router(story_studio_router)
 app.include_router(prompts_router)
+app.include_router(inbox_clips_router)
 app.include_router(x_lists_router)
 app.include_router(recommendations_router)
 start_spider_update_monitor()
@@ -313,260 +315,486 @@ init_all_bloggers_categories()
 # ----------------------------------------------------------
 # 异步后台语音转录 Worker (支持静默下载、Whisper 翻译与数据库增量回写)
 # ----------------------------------------------------------
+def _query_pending_transcribe_notes(db_path: str, limit: int = 0) -> List[Dict[str, Any]]:
+    conn = sqlite3.connect(db_path, timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(blogger_notes);").fetchall()}
+        tx_req_expr = "COALESCE(n.transcribe_requested, 0)" if "transcribe_requested" in cols else "0"
+        local_vid_expr = "COALESCE(n.local_video_path, '')" if "local_video_path" in cols else "''"
+        orig_url_expr = "COALESCE(n.original_video_url, '')" if "original_video_url" in cols else "''"
+        limit_sql = f" LIMIT {int(limit)}" if limit and limit > 0 else ""
+        rows = conn.execute(
+            f"""
+            SELECT n.id, n.title, n.desc, {local_vid_expr} AS local_video_path,
+                   {orig_url_expr} AS original_video_url, n.blogger_id,
+                   {tx_req_expr} AS transcribe_requested,
+                   b.name AS blogger_name, COALESCE(b.platform, '') AS blogger_platform
+            FROM blogger_notes n
+            JOIN bloggers b ON n.blogger_id = b.id
+            WHERE n.type = 'video'
+              AND (
+                {tx_req_expr} = 1
+                OR (b.is_transcribe = 1 AND COALESCE(b.platform, '') != 'inbox')
+              )
+              AND (
+                n.desc LIKE 'http://%'
+                OR n.desc LIKE 'https://%'
+                OR n.desc LIKE '[转录失败_第%'
+                OR ({tx_req_expr} = 1 AND TRIM(COALESCE(n.desc, '')) = '')
+              )
+            ORDER BY {tx_req_expr} DESC, n.published_at DESC{limit_sql}
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def _finalize_transcribe_note(
+    db_path: str,
+    note: Dict[str, Any],
+    task_id: str,
+    tx_t0: float,
+    success: bool,
+    text: str,
+    retry_count: int = 0,
+    extra_summary: str = "",
+) -> None:
+    note_id = str(note["id"])
+    blogger_name = str(note.get("blogger_name") or "")
+    blogger_platform = str(note.get("blogger_platform") or "")
+    raw_desc = str(note.get("desc") or "")
+    video_url = raw_desc
+    if raw_desc.startswith("[转录失败_第"):
+        idx = raw_desc.find("http")
+        if idx != -1:
+            video_url = raw_desc[idx:]
+
+    conn = sqlite3.connect(db_path, timeout=30.0)
+    cursor = conn.cursor()
+    cols = {r[1] for r in cursor.execute("PRAGMA table_info(blogger_notes);").fetchall()}
+    has_tx_req = "transcribe_requested" in cols
+    if success:
+        final_text = str(text or "").strip()
+        if has_tx_req:
+            cursor.execute("UPDATE blogger_notes SET desc = ?, transcribe_requested = 0 WHERE id = ?", (final_text, note_id))
+        else:
+            cursor.execute("UPDATE blogger_notes SET desc = ? WHERE id = ?", (final_text, note_id))
+        print(f"[语音转录后台 Worker] 视频 [{note_id}] 转录成功，内容已回填。")
+        with tasks_lock:
+            if task_id in active_transcribe_tasks:
+                active_transcribe_tasks[task_id]["status"] = "success"
+                active_transcribe_tasks[task_id]["finished_at"] = datetime.now().isoformat()
+                active_transcribe_tasks[task_id]["current_step"] = "转录成功，正文回填完成"
+        suffix = f" · {extra_summary}" if extra_summary else ""
+        finish_task_run(
+            task_id,
+            status="success",
+            summary=f"转录成功，正文 {len(final_text)} 字{suffix}",
+            output_data={"nav_tab": "bloggers", "blogger": blogger_name, "note_id": note_id, "text_len": len(final_text)},
+            started_ts=tx_t0,
+        )
+    else:
+        if retry_count < 3 and video_url.startswith("http"):
+            final_text = f"[转录失败_第{retry_count + 1}次重试]: {video_url}"
+            cursor.execute("UPDATE blogger_notes SET desc = ? WHERE id = ?", (final_text, note_id))
+            print(f"[语音转录后台 Worker] 视频 [{note_id}] 本轮转录失败，标记以待下轮重试：{text}")
+            step_msg = f"本轮转录失败: {text}"
+            run_sum = f"第 {retry_count + 1} 次转录失败（待重试）"
+        else:
+            final_text = f"[转录失败_已达上限]: {video_url}" if video_url.startswith("http") else f"[转录失败_已达上限]: {note_id}"
+            if has_tx_req:
+                cursor.execute("UPDATE blogger_notes SET desc = ?, transcribe_requested = 0 WHERE id = ?", (final_text, note_id))
+            else:
+                cursor.execute("UPDATE blogger_notes SET desc = ? WHERE id = ?", (final_text, note_id))
+            print(f"[语音转录后台 Worker] 视频 [{note_id}] 转录失败已达上限，停止重试：{text}")
+            step_msg = "转录失败已达上限"
+            run_sum = "转录失败已达上限"
+        with tasks_lock:
+            if task_id in active_transcribe_tasks:
+                active_transcribe_tasks[task_id]["status"] = "failed"
+                active_transcribe_tasks[task_id]["finished_at"] = datetime.now().isoformat()
+                active_transcribe_tasks[task_id]["current_step"] = step_msg
+        finish_task_run(
+            task_id,
+            status="failed",
+            summary=run_sum,
+            error_msg=str(text),
+            output_data={"nav_tab": "bloggers", "blogger": blogger_name, "note_id": note_id},
+            started_ts=tx_t0,
+        )
+    conn.commit()
+    conn.close()
+
+    try:
+        processed_file = os.path.join(ROOT_DIR, "data", "processed", f"{blogger_name}_notes_details.json")
+        if os.path.exists(processed_file):
+            with open(processed_file, "r", encoding="utf-8") as f:
+                details_list = json.load(f)
+            for item in details_list:
+                if str(item.get("_feed_id")) == str(note_id):
+                    item["note"]["desc"] = text if success else f"[转录失败]: {text}"
+                    break
+            with open(processed_file, "w", encoding="utf-8") as f:
+                json.dump(details_list, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"[语音转录后台 Worker] 同步更新 JSON 归档文件失败: {e}")
+
+    if success:
+        if blogger_platform != "inbox":
+            try:
+                from utils.recalculate import recalculate_blogger_stats
+                recalculate_blogger_stats(blogger_name)
+            except Exception as re_err:
+                print(f"[语音转录后台 Worker] 重算指标失败: {re_err}")
+
+        def _async_reanalyze_briefing(target_note_id=note_id):
+            try:
+                try:
+                    from web.backend.services.daily_briefing import reanalyze_briefing_cards_for_note
+                except ImportError:
+                    from services.daily_briefing import reanalyze_briefing_cards_for_note
+                res = reanalyze_briefing_cards_for_note(target_note_id)
+                if res.get("updated", 0) > 0:
+                    print(f"[语音转录后台 Worker] 已原地重析视频 [{target_note_id}] 的 {res['updated']} 张早报卡片。")
+            except Exception as ba_err:
+                print(f"[语音转录后台 Worker] 早报单卡重析失败: {ba_err}")
+
+        threading.Thread(target=_async_reanalyze_briefing, daemon=True).start()
+
+
+def _prepare_audio_mp3_for_note(note: Dict[str, Any], cfg: Dict[str, Any], tmp_dir: str) -> str:
+    """为单条视频准备轻量 16kHz MP3（优先本地已下视频，其次 desc 直链，最后协议接口重拿最新无水印直链）。"""
+    try:
+        from web.backend.services.video_keyframes import (
+            STORY_STUDIO_DIR,
+            download_douyin_video,
+            extract_audio_mp3_ffmpeg,
+            fetch_douyin_work_detail,
+        )
+    except ImportError:
+        from services.video_keyframes import (
+            STORY_STUDIO_DIR,
+            download_douyin_video,
+            extract_audio_mp3_ffmpeg,
+            fetch_douyin_work_detail,
+        )
+
+    nid = str(note["id"])
+    local_web = str(note.get("local_video_path") or "").strip()
+    local_abs = ""
+    if local_web.startswith("/story_studio/"):
+        rel = local_web[len("/story_studio/"):].replace("/", os.sep)
+        cand = os.path.join(STORY_STUDIO_DIR, rel)
+        if os.path.isfile(cand):
+            local_abs = cand
+
+    src_media = local_abs
+    if not src_media:
+        raw_desc = str(note.get("desc") or "").strip()
+        play_urls: List[str] = []
+        if raw_desc.startswith("http"):
+            play_urls.append(raw_desc)
+        elif raw_desc.startswith("[转录失败_"):
+            hidx = raw_desc.find("http")
+            if hidx != -1:
+                play_urls.append(raw_desc[hidx:].strip())
+
+        tmp_mp4 = os.path.join(tmp_dir, f"{nid}.mp4")
+        downloaded = False
+        if play_urls:
+            try:
+                download_douyin_video(play_urls, tmp_mp4, timeout=90)
+                downloaded = os.path.isfile(tmp_mp4) and os.path.getsize(tmp_mp4) > 2048
+            except Exception:
+                downloaded = False
+        if not downloaded:
+            work_url = str(note.get("original_video_url") or f"https://www.douyin.com/video/{nid}").strip()
+            detail = fetch_douyin_work_detail(work_url, cfg)
+            fresh_urls = detail.get("play_urls") or []
+            if not fresh_urls:
+                raise RuntimeError(f"未能获取到视频 [{nid}] 的有效播放直链")
+            download_douyin_video(fresh_urls, tmp_mp4, timeout=90)
+        src_media = tmp_mp4
+
+    mp3_path = os.path.join(tmp_dir, f"{nid}.mp3")
+    return extract_audio_mp3_ffmpeg(src_media, mp3_path, bitrate="24k")
+
+
 def transcription_worker_loop():
     print("[语音转录后台 Worker] 启动成功，开启待转录视频扫描...")
-    
-    # 动态把 scripts/pachopngjiaoben 加载到路径，便于复用转录代码
+
     pachopng_dir = os.path.join(ROOT_DIR, "scripts", "pachopngjiaoben")
     if pachopng_dir not in sys.path:
         sys.path.insert(0, pachopng_dir)
-        
+
     try:
         from convert_douyin_notes import transcribe_with_retry
     except ImportError as ie:
         print(f"[语音转录后台 Worker] 导入转录模块失败: {ie}")
-        return
+        transcribe_with_retry = None
 
     import re
     import contextlib
+    import tempfile
+    import shutil
+
+    db_path = os.path.join(ROOT_DIR, "data", "distiller.db")
 
     while True:
         try:
-            # 1. 加载配置参数并校验是否启用转录
-            config_path = os.path.join(ROOT_DIR, "data", "config.json")
-            whisper_url = "http://192.168.110.30:7211/transcribe"
-            whisper_model = "medium"
-            enable_transcribe = True
-            transcribe_interval = 5
-            if os.path.exists(config_path):
-                try:
-                    with open(config_path, "r", encoding="utf-8") as f:
-                        cfg = json.load(f)
-                        whisper_url = cfg.get("whisper_url", whisper_url)
-                        whisper_model = cfg.get("whisper_model", whisper_model)
-                        enable_transcribe = cfg.get("enable_transcribe", True)
-                        transcribe_interval = int(cfg.get("transcribe_interval", 5))
-                except:
-                    pass
-            
-            if not enable_transcribe:
-                # 若未开启转录，等待触发事件或扫描间隔时间（分钟）后继续检查
+            cfg = load_settings()
+            whisper_url = cfg.get("whisper_url", "http://192.168.110.30:7211/transcribe")
+            whisper_model = cfg.get("whisper_model", "medium")
+            enable_transcribe = bool(cfg.get("enable_transcribe", True))
+            transcribe_interval = max(1, int(cfg.get("transcribe_interval", 5) or 5))
+            provider = str(cfg.get("transcribe_provider") or "local").strip().lower()
+            batch_wait_sec = max(0, min(120, int(cfg.get("kaggle_batch_wait_sec", 25) or 0)))
+
+            is_manual_wake = manual_transcribe_event.is_set()
+            if is_manual_wake:
+                manual_transcribe_event.clear()
+
+            pending_notes = _query_pending_transcribe_notes(db_path, limit=10)
+            has_explicit_req = any(int(n.get("transcribe_requested") or 0) == 1 for n in pending_notes)
+
+            if not enable_transcribe and not (is_manual_wake and has_explicit_req):
                 transcribe_trigger_event.wait(timeout=transcribe_interval * 60)
                 transcribe_trigger_event.clear()
                 continue
-            
-            # 2. 查询需要转录的视频（desc 是包含 http 的视频直链，或者标记了转录重试且未达上限的记录）
-            db_path = os.path.join(ROOT_DIR, "data", "distiller.db")
-            conn = sqlite3.connect(db_path, timeout=30.0)
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            
-            pending_notes = cursor.execute("""
-                SELECT n.id, n.title, n.desc, n.blogger_id, b.name as blogger_name 
-                FROM blogger_notes n
-                JOIN bloggers b ON n.blogger_id = b.id
-                WHERE b.is_transcribe = 1 AND n.type = 'video' AND (
-                    n.desc LIKE 'http://%' OR 
-                    n.desc LIKE 'https://%' OR 
-                    n.desc LIKE '[转录失败_第%'
-                )
-            """).fetchall()
-            conn.close()
-            
-            if pending_notes:
-                print(f"[语音转录后台 Worker] 扫描到 {len(pending_notes)} 个待转录/重试视频。")
-                for note in pending_notes:
-                    # 再次加载配置，保证在循环执行期间如果用户关闭了开关，能立即感知并退出
-                    if os.path.exists(config_path):
+
+            if not pending_notes:
+                transcribe_trigger_event.wait(timeout=transcribe_interval * 60)
+                transcribe_trigger_event.clear()
+                continue
+
+            if provider == "kaggle":
+                # 短窗口攒批：避免同时标多条好选题时反复冷启动 T4
+                if not is_manual_wake and batch_wait_sec > 0:
+                    print(f"[语音转录后台 Worker] Kaggle 攒批等待 {batch_wait_sec}s...")
+                    manual_transcribe_event.wait(timeout=batch_wait_sec)
+                    if manual_transcribe_event.is_set():
+                        manual_transcribe_event.clear()
+                    pending_notes = _query_pending_transcribe_notes(db_path, limit=10)
+                if not pending_notes:
+                    continue
+
+                print(f"[语音转录后台 Worker] Kaggle GPU 批处理开始，本批 {len(pending_notes)} 条。")
+                try:
+                    from web.backend.services.kaggle_transcriber import transcribe_batch_on_kaggle
+                except ImportError:
+                    from services.kaggle_transcriber import transcribe_batch_on_kaggle
+
+                log_dir = os.path.join(ROOT_DIR, "data", "logs")
+                os.makedirs(log_dir, exist_ok=True)
+                tmp_dir = tempfile.mkdtemp(prefix="tx_batch_")
+                meta_by_id: Dict[str, Dict[str, Any]] = {}
+                batch_items: List[Dict[str, Any]] = []
+                try:
+                    for note in pending_notes:
+                        nid = str(note["id"])
+                        blogger_name = str(note.get("blogger_name") or "")
+                        title = str(note.get("title") or "")
+                        raw_desc = str(note.get("desc") or "")
+                        retry_count = 0
+                        if raw_desc.startswith("[转录失败_第"):
+                            m = re.search(r"第(\d+)次重试", raw_desc)
+                            if m:
+                                retry_count = int(m.group(1))
+                        task_id = f"tx_{nid}"
+                        log_path = os.path.join(log_dir, f"{task_id}.log")
+                        tx_t0 = time.time()
+                        tx_now_iso = datetime.now().isoformat()
+                        with tasks_lock:
+                            active_transcribe_tasks[task_id] = {
+                                "id": task_id,
+                                "note_id": nid,
+                                "title": title,
+                                "blogger": blogger_name,
+                                "status": "running",
+                                "log_path": log_path,
+                                "created_at": tx_now_iso,
+                                "started_at": tx_now_iso,
+                                "finished_at": None,
+                                "current_step": "本机抽取轻量 MP3 准备推送 Kaggle T4...",
+                            }
+                        create_task_run(
+                            task_id=task_id,
+                            category="crawl",
+                            task_type="transcribe",
+                            task_label="Kaggle 云端语音转录",
+                            target_name=f"{blogger_name} · {(title or nid)[:28]}",
+                            engine="kaggle_t4",
+                            model_name=str(whisper_model or ""),
+                            status="running",
+                            input_data={"note_id": nid, "blogger": blogger_name, "provider": "kaggle", "batch_size": len(pending_notes)},
+                            log_path=log_path,
+                        )
+                        meta_by_id[nid] = {"note": note, "task_id": task_id, "t0": tx_t0, "retry_count": retry_count, "log_path": log_path}
                         try:
-                            with open(config_path, "r", encoding="utf-8") as f:
-                                cfg = json.load(f)
-                                if not cfg.get("enable_transcribe", True):
-                                    print("[语音转录后台 Worker] 用户在任务执行间隙关闭了转录功能，挂起任务。")
-                                    break
-                        except:
-                            pass
+                            mp3_path = _prepare_audio_mp3_for_note(note, cfg, tmp_dir)
+                            batch_items.append({"note_id": nid, "title": title, "audio_path": mp3_path})
+                            with open(log_path, "w", encoding="utf-8") as lf:
+                                lf.write(f"=== Kaggle 语音转录 {task_id} ===\n音频已提取: {mp3_path} ({os.path.getsize(mp3_path)} bytes)\n")
+                        except Exception as ae:
+                            _finalize_transcribe_note(db_path, note, task_id, tx_t0, False, f"准备音频失败: {ae}", retry_count=retry_count)
+                            meta_by_id.pop(nid, None)
 
-                    note_id = note["id"]
-                    raw_desc = note["desc"]
-                    blogger_name = note["blogger_name"]
-                    title = note["title"]
-                    
-                    # 确定真正的视频 URL 和当前的重试次数
-                    video_url = raw_desc
-                    retry_count = 0
-                    if raw_desc.startswith("[转录失败_第"):
-                        match = re.search(r'第(\d+)次重试', raw_desc)
-                        if match:
-                            retry_count = int(match.group(1))
-                        # 从中解析出真正的 http 地址
-                        idx = raw_desc.find("http")
-                        if idx != -1:
-                            video_url = raw_desc[idx:]
-                            
-                    task_id = f"tx_{note_id}"
-                    log_dir = os.path.join(ROOT_DIR, "data", "logs")
-                    os.makedirs(log_dir, exist_ok=True)
-                    log_path = os.path.join(log_dir, f"{task_id}.log")
-                    
-                    # 注册/更新内存任务状态为 running
-                    tx_t0 = time.time()
-                    tx_now_iso = datetime.now().isoformat()
-                    with tasks_lock:
-                        active_transcribe_tasks[task_id] = {
-                            "id": task_id,
-                            "note_id": note_id,
-                            "title": title,
-                            "blogger": f"{blogger_name}",
-                            "status": "running",
-                            "log_path": log_path,
-                            "created_at": tx_now_iso,
-                            "started_at": tx_now_iso,
-                            "finished_at": None,
-                            "current_step": f"正在转录视频 [{retry_count + 1}/3 次重试]"
-                        }
+                    if batch_items:
+                        def _prog_batch(msg: str):
+                            for info in meta_by_id.values():
+                                tid = info["task_id"]
+                                with tasks_lock:
+                                    if tid in active_transcribe_tasks:
+                                        active_transcribe_tasks[tid]["current_step"] = msg
+                                try:
+                                    with open(info["log_path"], "a", encoding="utf-8") as lf:
+                                        lf.write(f"{msg}\n")
+                                except Exception:
+                                    pass
 
-                    create_task_run(
-                        task_id=task_id,
-                        category="crawl",
-                        task_type="transcribe",
-                        task_label="后台语音转录",
-                        target_name=f"{blogger_name} · {(title or note_id)[:28]}",
-                        engine="whisper",
-                        model_name=str(whisper_model or ""),
-                        status="running",
-                        input_data={
-                            "note_id": note_id,
-                            "blogger": blogger_name,
-                            "title": title,
-                            "retry": retry_count + 1,
-                            "whisper_url": whisper_url,
-                        },
-                        log_path=log_path,
-                    )
-                    
-                    success = False
-                    text = ""
-                    
-                    # 将转录的详细控制台信息写入专属 log 文件中，实现任务日志回显
+                        try:
+                            kres = transcribe_batch_on_kaggle(batch_items, cfg, progress_cb=_prog_batch)
+                            k_results = kres.get("results") or {}
+                            km = kres.get("metrics") or {}
+                            metric_note = f"Kaggle T4 ({km.get('total_sec', '?')}s/批, cache={'hit' if km.get('cache_ready') else 'miss'})"
+                            for nid, info in meta_by_id.items():
+                                one = k_results.get(nid) or {"ok": False, "text": "", "error": "Kaggle 未返回该条结果"}
+                                _finalize_transcribe_note(
+                                    db_path,
+                                    info["note"],
+                                    info["task_id"],
+                                    info["t0"],
+                                    bool(one.get("ok")),
+                                    str(one.get("text") if one.get("ok") else (one.get("error") or "转录失败")),
+                                    retry_count=info["retry_count"],
+                                    extra_summary=metric_note,
+                                )
+                        except Exception as ke:
+                            for nid, info in meta_by_id.items():
+                                _finalize_transcribe_note(
+                                    db_path,
+                                    info["note"],
+                                    info["task_id"],
+                                    info["t0"],
+                                    False,
+                                    f"Kaggle 批处理异常: {ke}",
+                                    retry_count=info["retry_count"],
+                                )
+                finally:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                time.sleep(1)
+                continue
+
+            # 本地 Whisper API 模式
+            if not transcribe_with_retry:
+                print("[语音转录后台 Worker] 未加载 local transcribe_with_retry，休眠。")
+                transcribe_trigger_event.wait(timeout=transcribe_interval * 60)
+                transcribe_trigger_event.clear()
+                continue
+
+            print(f"[语音转录后台 Worker] 本地扫描到 {len(pending_notes)} 个待转录/重试视频。")
+            for note in pending_notes:
+                cfg_loop = load_settings()
+                if not cfg_loop.get("enable_transcribe", True) and int(note.get("transcribe_requested") or 0) != 1:
+                    print("[语音转录后台 Worker] 用户在任务执行间隙关闭了转录功能，挂起自动任务。")
+                    break
+
+                note_id = note["id"]
+                raw_desc = str(note.get("desc") or "")
+                blogger_name = str(note.get("blogger_name") or "")
+                title = str(note.get("title") or "")
+                video_url = raw_desc
+                retry_count = 0
+                if raw_desc.startswith("[转录失败_第"):
+                    match = re.search(r"第(\d+)次重试", raw_desc)
+                    if match:
+                        retry_count = int(match.group(1))
+                    idx = raw_desc.find("http")
+                    if idx != -1:
+                        video_url = raw_desc[idx:]
+
+                if not video_url.startswith("http"):
+                    try:
+                        try:
+                            from web.backend.services.video_keyframes import fetch_douyin_work_detail
+                        except ImportError:
+                            from services.video_keyframes import fetch_douyin_work_detail
+                        work_url = str(note.get("original_video_url") or f"https://www.douyin.com/video/{note_id}").strip()
+                        dt = fetch_douyin_work_detail(work_url, cfg_loop)
+                        play_urls = dt.get("play_urls") or []
+                        if play_urls:
+                            video_url = str(play_urls[0])
+                    except Exception as fe:
+                        print(f"[语音转录后台 Worker] 获取最新播放直链失败 ({note_id}): {fe}")
+
+                task_id = f"tx_{note_id}"
+                log_dir = os.path.join(ROOT_DIR, "data", "logs")
+                os.makedirs(log_dir, exist_ok=True)
+                log_path = os.path.join(log_dir, f"{task_id}.log")
+                tx_t0 = time.time()
+                tx_now_iso = datetime.now().isoformat()
+                with tasks_lock:
+                    active_transcribe_tasks[task_id] = {
+                        "id": task_id,
+                        "note_id": note_id,
+                        "title": title,
+                        "blogger": f"{blogger_name}",
+                        "status": "running",
+                        "log_path": log_path,
+                        "created_at": tx_now_iso,
+                        "started_at": tx_now_iso,
+                        "finished_at": None,
+                        "current_step": f"正在本地转录视频 [{retry_count + 1}/3 次重试]",
+                    }
+                create_task_run(
+                    task_id=task_id,
+                    category="crawl",
+                    task_type="transcribe",
+                    task_label="本地语音转录",
+                    target_name=f"{blogger_name} · {(title or note_id)[:28]}",
+                    engine="whisper",
+                    model_name=str(whisper_model or ""),
+                    status="running",
+                    input_data={
+                        "note_id": note_id,
+                        "blogger": blogger_name,
+                        "title": title,
+                        "retry": retry_count + 1,
+                        "whisper_url": whisper_url,
+                    },
+                    log_path=log_path,
+                )
+
+                success = False
+                text = ""
+                if not video_url.startswith("http"):
+                    text = "未能获取有效视频直链"
+                else:
                     try:
                         with open(log_path, "w", encoding="utf-8") as log_file:
                             log_file.write(f"=== 语音转录后台任务 {task_id} 启动 ===\n")
-                            log_file.write(f"博主: {blogger_name}\n")
-                            log_file.write(f"视频标题: {title}\n")
-                            log_file.write(f"视频 URL: {video_url}\n")
-                            log_file.write(f"Whisper 配置: model={whisper_model}, url={whisper_url}\n")
-                            log_file.write(f"尝试次数: 第 {retry_count + 1} 次尝试\n\n")
+                            log_file.write(f"博主: {blogger_name}\n视频标题: {title}\n视频 URL: {video_url}\n")
+                            log_file.write(f"Whisper 配置: model={whisper_model}, url={whisper_url}\n\n")
                             log_file.flush()
-                            
-                            # 捕获 transcribe_with_retry 的标准输出重定向到日志文件中
                             with contextlib.redirect_stdout(log_file):
                                 success, text = transcribe_with_retry(video_url, whisper_url, model=whisper_model, retries=2)
                     except Exception as le:
+                        text = str(le)
                         print(f"[语音转录后台 Worker] 写入任务日志错误: {le}")
-                        
-                    # 3. 回写数据库
-                    conn = sqlite3.connect(db_path, timeout=30.0)
-                    cursor = conn.cursor()
-                    
-                    final_text = ""
-                    if success:
-                        final_text = text
-                        cursor.execute("UPDATE blogger_notes SET desc = ? WHERE id = ?", (final_text, note_id))
-                        print(f"[语音转录后台 Worker] 视频 [{note_id}] 转录成功，内容已回填。")
-                        with tasks_lock:
-                            active_transcribe_tasks[task_id]["status"] = "success"
-                            active_transcribe_tasks[task_id]["finished_at"] = datetime.now().isoformat()
-                            active_transcribe_tasks[task_id]["current_step"] = "转录成功，正文回填完成"
-                        finish_task_run(
-                            task_id,
-                            status="success",
-                            summary=f"转录成功，正文 {len(final_text)} 字（第 {retry_count + 1} 次）",
-                            output_data={"nav_tab": "bloggers", "blogger": blogger_name, "note_id": note_id, "text_len": len(final_text)},
-                            started_ts=tx_t0,
-                        )
-                    else:
-                        if retry_count < 3:
-                            # 允许重试，更新状态标记为下一轮重试
-                            final_text = f"[转录失败_第{retry_count + 1}次重试]: {video_url}"
-                            cursor.execute("UPDATE blogger_notes SET desc = ? WHERE id = ?", (final_text, note_id))
-                            print(f"[语音转录后台 Worker] 视频 [{note_id}] 本轮转录失败，标记以待下轮重试：{text}")
-                            with tasks_lock:
-                                active_transcribe_tasks[task_id]["status"] = "failed"
-                                active_transcribe_tasks[task_id]["finished_at"] = datetime.now().isoformat()
-                                active_transcribe_tasks[task_id]["current_step"] = f"本轮转录失败: {text}"
-                            finish_task_run(
-                                task_id,
-                                status="failed",
-                                summary=f"第 {retry_count + 1} 次转录失败（待重试）",
-                                error_msg=str(text),
-                                output_data={"nav_tab": "bloggers", "blogger": blogger_name, "note_id": note_id},
-                                started_ts=tx_t0,
-                            )
-                        else:
-                            # 达到上限，放弃重试
-                            final_text = f"[转录失败_已达上限]: {video_url}"
-                            cursor.execute("UPDATE blogger_notes SET desc = ? WHERE id = ?", (final_text, note_id))
-                            print(f"[语音转录后台 Worker] 视频 [{note_id}] 转录失败已达上限，停止重试：{text}")
-                            with tasks_lock:
-                                active_transcribe_tasks[task_id]["status"] = "failed"
-                                active_transcribe_tasks[task_id]["finished_at"] = datetime.now().isoformat()
-                                active_transcribe_tasks[task_id]["current_step"] = "转录失败已达上限"
-                            finish_task_run(
-                                task_id,
-                                status="failed",
-                                summary="转录失败已达上限（3 次）",
-                                error_msg=str(text),
-                                output_data={"nav_tab": "bloggers", "blogger": blogger_name, "note_id": note_id},
-                                started_ts=tx_t0,
-                            )
-                                
-                    conn.commit()
-                    
-                    # 4. 同步更新 processed 目录下的 JSON 归档文件
-                    try:
-                        processed_file = os.path.join(ROOT_DIR, "data", "processed", f"{blogger_name}_notes_details.json")
-                        if os.path.exists(processed_file):
-                            with open(processed_file, "r", encoding="utf-8") as f:
-                                details_list = json.load(f)
-                            for item in details_list:
-                                if str(item.get("_feed_id")) == str(note_id):
-                                    item["note"]["desc"] = text if success else f"[转录失败]: {text}"
-                                    break
-                            with open(processed_file, "w", encoding="utf-8") as f:
-                                json.dump(details_list, f, ensure_ascii=False, indent=2)
-                    except Exception as e:
-                        print(f"[语音转录后台 Worker] 同步更新 JSON 归档文件失败: {e}")
 
-                    # 4.5. 当视频转录成功时，立刻触发数据库指标重算，把新解析出的文字/词频/观点句合并进大盘和详情页面中
-                    if success:
-                        try:
-                            from utils.recalculate import recalculate_blogger_stats
-                            recalculate_blogger_stats(blogger_name)
-                        except Exception as re_err:
-                            print(f"[语音转录后台 Worker] 重算指标失败: {re_err}")
-
-                        # 4.6. 异步触发今日早报对应单卡原地重析（仅重跑仍为未转录状态的卡片，已带逐字稿分析过的自动跳过）
-                        def _async_reanalyze_briefing(target_note_id=note_id):
-                            try:
-                                try:
-                                    from web.backend.services.daily_briefing import reanalyze_briefing_cards_for_note
-                                except ImportError:
-                                    from services.daily_briefing import reanalyze_briefing_cards_for_note
-                                res = reanalyze_briefing_cards_for_note(target_note_id)
-                                if res.get("updated", 0) > 0:
-                                    print(f"[语音转录后台 Worker] 已原地重析视频 [{target_note_id}] 的 {res['updated']} 张早报卡片。")
-                            except Exception as ba_err:
-                                print(f"[语音转录后台 Worker] 早报单卡重析失败: {ba_err}")
-
-                        threading.Thread(target=_async_reanalyze_briefing, daemon=True).start()
-                        
-                    conn.close()
-                    time.sleep(1) # 视频间隔安全休眠
-            else:
-                # 任务空闲时，等待触发事件或扫描间隔时间（分钟）后自动扫库
-                transcribe_trigger_event.wait(timeout=transcribe_interval * 60)
-                transcribe_trigger_event.clear()
+                _finalize_transcribe_note(
+                    db_path,
+                    note,
+                    task_id,
+                    tx_t0,
+                    success,
+                    text,
+                    retry_count=retry_count,
+                    extra_summary=f"本地 Whisper（第 {retry_count + 1} 次）",
+                )
+                time.sleep(1)
         except Exception as e:
             print(f"[语音转录后台 Worker] 循环出错: {e}")
             time.sleep(10)
@@ -619,7 +847,7 @@ class BloggerNameUpdate(BaseModel):
 class BloggerCreate(BaseModel):
     name: Optional[str] = ""
     home_url: str = ""
-    is_transcribe: Optional[int] = 1
+    is_transcribe: Optional[int] = 0
     platform: Optional[str] = "douyin"
     biji_account_id: Optional[str] = None
     account: Optional[str] = None  # 手机端/快捷指令简写: "1", "01", "account_01"
@@ -662,6 +890,10 @@ class PendingBijiUploadRequest(BaseModel):
 class BloggerShortcutCreate(BaseModel):
     name: str = ""
     text: str
+    mode: Any = ""
+    tags: Any = None
+    note: str = ""
+    auto_analyze: Any = False
 
 
 
@@ -688,7 +920,7 @@ def get_dashboard_summary():
         cursor.execute("SELECT COUNT(*) as cnt FROM industry_news_cache;")
         news_count = cursor.fetchone()["cnt"]
 
-        cursor.execute("SELECT COUNT(*) as cnt FROM bloggers;")
+        cursor.execute("SELECT COUNT(*) as cnt FROM bloggers WHERE COALESCE(platform, '') != 'inbox';")
         bloggers_count = cursor.fetchone()["cnt"]
 
         cursor.execute("SELECT COUNT(*) as cnt FROM trending_topics WHERE date_str != '' AND platform_tier != 'geek' AND topic_value != '过滤-低价值噪音';")
@@ -816,6 +1048,7 @@ def get_bloggers_list():
             ORDER BY published_at DESC, likes DESC 
             LIMIT 1
         )
+        WHERE COALESCE(b.platform, '') != 'inbox'
         ORDER BY b.total_likes DESC;
     """
     try:
@@ -959,7 +1192,8 @@ def get_biji_accounts():
             SELECT COUNT(*) AS cnt
             FROM bloggers
             WHERE COALESCE(biji_sync_status, '') IN ('pending_upload', 'failed')
-              AND COALESCE(home_url, '') != '';
+              AND COALESCE(home_url, '') != ''
+              AND COALESCE(platform, '') != 'inbox';
             """
         ).fetchone()
         pending_upload_count = int(pending_row["cnt"] or 0) if pending_row else 0
@@ -1935,7 +2169,7 @@ def create_blogger(body: BloggerCreate):
             (
                 blogger_name,
                 clean_home_url,
-                body.is_transcribe if body.is_transcribe is not None else 1,
+                body.is_transcribe if body.is_transcribe is not None else 0,
                 platform_val,
                 name_verified,
                 b_account,
@@ -1949,7 +2183,7 @@ def create_blogger(body: BloggerCreate):
 
         row = cursor.execute("SELECT id, is_transcribe, platform FROM bloggers WHERE name = ?;", (blogger_name,)).fetchone()
         new_id = row["id"] if row else None
-        is_transcribe_val = row["is_transcribe"] if row else 1
+        is_transcribe_val = row["is_transcribe"] if row else 0
         platform_val = row["platform"] if row else "douyin"
 
         created_task_id = None
@@ -2031,6 +2265,7 @@ def upload_pending_bloggers_to_biji(body: Optional[PendingBijiUploadRequest] = N
                 FROM bloggers
                 WHERE COALESCE(biji_sync_status, '') IN ('pending_upload', 'failed')
                   AND COALESCE(home_url, '') != ''
+                  AND COALESCE(platform, '') != 'inbox'
                 ORDER BY id ASC;
                 """
             ).fetchall()
@@ -2177,70 +2412,48 @@ def upload_pending_bloggers_to_biji(body: Optional[PendingBijiUploadRequest] = N
 
 @app.post("/api/bloggers/shortcut")
 def create_blogger_shortcut(body: BloggerShortcutCreate):
-    """通过快捷指令/剪贴板文本快速录入对标博主"""
+    """快捷指令专用接口：仅收录单条抖音视频入「单条灵感库」（博主主页/对标账号请使用 POST /api/bloggers）。"""
     import re
-    import sqlite3
 
     raw_text = body.text.strip()
     if not raw_text:
         raise HTTPException(status_code=400, detail="输入文本不能为空")
 
-    if not re.search(r'https?://[^\s]+', raw_text):
+    if not re.search(r'https?://[^\s]+', raw_text) and not (raw_text.isdigit() and len(raw_text) >= 15):
         raise HTTPException(status_code=400, detail="未在输入文本中找到合法的链接")
 
-    extracted_url, extracted_name, name_verified, detected_platform = parse_blogger_input(
-        raw_text, body.name or ""
-    )
-
-    # 写入数据库
-    conn = get_db_connection()
-    cursor = conn.cursor()
     try:
-        # 检查是否已存在该主页链接的博主
-        cursor.execute("SELECT id, name FROM bloggers WHERE home_url = ?;", (extracted_url,))
-        existing_url = cursor.fetchone()
-        if existing_url:
-            raise HTTPException(
-                status_code=400, 
-                detail=f"该主页链接已录入，博主名称为: {existing_url['name']}"
-            )
+        from web.backend.services.video_keyframes import classify_douyin_share_text
+        from web.backend.services.inbox_clips_service import ingest_inbox_clip
+    except ImportError:
+        from services.video_keyframes import classify_douyin_share_text
+        from services.inbox_clips_service import ingest_inbox_clip
 
-        ensure_biji_quota_columns(conn)
-        cursor.execute("""
-        INSERT INTO bloggers (
-            name, home_url, total_notes, video_count, normal_count, 
-            avg_likes, avg_collects, avg_comments, 
-            total_likes, total_collects, total_comments, platform, name_verified,
-            biji_browser_id, biji_topic_name, biji_sync_status, biji_sync_error
-        ) VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, ?, ?, '', '默认知识库', 'pending_upload', '快捷录入暂存本地，待一键补传至得到');
-        """, (extracted_name, extracted_url, detected_platform, name_verified))
-        conn.commit()
-        
-        cursor.execute("SELECT id, platform FROM bloggers WHERE name = ?;", (extracted_name,))
-        row = cursor.fetchone()
-        new_id = row["id"]
-        platform_val = row["platform"]
+    detected = classify_douyin_share_text(raw_text)
+    if detected.get("kind") != "video" or detected.get("platform") != "douyin":
+        raise HTTPException(
+            status_code=400,
+            detail="该接口仅用于收录单条抖音视频；录入对标博主/主页链接请使用 POST /api/bloggers",
+        )
+
+    try:
+        clip = ingest_inbox_clip(
+            raw_text=raw_text,
+            mode=body.mode or "inbox",
+            tags=body.tags,
+            note=body.note or "",
+            auto_analyze=body.auto_analyze,
+        )
         return {
             "status": "success",
-            "message": "博主录入成功",
-            "data": {
-                "id": new_id,
-                "name": extracted_name,
-                "home_url": extracted_url,
-                "platform": platform_val
-            }
+            "type": "video",
+            "message": f"单条视频已收藏（{clip['inbox_kind_label']}）",
+            "data": clip,
         }
-    except sqlite3.IntegrityError:
-        raise HTTPException(
-            status_code=400, 
-            detail=f"名为 '{extracted_name}' 的博主已存在，请尝试提供不同的昵称。"
-        )
-    except HTTPException as he:
-        raise he
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        conn.close()
+        raise HTTPException(status_code=500, detail=f"单条视频收藏失败: {e}")
 
 
 
@@ -2447,6 +2660,7 @@ def get_all_notes_timeline(limit: int = Query(50)):
                b.name as blogger_name, b.is_transcribe
         FROM blogger_notes n
         JOIN bloggers b ON n.blogger_id = b.id
+        WHERE COALESCE(b.platform, '') != 'inbox'
         ORDER BY n.published_at DESC, n.likes DESC
         LIMIT ?;
         """, (limit,))
@@ -2816,11 +3030,16 @@ tasks_lock = threading.Lock()
 
 # 用于立即唤醒后台转录 Worker 的线程同步事件
 transcribe_trigger_event = threading.Event()
+manual_transcribe_event = threading.Event()
 
 # 默认设置参数
 DEFAULT_SETTINGS = {
     "whisper_url": "http://192.168.110.30:7211/transcribe",
     "whisper_model": "medium",
+    "transcribe_provider": "local",
+    "kaggle_api_token": "",
+    "kaggle_username": "",
+    "kaggle_batch_wait_sec": 25,
     "max_videos": 5,
     "headless": True,
     "enable_transcribe": True,
@@ -3302,6 +3521,10 @@ def get_settings_endpoint():
 class SettingsUpdate(BaseModel):
     whisper_url: str
     whisper_model: str
+    transcribe_provider: Optional[str] = "local"
+    kaggle_api_token: Optional[str] = None
+    kaggle_username: Optional[str] = None
+    kaggle_batch_wait_sec: Optional[int] = 25
     max_videos: int
     transcribe_interval: int = 5
     headless: bool = True
@@ -3375,6 +3598,8 @@ def update_settings_endpoint(settings: SettingsUpdate):
     existing.update({
         "whisper_url": settings.whisper_url,
         "whisper_model": settings.whisper_model,
+        "transcribe_provider": (settings.transcribe_provider or "local").strip().lower() if (settings.transcribe_provider or "").strip().lower() in ("local", "kaggle") else "local",
+        "kaggle_batch_wait_sec": max(0, min(120, int(settings.kaggle_batch_wait_sec if settings.kaggle_batch_wait_sec is not None else existing.get("kaggle_batch_wait_sec", 25)))),
         "max_videos": settings.max_videos,
         "transcribe_interval": settings.transcribe_interval,
         "headless": settings.headless,
@@ -3398,6 +3623,10 @@ def update_settings_endpoint(settings: SettingsUpdate):
         "douyin_max_comments": max(0, min(200, int(settings.douyin_max_comments))),
         "douyin_skip_existing": bool(settings.douyin_skip_existing)
     })
+    if settings.kaggle_api_token is not None:
+        existing["kaggle_api_token"] = str(settings.kaggle_api_token).strip()
+    if settings.kaggle_username is not None:
+        existing["kaggle_username"] = str(settings.kaggle_username).strip()
     if settings.cli_provider is not None:
         p_clean = (settings.cli_provider or "auto").strip().lower()
         existing["cli_provider"] = p_clean if p_clean in ("auto", "agy", "codex") else "auto"
@@ -4817,20 +5046,7 @@ def get_transcribe_tasks():
         return []
         
     try:
-        conn = sqlite3.connect(db_path, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        cursor = conn.cursor()
-        pending_notes = cursor.execute("""
-            SELECT n.id, n.title, b.name as blogger_name
-            FROM blogger_notes n
-            JOIN bloggers b ON n.blogger_id = b.id
-            WHERE b.is_transcribe = 1 AND n.type = 'video' AND (
-                n.desc LIKE 'http://%' OR 
-                n.desc LIKE 'https://%' OR 
-                n.desc LIKE '[转录失败_第%'
-            )
-        """).fetchall()
-        conn.close()
+        pending_notes = _query_pending_transcribe_notes(db_path)
     except Exception as e:
         print(f"Error querying pending transcribe tasks: {e}")
         pending_notes = []
@@ -5096,6 +5312,103 @@ def get_all_agent_tasks():
         
     tasks.sort(key=lambda x: x["created_at"], reverse=True)
     return tasks
+
+class KaggleCheckRequest(BaseModel):
+    kaggle_api_token: Optional[str] = None
+    kaggle_username: Optional[str] = None
+    whisper_model: Optional[str] = None
+
+
+class SingleNoteTranscribeRequest(BaseModel):
+    force: bool = False
+
+
+@app.post("/api/transcribe/kaggle/test")
+def test_kaggle_transcribe_connection(body: Optional[KaggleCheckRequest] = Body(default=None)):
+    """测试 Kaggle KGAT Token 连通性、自动识别用户名并检查模型缓存状态。"""
+    cfg = load_settings()
+    token = (body.kaggle_api_token if (body and body.kaggle_api_token is not None) else cfg.get("kaggle_api_token", "")).strip()
+    username = (body.kaggle_username if (body and body.kaggle_username is not None) else cfg.get("kaggle_username", "")).strip()
+    model = (body.whisper_model if (body and body.whisper_model is not None) else cfg.get("whisper_model", "medium")).strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="请先填写 Kaggle API Token (KGAT_...)")
+    try:
+        try:
+            from web.backend.services.kaggle_transcriber import check_kaggle_connection
+        except ImportError:
+            from services.kaggle_transcriber import check_kaggle_connection
+        data = check_kaggle_connection(token, username=username, model_name=model)
+        return {"status": "success", "data": data}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Kaggle 连接失败: {e}")
+
+
+@app.post("/api/transcribe/kaggle/init-cache")
+def init_kaggle_whisper_cache(body: Optional[KaggleCheckRequest] = Body(default=None)):
+    """一次性在 Kaggle CPU 容器构建私有 faster-whisper 模型缓存（不消耗 GPU 额度）。"""
+    cfg = load_settings()
+    token = (body.kaggle_api_token if (body and body.kaggle_api_token is not None) else cfg.get("kaggle_api_token", "")).strip()
+    username = (body.kaggle_username if (body and body.kaggle_username is not None) else cfg.get("kaggle_username", "")).strip()
+    model = (body.whisper_model if (body and body.whisper_model is not None) else cfg.get("whisper_model", "medium")).strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="请先填写 Kaggle API Token (KGAT_...)")
+    try:
+        try:
+            from web.backend.services.kaggle_transcriber import ensure_whisper_cache_kernel, resolve_kaggle_username
+        except ImportError:
+            from services.kaggle_transcriber import ensure_whisper_cache_kernel, resolve_kaggle_username
+        uname = resolve_kaggle_username(token, username)
+        res = ensure_whisper_cache_kernel(token, uname, model_name=model)
+        return {"status": "success", "data": res}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"构建 Kaggle 模型缓存失败: {e}")
+
+
+@app.post("/api/notes/{note_id}/transcribe")
+def enqueue_single_note_transcribe(note_id: str, body: Optional[SingleNoteTranscribeRequest] = Body(default=None)):
+    """手动触发任意单条视频（对标作品或单条灵感）语音转录，不受博主 is_transcribe=0 限制。"""
+    force = bool(body.force) if body else False
+    db_path = os.path.join(ROOT_DIR, "data", "distiller.db")
+    cfg = load_settings()
+    provider = str(cfg.get("transcribe_provider") or "local").strip().lower()
+
+    conn = sqlite3.connect(db_path, timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute("SELECT id, title, desc, type FROM blogger_notes WHERE id = ? LIMIT 1", (note_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="未找到该作品")
+        cur_desc = str(row["desc"] or "").strip()
+        is_placeholder = (
+            not cur_desc
+            or cur_desc.startswith("http://")
+            or cur_desc.startswith("https://")
+            or cur_desc.startswith("[转录失败_")
+            or cur_desc.startswith("[已取消转录]")
+        )
+        if not force and not is_placeholder and len(cur_desc) >= 20:
+            return {"status": "success", "skipped": True, "provider": provider, "message": "该视频已有逐字稿，无需重复转录"}
+        next_desc = "" if (force and not is_placeholder) else cur_desc
+        if next_desc.startswith("[已取消转录]"):
+            next_desc = next_desc.replace("[已取消转录]", "", 1).strip()
+        elif next_desc.startswith("[转录失败_已达上限]:"):
+            idx = next_desc.find("http")
+            next_desc = next_desc[idx:].strip() if idx != -1 else ""
+        conn.execute("UPDATE blogger_notes SET transcribe_requested = 1, desc = ? WHERE id = ?", (next_desc, note_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+    manual_transcribe_event.set()
+    transcribe_trigger_event.set()
+    return {
+        "status": "success",
+        "skipped": False,
+        "note_id": note_id,
+        "provider": provider,
+        "message": f"已加入单条转录队列（引擎：{'Kaggle T4 云端' if provider == 'kaggle' else '本地 Whisper'}），可在「任务日志」查看进度",
+    }
+
 
 @app.post("/api/transcribe/trigger")
 def trigger_transcription_scan():

@@ -2,9 +2,9 @@
 web/backend/services/video_keyframes.py
 核心职责：抖音单作品协议解析与无水印视频下载、FFmpeg 每秒 1 帧 6 合 1（3x2）拼图生成、以及前端上传图片 Base64 落盘工具。
 主要功能：
-1. resolve_douyin_work_url()：支持分享文案、v.douyin.com 短链、/video/、/note/、modal_id 链接规范化。
-2. fetch_douyin_work_detail()：通过隔离子进程调用 DouYin_Spider 的 DouyinAPI.get_work_info 获取作品元数据、视频直链与互动统计（避免 sys.modules['utils'] 与 scripts/utils 冲突及并发 os.chdir 竞态）。
-3. download_douyin_video()：流式下载视频至本地临时/缓存目录并校验文件有效性。
+1. resolve_douyin_work_url() / classify_douyin_share_text()：支持分享文案、v.douyin.com 短链、/video/、/note/、modal_id 链接规范化及单条视频/博主主页自动识别。
+2. fetch_douyin_work_detail()：通过隔离子进程调用 DouYin_Spider 的 DouyinAPI.get_work_info 获取作品元数据、作者主页、封面、视频直链与互动统计。
+3. download_douyin_video() & trim_video_head_ffmpeg()：流式下载视频至本地缓存目录，并支持 FFmpeg 精确裁切前 15 秒切片（供「好开头」分析与播放）。
 4. generate_contact_sheets_ffmpeg()：调用 ffmpeg 按 1 fps 抽帧并每 6 帧拼成一张 3x2 拼图（自动尝试绘制时间戳并具备无字体兜底）。
 5. save_base64_images()：保存前端上传或粘贴的多张 Base64 图片到本地媒体目录。
 """
@@ -101,8 +101,13 @@ def _lookup_db_transcript(aweme_id: str) -> str:
     return ""
 
 
-def fetch_douyin_work_detail(raw_url: str, cfg: dict) -> Dict[str, Any]:
-    """通过隔离子进程调用 DouYin_Spider 协议接口获取单作品详情、播放地址与统计指标"""
+def fetch_douyin_work_detail(
+    raw_url: str,
+    cfg: dict,
+    fetch_comments: bool = False,
+    max_comments: int = 20,
+) -> Dict[str, Any]:
+    """通过隔离子进程调用 DouYin_Spider 协议接口获取单作品详情、播放地址、统计指标及可选高赞评论"""
     work_url = resolve_douyin_work_url(raw_url)
     cookie_str = normalize_cookie_string(cfg.get("douyin_cookie", ""))
     if not cookie_str:
@@ -117,15 +122,21 @@ def fetch_douyin_work_detail(raw_url: str, cfg: dict) -> Dict[str, Any]:
     env["PYTHONIOENCODING"] = "utf-8"
     env.pop("PYTHONPATH", None)
 
+    req_payload = {
+        "work_url": work_url,
+        "cookie": cookie_str,
+        "fetch_comments": bool(fetch_comments),
+        "max_comments": max(1, min(100, int(max_comments or 20))),
+    }
     proc = subprocess.run(
         [sys.executable, WORK_DETAIL_SCRIPT],
-        input=json.dumps({"work_url": work_url, "cookie": cookie_str}, ensure_ascii=False),
+        input=json.dumps(req_payload, ensure_ascii=False),
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
         env=env,
-        timeout=45,
+        timeout=60 if fetch_comments else 45,
     )
 
     stdout_lines = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
@@ -163,9 +174,17 @@ def fetch_douyin_work_detail(raw_url: str, cfg: dict) -> Dict[str, Any]:
     aweme_id = str(detail.get("aweme_id") or "")
     desc_text = str(detail.get("desc") or "").strip()
     title = desc_text.split("\n")[0].strip() if desc_text else f"抖音作品_{aweme_id}"
-    author = ((detail.get("author") or {}).get("nickname") or "").strip()
+    author_obj = detail.get("author") or {}
+    author = (author_obj.get("nickname") or "").strip()
+    author_sec_uid = str(author_obj.get("sec_uid") or "").strip()
+    author_home_url = f"https://www.douyin.com/user/{author_sec_uid}" if author_sec_uid else ""
     stats = detail.get("statistics") or {}
     video_node = detail.get("video") or {}
+    cover_candidates = (
+        ((video_node.get("cover") or {}).get("url_list") or [])
+        + ((video_node.get("origin_cover") or {}).get("url_list") or [])
+    )
+    cover_url = next((str(u).strip() for u in cover_candidates if u and str(u).strip()), "")
     duration_ms = int(video_node.get("duration") or 0)
     duration_sec = round(duration_ms / 1000.0, 1) if duration_ms > 0 else 0.0
 
@@ -189,6 +208,9 @@ def fetch_douyin_work_detail(raw_url: str, cfg: dict) -> Dict[str, Any]:
         "title": title,
         "desc": desc_text,
         "author": author,
+        "author_sec_uid": author_sec_uid,
+        "author_home_url": author_home_url,
+        "cover_url": cover_url,
         "duration_sec": duration_sec,
         "play_urls": candidate_urls,
         "statistics": {
@@ -197,8 +219,16 @@ def fetch_douyin_work_detail(raw_url: str, cfg: dict) -> Dict[str, Any]:
             "comments": int(stats.get("comment_count") or 0),
             "shares": int(stats.get("share_count") or 0),
         },
+        "comments": payload.get("comments") or [],
+        "comments_error": str(payload.get("comments_error") or ""),
         "db_transcript": _lookup_db_transcript(aweme_id),
     }
+
+
+def fetch_douyin_work_comments(raw_url: str, cfg: dict, max_comments: int = 20) -> List[Dict[str, Any]]:
+    """拉取单条抖音作品高赞一级评论（默认前 20 条）。"""
+    detail = fetch_douyin_work_detail(raw_url, cfg, fetch_comments=True, max_comments=max_comments)
+    return list(detail.get("comments") or [])
 
 
 def _resolve_ffmpeg_bin() -> Optional[str]:
@@ -414,4 +444,149 @@ def save_base64_images(images_b64: List[str], out_dir: str, max_bytes_per_image:
             }
         )
     return saved
+
+
+def classify_douyin_share_text(raw_text: str) -> Dict[str, Any]:
+    """自动识别分享口令/链接是单条视频还是博主主页（兼容 v.douyin.com 短链展开）。"""
+    text = (raw_text or "").strip()
+    if not text:
+        return {"kind": "unknown", "resolved_url": "", "aweme_id": "", "platform": ""}
+
+    if text.isdigit() and 15 <= len(text) <= 22:
+        return {
+            "kind": "video",
+            "resolved_url": f"https://www.douyin.com/video/{text}",
+            "aweme_id": text,
+            "platform": "douyin",
+        }
+
+    m_url = re.search(r"https?://[^\s\"'<>，。》＞}]+", text)
+    if not m_url:
+        return {"kind": "unknown", "resolved_url": "", "aweme_id": "", "platform": ""}
+    url = m_url.group(0).rstrip("}>＞》,，。")
+    resolved = url
+
+    low = url.lower()
+    if "v.douyin.com" in low or "iesdouyin.com" in low:
+        try:
+            r = requests.get(
+                url,
+                allow_redirects=True,
+                timeout=12,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            )
+            if r.url:
+                resolved = r.url
+        except Exception:
+            pass
+
+    r_low = resolved.lower()
+    if "xiaohongshu.com" in r_low or "xhslink.com" in r_low:
+        platform = "xiaohongshu"
+    elif "bilibili.com" in r_low or "b23.tv" in r_low:
+        platform = "bilibili"
+    elif "douyin.com" in r_low or "iesdouyin.com" in r_low:
+        platform = "douyin"
+    else:
+        platform = "unknown"
+
+    m_vid = (
+        re.search(r"/(?:video|note|slides)/(\d{12,22})", resolved)
+        or re.search(r"[?&]modal_id=(\d{12,22})", resolved)
+    )
+    if m_vid and platform == "douyin":
+        return {
+            "kind": "video",
+            "resolved_url": f"https://www.douyin.com/video/{m_vid.group(1)}",
+            "aweme_id": m_vid.group(1),
+            "platform": "douyin",
+        }
+
+    if "douyin.com/user/" in r_low or "space.bilibili.com" in r_low or "xiaohongshu.com/user/profile/" in r_low:
+        return {"kind": "blogger", "resolved_url": resolved, "aweme_id": "", "platform": platform}
+
+    # 若含抖音单作品常见口令关键词且无 /user/，仍视为 video 提示
+    if platform == "douyin" and any(k in text for k in ("复制打开抖音", "看看【", "的作品】")) and "/user/" not in r_low:
+        return {"kind": "video", "resolved_url": resolved, "aweme_id": "", "platform": "douyin"}
+
+    return {"kind": "blogger", "resolved_url": resolved, "aweme_id": "", "platform": platform}
+
+
+def trim_video_head_ffmpeg(src_path: str, dst_path: str, seconds: int = 15) -> str:
+    """使用 ffmpeg 截取视频前 N 秒并输出为网页可直接播放的 H.264/AAC MP4；缺 ffmpeg 时安全复制原文件。"""
+    if not src_path or not os.path.isfile(src_path):
+        raise FileNotFoundError(f"原视频不存在: {src_path}")
+    os.makedirs(os.path.dirname(os.path.abspath(dst_path)), exist_ok=True)
+    sec = max(1, int(seconds or 15))
+    ffmpeg_bin = _resolve_ffmpeg_bin()
+    if not ffmpeg_bin:
+        if os.path.abspath(src_path) != os.path.abspath(dst_path):
+            shutil.copy2(src_path, dst_path)
+        return dst_path
+
+    # 优先精确重编码（确保网页播放器拖动正常、开头精确切到第 15 秒）
+    cmd_enc = [
+        ffmpeg_bin,
+        "-y",
+        "-i",
+        src_path,
+        "-t",
+        str(sec),
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "23",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-movflags",
+        "+faststart",
+        dst_path,
+    ]
+    proc = subprocess.run(cmd_enc, capture_output=True, text=True, errors="replace", timeout=90)
+    if proc.returncode == 0 and os.path.isfile(dst_path) and os.path.getsize(dst_path) > 4096:
+        return dst_path
+
+    # 回退流拷贝
+    cmd_copy = [ffmpeg_bin, "-y", "-i", src_path, "-t", str(sec), "-c", "copy", "-movflags", "+faststart", dst_path]
+    proc2 = subprocess.run(cmd_copy, capture_output=True, text=True, errors="replace", timeout=60)
+    if proc2.returncode == 0 and os.path.isfile(dst_path) and os.path.getsize(dst_path) > 4096:
+        return dst_path
+
+    if os.path.abspath(src_path) != os.path.abspath(dst_path):
+        shutil.copy2(src_path, dst_path)
+    return dst_path
+
+
+def extract_audio_mp3_ffmpeg(src_path: str, dst_mp3: str, bitrate: str = "24k") -> str:
+    """使用 ffmpeg 将视频/音频提取为 16kHz 单声道轻量 MP3，适合低带宽上传 Kaggle 云端 GPU 转录。"""
+    if not src_path or not os.path.isfile(src_path):
+        raise FileNotFoundError(f"媒体文件不存在: {src_path}")
+    ffmpeg_bin = _resolve_ffmpeg_bin()
+    if not ffmpeg_bin:
+        raise RuntimeError("未找到 ffmpeg 可执行文件，无法抽取音频。")
+    os.makedirs(os.path.dirname(os.path.abspath(dst_mp3)), exist_ok=True)
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-i",
+        src_path,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-b:a",
+        str(bitrate or "24k"),
+        "-f",
+        "mp3",
+        dst_mp3,
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=120)
+    if proc.returncode != 0 or not os.path.isfile(dst_mp3) or os.path.getsize(dst_mp3) < 512:
+        raise RuntimeError(f"ffmpeg 提取音频失败: {(proc.stderr or '')[:300]}")
+    return dst_mp3
 

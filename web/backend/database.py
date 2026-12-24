@@ -69,7 +69,7 @@ def init_db():
         total_likes INTEGER,
         total_collects INTEGER,
         total_comments INTEGER,
-        is_transcribe INTEGER DEFAULT 1,
+        is_transcribe INTEGER DEFAULT 0,
         platform TEXT DEFAULT 'douyin',
         name_verified INTEGER DEFAULT 1,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -99,6 +99,28 @@ def init_db():
     existing_note_cols = {col[1] for col in cursor.execute("PRAGMA table_info(blogger_notes);").fetchall()}
     if "duration_sec" not in existing_note_cols:
         cursor.execute("ALTER TABLE blogger_notes ADD COLUMN duration_sec INTEGER DEFAULT 0;")
+    if "inbox_kind" not in existing_note_cols:
+        cursor.execute("ALTER TABLE blogger_notes ADD COLUMN inbox_kind TEXT DEFAULT '';")
+    if "inbox_kinds_json" not in existing_note_cols:
+        cursor.execute("ALTER TABLE blogger_notes ADD COLUMN inbox_kinds_json TEXT DEFAULT '[]';")
+    if "custom_tags_json" not in existing_note_cols:
+        cursor.execute("ALTER TABLE blogger_notes ADD COLUMN custom_tags_json TEXT DEFAULT '[]';")
+    if "user_note" not in existing_note_cols:
+        cursor.execute("ALTER TABLE blogger_notes ADD COLUMN user_note TEXT DEFAULT '';")
+    if "local_video_path" not in existing_note_cols:
+        cursor.execute("ALTER TABLE blogger_notes ADD COLUMN local_video_path TEXT DEFAULT '';")
+    if "inbox_analysis_json" not in existing_note_cols:
+        cursor.execute("ALTER TABLE blogger_notes ADD COLUMN inbox_analysis_json TEXT DEFAULT '{}';")
+    if "inbox_author_name" not in existing_note_cols:
+        cursor.execute("ALTER TABLE blogger_notes ADD COLUMN inbox_author_name TEXT DEFAULT '';")
+    if "inbox_author_url" not in existing_note_cols:
+        cursor.execute("ALTER TABLE blogger_notes ADD COLUMN inbox_author_url TEXT DEFAULT '';")
+    if "created_at" not in existing_note_cols:
+        cursor.execute("ALTER TABLE blogger_notes ADD COLUMN created_at TEXT DEFAULT '';")
+    if "transcribe_requested" not in existing_note_cols:
+        cursor.execute("ALTER TABLE blogger_notes ADD COLUMN transcribe_requested INTEGER DEFAULT 0;")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_blogger_notes_inbox_kind ON blogger_notes(inbox_kind);")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_blogger_notes_tx_req ON blogger_notes(transcribe_requested);")
 
     # 5. 博主蒸馏分析数据表（同时为主数据源：存储 SKILL.md 与报告 HTML，彻底解决博主改名/文件夹散落断联）
     cursor.execute("""
@@ -608,6 +630,24 @@ def init_db():
     );
     """)
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_content_domain_cache_domain ON content_domain_cache(domain);")
+
+    # 22. 系统一次性迁移/元信息标记表
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS system_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT DEFAULT '',
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    mig_key = "migrated_default_blogger_transcribe_off_v1"
+    has_mig = cursor.execute("SELECT 1 FROM system_meta WHERE key = ? LIMIT 1", (mig_key,)).fetchone()
+    if not has_mig:
+        # 一次性将现有对标博主默认改为「等得到同步」(is_transcribe=0)，此后用户手动改回 1 不会被覆盖
+        cursor.execute("UPDATE bloggers SET is_transcribe = 0 WHERE COALESCE(platform, '') != 'inbox';")
+        cursor.execute(
+            "INSERT OR REPLACE INTO system_meta (key, value, updated_at) VALUES (?, '1', CURRENT_TIMESTAMP);",
+            (mig_key,),
+        )
 
     conn.commit()
     try:

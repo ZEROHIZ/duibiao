@@ -783,8 +783,18 @@ curl "http://192.168.110.30:8899/api/x-lists/tweets?signal=signal_any&days=7&sor
 | 方法 | 接口路径 | 说明 |
 |---|---|---|
 | `GET` | `/api/bloggers` | 获取全部对标博主及其作品数、转评赞均值与最新笔记摘要 |
-| `POST` | `/api/bloggers` | 录入新对标博主（支持顺序填满自动分流得到知识库） |
-| `POST` | `/api/bloggers/shortcut` | iOS 快捷指令 / 剪贴板分享口令自动提取 URL 并建档 |
+| `POST` | `/api/bloggers` | 录入新对标博主/主页链接（支持抖音/小红书/B站分享口令与自动分流得到知识库） |
+| `POST` | `/api/bloggers/shortcut` | 快捷指令 · 仅收录单条抖音视频入灵感库（支持中文多选 mode：好开头/好故事/好创意/好选题/仅收藏） |
+| `POST` | `/api/inbox/detect-link` | 识别分享文本是单条视频还是博主主页 |
+| `GET` | `/api/inbox/items` | 查询单条灵感库（支持 kind / tag / q 筛选与全部手打标签汇总） |
+| `POST` | `/api/inbox/clip` | 单条抖音视频入库（`auto_analyze=true` 时下载原视频，仅勾好开头自动切前 15 秒） |
+| `PATCH` | `/api/inbox/items/{note_id}` | 修改单条灵感视频的多选类型（`inbox_kinds`）、手打标签或备注 |
+| `POST` | `/api/inbox/items/{note_id}/analyze` | 后台异步执行前15秒开头/完整故事/剪辑脑洞拆解 |
+| `POST` | `/api/inbox/items/{note_id}/push-topic` | 仅限含「好选题」的条目：结合目标选题库及其绑定对标账号 AI 改写并推入选题库 |
+| `GET` | `/api/inbox/jobs/{job_id}` | 轮询单条灵感拆解或改写推入任务进度 |
+| `POST` | `/api/inbox/items/{note_id}/save-to-details` | 将开头或创意拆解结果转存进细节库 |
+| `POST` | `/api/inbox/items/{note_id}/follow-author` | 顺手一键关注原作者转正为长期对标博主 |
+| `DELETE` | `/api/inbox/items/{note_id}` | 删除单条灵感视频并清理本地 MP4 文件 |
 | `DELETE` | `/api/bloggers/{blogger_id}` | 删除对标博主及相关本地缓存 |
 | `PUT` | `/api/bloggers/{blogger_id}/category` | 修改博主分类（另有 /name, /home_url, /platform, /is_transcribe, /biji_url） |
 | `GET` | `/api/bloggers/{name}/notes` | 获取指定博主的爆款作品列表（支持排序与逐字稿/AI摘要） |
@@ -793,22 +803,28 @@ curl "http://192.168.110.30:8899/api/x-lists/tweets?signal=signal_any&days=7&sor
 | `GET` | `/api/notes/all` | 获取所有博主作品总览时间轴（含 AI 摘要与得到原文链接） |
 | `POST` | `/api/crawl/run` | 手动触发博主主页采集与增量同步 |
 
-### 快捷指令 / 分享口令一键录入博主
+### 快捷指令 · 收录单条抖音视频（独立接口）
 
 * **HTTP 方法**：`POST`
 * **接口路径**：`/api/bloggers/shortcut`
-* **接口说明**：从抖音/小红书分享整段口令中正则提取 `http(s)` 主页链接；留空 `name` 时自动用短链生成临时名并在首次爬取时回填真实昵称。
+* **接口说明**：仅用于收录**单条抖音视频**入「单条灵感库」（与 `POST /api/inbox/clip` 等价；录入对标博主/主页链接请使用 `POST /api/bloggers`，传主页链接本接口会返回 400）。`auto_analyze=false` 默认仅存链接、元数据、标签与备注，不下载不转录不拆解；`auto_analyze=true` 直接下载原视频（`mode=好开头` 自动 FFmpeg 切前 15 秒并删原大文件），不走 Whisper 转录，直接后台看关键帧字幕拆解。
 
 | 字段 | 位置 | 类型 | 必填 | 说明 |
 |---|---|---|---|---|
-| `text` | Body | `string` | 是 | 直接粘贴的平台分享口令或主页链接 |
-| `name` | Body | `string` | 否 | 博主昵称，留空由爬虫自动回填 |
+| `text` | Body | `string` | 是 | 直接粘贴的抖音单条视频分享口令或 `/video/` 链接 |
+| `mode` | Body | `string\|array` | 否 | 单条视频分类（**支持多选**，逗号分隔字符串或数组）：`好开头`（hook，单独选时下载切前 15 秒）| `好故事`（story，全片）| `好创意`（idea，全片）| `好选题`（topic，解锁改写推入选题库）| `仅收藏`（默认，inbox） |
+| `tags` | Body | `string\|array` | 否 | 手打分类标签（支持中文逗号/顿号/空格分隔，如 `婆媳,神转场`） |
+| `note` | Body | `string` | 否 | 可选备注（如“开头摔碗特写很绝”） |
+| `auto_analyze` | Body | `boolean\|string` | 否 | 默认 `false`（仅保存元数据/标签/备注，不下载视频、不转录、不拆解）；传 `true` 或 `自动分析` 直接下载原视频并由 AI 看关键帧字幕拆解（不走语音转录） |
 
 **请求示例：**
 ```json
 {
-  "name": "",
-  "text": "8- 长按复制此条消息，打开抖音搜索 https://v.douyin.com/eumOKrzcYh8/"
+  "text": "8- 长按复制此条消息，打开抖音搜索 https://v.douyin.com/xxxxx/",
+  "mode": ["好开头", "好选题"],
+  "tags": "婆媳,神转场",
+  "note": "开头摔碗特写很抓人",
+  "auto_analyze": false
 }
 ```
 
@@ -816,12 +832,79 @@ curl "http://192.168.110.30:8899/api/x-lists/tweets?signal=signal_any&days=7&sor
 ```json
 {
   "status": "success",
-  "message": "博主录入成功",
+  "type": "video",
+  "message": "单条视频已收藏（好开头）",
   "data": {
-    "id": 179,
-    "name": "未命名_eumOKrzcYh8",
-    "home_url": "https://v.douyin.com/eumOKrzcYh8/"
+    "id": "7512345678901234567",
+    "inbox_kind": "hook",
+    "inbox_kind_label": "好开头",
+    "inbox_kinds": ["hook", "topic"],
+    "inbox_kind_labels": ["好开头", "好选题"],
+    "has_topic_kind": true,
+    "custom_tags": ["婆媳", "神转场"],
+    "local_video_path": "",
+    "duration_sec": 45
   }
+}
+```
+
+### 查询单条灵感库列表与手打标签汇总
+
+* **HTTP 方法**：`GET`
+* **接口路径**：`/api/inbox/items`
+* **接口说明**：按固定类型（好开头/好故事/好创意/仅收藏）、自定义手打标签及关键词筛选单条视频，同时返回各类型计数与去重标签清单。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `kind` | Query | `string` | 否 | `all`（默认）| `hook` | `story` | `idea` | `topic` | `inbox`（也支持中文） |
+| `tag` | Query | `string` | 否 | 按单个手打标签精确筛选 |
+| `q` | Query | `string` | 否 | 搜索标题、备注、作者、标签、逐字稿或拆解内容 |
+
+**请求示例：**
+```bash
+curl "{BASE_URL}/api/inbox/items?kind=hook&tag=%E5%A9%86%E5%AA%B3"
+```
+
+**响应格式：**
+```json
+{
+  "status": "success",
+  "data": {
+    "items": [],
+    "counts": {"all": 3, "hook": 1, "story": 1, "idea": 1, "topic": 1, "inbox": 0},
+    "all_tags": [{"tag": "婆媳", "count": 2}]
+  }
+}
+```
+
+### 将「好选题」灵感结合对标账号 AI 改写并推入选题库
+
+* **HTTP 方法**：`POST`
+* **接口路径**：`/api/inbox/items/{note_id}/push-topic`
+* **接口说明**：仅允许 `inbox_kinds` 包含 `topic`（好选题）的条目调用（否则返回 400）。后台异步读取目标选题库（`my_accounts`）定位及已绑定对标博主（`SKILL.md` + 高赞标题），清洗原视频 `#话题` 噪声后用 LLM 改写成原生 6 维新选题卡写入 `my_account_topics`，并把推入记录写入 `inbox_analysis_json.pushed_topics`。通过 `GET /api/inbox/jobs/{job_id}` 轮询结果。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `note_id` | Path | `string` | 是 | 单条灵感视频 ID |
+| `account_id` | Body | `integer` | 是 | 目标选题库 ID（来自 `GET /api/my-accounts`） |
+| `extra_angle` | Body | `string` | 否 | 本次额外切入角度补充 |
+| `engine` | Body | `string` | 否 | LLM 引擎，默认 `auto` |
+| `model` | Body | `string` | 否 | 指定模型名称（可选） |
+
+**请求示例：**
+```json
+{
+  "account_id": 2,
+  "extra_angle": "聚焦普通打工人避坑视角"
+}
+```
+
+**响应格式：**
+```json
+{
+  "status": "success",
+  "job_id": "ptp_a1b2c3d4e5",
+  "account_name": "商业财经主号"
 }
 ```
 

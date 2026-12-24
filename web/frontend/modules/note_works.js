@@ -55,20 +55,24 @@
 
     function _nwRenderDescHtml(note) {
         const desc = String(note && note.desc ? note.desc : "");
+        const noteId = _nwSafeAttr(note && note.id ? note.id : "");
+        const txBtn = noteId && (note.type === "video" || _nwIsUrlDesc(desc))
+            ? ` <button type="button" class="btn-single-transcribe" onclick="window.triggerSingleNoteTranscribe && window.triggerSingleNoteTranscribe('${noteId}', this)">🎙️ 单条转录</button>`
+            : "";
         if (_nwIsUrlDesc(desc)) {
             const safeUrl = _nwSafeAttr(desc);
             if (note.is_transcribe === 0) {
-                return `<span class="note-status-tip">🚫 语音转录已关闭 (直链: <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="note-inline-link">在新窗口播放</a>)</span>`;
+                return `<span class="note-status-tip">🚫 等得到同步中（已关自动转录） (直链: <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="note-inline-link">在新窗口播放</a>)${txBtn}</span>`;
             }
-            return `<span class="note-status-tip">⏳ 视频已导入，后台语音转录队列正在排队处理中... (直链: <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="note-inline-link">在新窗口播放</a>)</span>`;
+            return `<span class="note-status-tip">⏳ 视频已导入，后台语音转录队列正在排队处理中... (直链: <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="note-inline-link">在新窗口播放</a>)${txBtn}</span>`;
         }
         if (_nwIsFailedDesc(desc)) {
             const httpIdx = desc.indexOf("http");
             const cleanUrl = httpIdx >= 0 ? desc.substring(httpIdx).trim() : "#";
-            return `<span class="note-status-tip is-warn">❌ 语音转译失败 (Whisper 服务繁忙)。原视频链接: <a href="${_nwSafeAttr(cleanUrl)}" target="_blank" rel="noopener noreferrer" class="note-inline-link">点击去原视频播放</a></span>`;
+            return `<span class="note-status-tip is-warn">❌ 语音转译失败。原视频链接: <a href="${_nwSafeAttr(cleanUrl)}" target="_blank" rel="noopener noreferrer" class="note-inline-link">点击去原视频播放</a>${txBtn}</span>`;
         }
         if (!desc.trim()) {
-            return `<span class="note-status-tip">暂无完整文案内容</span>`;
+            return `<span class="note-status-tip">暂无完整文案内容${txBtn}</span>`;
         }
         return `<div class="note-full-text">${_nwEscapeHtml(desc)}</div>`;
     }

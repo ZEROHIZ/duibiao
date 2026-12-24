@@ -408,6 +408,10 @@ function _enterNewAccountMode(isFirstSetup = false) {
 
     const dirEl = document.getElementById("my-acc-input-direction");
     if (dirEl) dirEl.value = "";
+    _renderProfileFields({});
+    _showProfileFeedback("");
+    _bindProfileModeUI();
+    _setProfileViewMode("simple");
     const autoEl = document.getElementById("my-acc-input-auto");
     if (autoEl) autoEl.checked = false;
     const autoDraftEl = document.getElementById("my-acc-input-auto-draft-top");
@@ -496,6 +500,240 @@ function _renderSessionSidebar() {
     };
 }
 
+const PROFILE_SCHEMA_GROUPS_UI = [
+    {
+        key: "positioning",
+        title: "核心定位与变现（7 项）",
+        fields: [
+            ["seed_idea", "原始灵感构想"],
+            ["niche_positioning", "核心赛道与一句话定位"],
+            ["target_audience", "核心目标人群画像"],
+            ["audience_pain_points", "人群深层痛点与情绪缺口"],
+            ["persona_identity", "出镜人设与信任背书"],
+            ["monetization_path", "核心变现路径与钩子产品"],
+            ["content_redlines", "不可触碰红线与避雷禁区"],
+        ],
+    },
+    {
+        key: "visual",
+        title: "视觉锤与听觉锤（7 项）",
+        fields: [
+            ["content_carrier", "核心内容载体与出镜形式"],
+            ["visual_tone", "画面基调与光影配色"],
+            ["camera_framing", "景别构图与镜头运动"],
+            ["subtitle_style", "字幕与花字包装规范"],
+            ["cover_design", "封面构图与点击率公式"],
+            ["visual_hammer", "视觉锤（超级视觉符号）"],
+            ["audio_hammer", "听觉锤（BGM节奏与专属口头禅）"],
+        ],
+    },
+    {
+        key: "voice",
+        title: "语言人格与节奏（5 项）",
+        fields: [
+            ["language_style", "语言人格与说话颗粒度"],
+            ["opening_hook_formula", "前3秒黄金开头套路"],
+            ["narrative_rhythm", "正文叙事结构与剪辑节奏"],
+            ["differentiation_moat", "对标差异化切口"],
+            ["cta_interaction_design", "结尾收口与评论区互动设计"],
+        ],
+    },
+];
+
+let _profileViewMode = "simple"; // simple | full
+let _currentProfileSchema = {};
+
+function _countFilledProfileFields(schema) {
+    if (!schema || typeof schema !== "object") return 0;
+    let cnt = 0;
+    PROFILE_SCHEMA_GROUPS_UI.forEach((g) => {
+        g.fields.forEach(([fk]) => {
+            if (String(schema[fk] || "").trim()) cnt += 1;
+        });
+    });
+    return cnt;
+}
+
+function _hasExtendedProfileFields(schema) {
+    if (!schema || typeof schema !== "object") return false;
+    return PROFILE_SCHEMA_GROUPS_UI.some((g) =>
+        g.fields.some(([fk]) => fk !== "niche_positioning" && String(schema[fk] || "").trim())
+    );
+}
+
+function _setProfileViewMode(mode) {
+    _profileViewMode = mode === "full" ? "full" : "simple";
+    document.querySelectorAll(".my-acc-mode-tab[data-profile-mode]").forEach((btn) => {
+        btn.classList.toggle("active", btn.getAttribute("data-profile-mode") === _profileViewMode);
+    });
+    const panel = document.getElementById("my-acc-profile-panel");
+    if (panel) panel.style.display = _profileViewMode === "full" ? "flex" : "none";
+}
+
+function _renderProfileFields(schema) {
+    _currentProfileSchema = schema && typeof schema === "object" ? { ...schema } : {};
+    const wrap = document.getElementById("my-acc-profile-fields");
+    const cntEl = document.getElementById("my-acc-profile-count");
+    if (cntEl) cntEl.textContent = `已填 ${_countFilledProfileFields(_currentProfileSchema)}/19`;
+    if (!wrap) return;
+
+    wrap.innerHTML = PROFILE_SCHEMA_GROUPS_UI.map(
+        (g) => `
+        <div class="my-acc-profile-group">
+            <div class="my-acc-profile-group-title">${_accEsc(g.title)}</div>
+            <div class="my-acc-profile-grid">
+                ${g.fields
+                .map(
+                    ([fk, label]) => `
+                    <label class="my-acc-profile-field">
+                        <span>${_accEsc(label)}</span>
+                        <input type="text" data-profile-key="${_accEsc(fk)}" value="${_accEsc(_currentProfileSchema[fk] || "")}" placeholder="点击上方「AI 反推定位」自动生成或手填" />
+                    </label>`
+                )
+                .join("")}
+            </div>
+        </div>`
+    ).join("");
+
+    wrap.querySelectorAll("[data-profile-key]").forEach((inp) => {
+        inp.addEventListener("input", () => {
+            const k = inp.getAttribute("data-profile-key");
+            if (!k) return;
+            _currentProfileSchema[k] = inp.value;
+            if (k === "niche_positioning") {
+                const dirEl = document.getElementById("my-acc-input-direction");
+                if (dirEl && !dirEl.value.trim()) dirEl.value = inp.value;
+            }
+            if (cntEl) cntEl.textContent = `已填 ${_countFilledProfileFields(_currentProfileSchema)}/19`;
+            _setDirty(true);
+        });
+    });
+}
+
+function _collectProfileSchemaForSave(direction) {
+    const schema = { ..._currentProfileSchema };
+    document.querySelectorAll("#my-acc-profile-fields [data-profile-key]").forEach((inp) => {
+        const k = inp.getAttribute("data-profile-key");
+        if (k) schema[k] = inp.value.trim();
+    });
+    if (direction) {
+        schema.niche_positioning = schema.niche_positioning || direction;
+    }
+    const cleaned = {};
+    Object.keys(schema).forEach((k) => {
+        const v = String(schema[k] || "").trim();
+        if (v) cleaned[k] = v;
+    });
+    return cleaned;
+}
+
+function _showProfileFeedback(html, isWarn = false) {
+    const fb = document.getElementById("my-acc-profile-feedback");
+    if (!fb) return;
+    if (!html) {
+        fb.style.display = "none";
+        fb.innerHTML = "";
+        return;
+    }
+    fb.className = `my-acc-profile-feedback ${isWarn ? "is-warn" : ""}`;
+    fb.innerHTML = html;
+    fb.style.display = "block";
+}
+
+async function _handleAIDraftProfile() {
+    const btn = document.getElementById("btn-my-acc-ai-draft");
+    const ref_bloggers = _getCheckedBloggerIds();
+    const seed_idea = (document.getElementById("my-acc-input-direction")?.value || "").trim();
+    const name = (document.getElementById("my-acc-input-name")?.value || "").trim();
+    const platform = (document.getElementById("my-acc-input-platform")?.value || "抖音").trim();
+    const category = (document.getElementById("my-acc-input-category")?.value || "").trim();
+    const account_mode = (document.getElementById("my-acc-input-mode")?.value || "knowledge_private").trim();
+
+    if (!ref_bloggers.length && !seed_idea && !name) {
+        showToast("请先勾选至少 1 位对标博主，或先填一行「方向/红线」", "warning");
+        return;
+    }
+
+    const engVal = (document.getElementById("my-acc-engine-select")?.value || "cli").trim().toLowerCase();
+    const engine = engVal === "api" ? "api" : "cli";
+    const origText = btn ? btn.textContent : "✨ AI 反推定位";
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ 正在反推...";
+    }
+    _showProfileFeedback("正在依据当前内容模式、对标作品与方向构想生成 19 维定位档案...");
+
+    try {
+        const res = await fetch(`${API_BASE}/api/my-accounts/ai-draft-profile`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                name,
+                platform,
+                category,
+                account_mode,
+                seed_idea,
+                ref_bloggers,
+                existing_profile: _collectProfileSchemaForSave(seed_idea),
+                target_group: "all",
+                draft_mode: "auto",
+                engine,
+            }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+        const nextSchema = data.profile_schema || {};
+        _renderProfileFields(nextSchema);
+        _setProfileViewMode("full");
+        const dirEl = document.getElementById("my-acc-input-direction");
+        if (dirEl && !dirEl.value.trim() && nextSchema.niche_positioning) {
+            dirEl.value = nextSchema.niche_positioning;
+        }
+        const warnList = Array.isArray(data.dossier_warnings) ? data.dossier_warnings : [];
+        const notes = [];
+        if (data.ai_critique_notes) notes.push(`<strong>总编锐评：</strong>${_accEsc(data.ai_critique_notes)}`);
+        if (warnList.length) notes.push(`<strong>提醒：</strong>${warnList.map(_accEsc).join("；")}`);
+        notes.push("<span>（草稿已回填到下方表单，请检查后点上方「保存」入库）</span>");
+        _showProfileFeedback(notes.join("<br>"), warnList.length > 0);
+        _setDirty(true);
+        showToast(`已生成 ${(data.updated_keys || []).length} 项定位档案草稿，请核对后保存`, "success");
+    } catch (e) {
+        _showProfileFeedback(`反推失败：${_accEsc(e.message)}`, true);
+        showToast(`AI 反推失败：${e.message}`, "error");
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = origText;
+        }
+    }
+}
+
+function _bindProfileModeUI() {
+    document.querySelectorAll(".my-acc-mode-tab[data-profile-mode]").forEach((btn) => {
+        if (btn.dataset.bound === "1") return;
+        btn.dataset.bound = "1";
+        btn.addEventListener("click", () => {
+            _setProfileViewMode(btn.getAttribute("data-profile-mode") || "simple");
+        });
+    });
+    const draftBtn = document.getElementById("btn-my-acc-ai-draft");
+    if (draftBtn && draftBtn.dataset.bound !== "1") {
+        draftBtn.dataset.bound = "1";
+        draftBtn.addEventListener("click", _handleAIDraftProfile);
+    }
+    const clearBtn = document.getElementById("btn-my-acc-clear-profile");
+    if (clearBtn && clearBtn.dataset.bound !== "1") {
+        clearBtn.dataset.bound = "1";
+        clearBtn.addEventListener("click", () => {
+            if (!confirm("确定清空当前 19 维定位档案草稿？（点保存后生效）")) return;
+            _renderProfileFields({});
+            _showProfileFeedback("");
+            _setDirty(true);
+        });
+    }
+}
+
 function _populatePoolForm(acc) {
     document.getElementById("my-acc-edit-id").value = String(acc.id || "");
     document.getElementById("my-acc-input-name").value = acc.name || "";
@@ -506,6 +744,12 @@ function _populatePoolForm(acc) {
     const dir = (acc.positioning || acc.profile_schema?.niche_positioning || "").trim();
     const dirEl = document.getElementById("my-acc-input-direction");
     if (dirEl) dirEl.value = dir;
+
+    const schema = acc.profile_schema && typeof acc.profile_schema === "object" ? acc.profile_schema : {};
+    _renderProfileFields(schema);
+    _showProfileFeedback("");
+    _bindProfileModeUI();
+    _setProfileViewMode(_hasExtendedProfileFields(schema) ? "full" : "simple");
 
     const autoEl = document.getElementById("my-acc-input-auto");
     if (autoEl) autoEl.checked = !!acc.auto_generate;
@@ -697,15 +941,16 @@ async function _handleSaveAccountForm() {
     const url = isEdit ? `${API_BASE}/api/my-accounts/${editId}` : `${API_BASE}/api/my-accounts`;
     const method = isEdit ? "PUT" : "POST";
 
+    const profile_schema = _collectProfileSchemaForSave(direction);
     const payload = {
         name,
         platform,
         category,
         account_mode,
         default_voice_preset_id: 0,
-        positioning: direction,
+        positioning: direction || profile_schema.niche_positioning || "",
         visual_memory: "",
-        profile_schema: direction ? { niche_positioning: direction } : {},
+        profile_schema,
         ref_bloggers,
         ref_x_lists,
         personal_ammo: "",
@@ -969,14 +1214,14 @@ function _renderMiniBriefHTML(topic) {
     return `
         <div class="my-acc-brief-mini">
             ${rows
-                .map(
-                    ([k, v]) => `
+            .map(
+                ([k, v]) => `
                     <div class="my-acc-brief-row">
                         <span class="my-acc-brief-k">${_accEsc(k)}</span>
                         <span class="my-acc-brief-v" title="${_accEsc(v)}">${_accEsc(v)}</span>
                     </div>`
-                )
-                .join("")}
+            )
+            .join("")}
         </div>`;
 }
 
@@ -1138,14 +1383,14 @@ function _renderOutlinePreviewHTML(topic) {
             <div class="my-acc-preview-sec-title">选题立项卡</div>
             <div class="my-acc-brief-grid ${briefCells.length === 1 ? "is-single" : ""}">
                 ${briefCells
-                    .map(
-                        ([key, label, val]) => `
+            .map(
+                ([key, label, val]) => `
                         <div class="my-acc-brief-cell ${key === "why_this_topic" && briefCells.length % 2 === 1 ? "is-wide" : ""}">
                             <div class="my-acc-brief-cell-k">${_accEsc(label)}</div>
                             <div class="my-acc-brief-cell-v">${_accEsc(val)}</div>
                         </div>`
-                    )
-                    .join("")}
+            )
+            .join("")}
             </div>
         </div>`
         : "";
