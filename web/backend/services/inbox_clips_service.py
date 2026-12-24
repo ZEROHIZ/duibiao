@@ -379,7 +379,15 @@ def list_inbox_items(
             or kw in json.dumps(it["analysis"], ensure_ascii=False).lower()
         ]
 
-    return {"items": items, "counts": counts, "all_tags": all_tags}
+    pending_transcribe_count = sum(
+        1 for it in all_items if it.get("transcribe_requested") and not it.get("has_transcript")
+    )
+    return {
+        "items": items,
+        "counts": counts,
+        "all_tags": all_tags,
+        "pending_transcribe_count": pending_transcribe_count,
+    }
 
 
 def ingest_inbox_clip(
@@ -968,14 +976,67 @@ def push_inbox_clip_to_topic_library(
                             from services.kaggle_transcriber import transcribe_batch_on_kaggle
                         mp3_path = os.path.join(tmp_dir, f"{nid}.mp3")
                         extract_audio_mp3_ffmpeg(src_media, mp3_path)
+                        batch_payload = [{"note_id": nid, "title": clip["title"], "audio_path": mp3_path}]
+
+                        # 顺带捎上队列里其他待转录的视频（最多再带 9 条），复用同一次 T4 排队
+                        extra_rows = conn.execute(
+                            """
+                            SELECT id, title, desc, local_video_path, original_video_url
+                            FROM blogger_notes
+                            WHERE id != ? AND type = 'video' AND COALESCE(transcribe_requested, 0) = 1
+                            ORDER BY published_at DESC
+                            LIMIT 9
+                            """,
+                            (nid,),
+                        ).fetchall()
+                        for er in extra_rows:
+                            eid = str(er["id"])
+                            if _is_valid_transcript(er["desc"]):
+                                conn.execute("UPDATE blogger_notes SET transcribe_requested = 0 WHERE id = ?", (eid,))
+                                continue
+                            try:
+                                e_local = _web_url_to_abs_path(str(er["local_video_path"] or ""))
+                                e_src = e_local if (e_local and os.path.isfile(e_local)) else ""
+                                if not e_src:
+                                    e_desc = str(er["desc"] or "").strip()
+                                    e_urls = [e_desc] if e_desc.startswith("http") else []
+                                    if not e_urls:
+                                        e_dt = fetch_douyin_work_detail(
+                                            str(er["original_video_url"] or f"https://www.douyin.com/video/{eid}"),
+                                            cfg_enrich,
+                                        )
+                                        e_urls = e_dt.get("play_urls") or []
+                                    if e_urls:
+                                        e_src = os.path.join(tmp_dir, f"{eid}.mp4")
+                                        download_douyin_video(e_urls, e_src, timeout=90)
+                                if e_src and os.path.isfile(e_src):
+                                    e_mp3 = os.path.join(tmp_dir, f"{eid}.mp3")
+                                    extract_audio_mp3_ffmpeg(e_src, e_mp3)
+                                    batch_payload.append({"note_id": eid, "title": str(er["title"] or ""), "audio_path": e_mp3})
+                            except Exception as ee:
+                                print(f"[InboxPushTopic] 顺带准备队列音频跳过 ({eid}): {ee}")
+
+                        if progress_cb and len(batch_payload) > 1:
+                            progress_cb(f"顺带打包队列里共 {len(batch_payload)} 条音频上 Kaggle T4（省多次排队）...", 26)
                         kres = transcribe_batch_on_kaggle(
-                            [{"note_id": nid, "title": clip["title"], "audio_path": mp3_path}],
+                            batch_payload,
                             cfg_enrich,
                             progress_cb=lambda m: progress_cb(m, 28) if progress_cb else None,
                         )
-                        one = (kres.get("results") or {}).get(nid) or {}
-                        if one.get("ok") and one.get("text"):
-                            tx_text = str(one["text"]).strip()
+                        all_res = kres.get("results") or {}
+                        for b_it in batch_payload:
+                            bid = str(b_it["note_id"])
+                            r_one = all_res.get(bid) or {}
+                            if r_one.get("ok") and str(r_one.get("text") or "").strip():
+                                t_clean = str(r_one["text"]).strip()
+                                if bid == nid:
+                                    tx_text = t_clean
+                                else:
+                                    conn.execute(
+                                        "UPDATE blogger_notes SET desc = ?, transcribe_requested = 0 WHERE id = ?",
+                                        (t_clean, bid),
+                                    )
+                        conn.commit()
                     elif play_urls_tmp:
                         pdir = os.path.join(ROOT_DIR, "scripts", "pachopngjiaoben")
                         if pdir not in os.sys.path:

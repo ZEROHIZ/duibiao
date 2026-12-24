@@ -5416,27 +5416,16 @@ def trigger_transcription_scan():
     count = 0
     if os.path.exists(db_path):
         try:
-            conn = sqlite3.connect(db_path, timeout=30.0)
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT COUNT(*) as cnt
-                FROM blogger_notes
-                WHERE type = 'video' AND (
-                    desc LIKE 'http://%' OR 
-                    desc LIKE 'https://%' OR 
-                    desc LIKE '[转录失败_第%'
-                )
-            """)
-            count = cursor.fetchone()[0]
-            conn.close()
+            count = len(_query_pending_transcribe_notes(db_path))
         except Exception as e:
             print(f"Error checking pending transcription count: {e}")
-            
+
+    manual_transcribe_event.set()
     transcribe_trigger_event.set()
     return {
-        "status": "success", 
+        "status": "success",
         "count": count,
-        "message": f"Transcription scan triggered immediately. Found {count} pending video(s)."
+        "message": f"已立即唤醒批量转录，当前待转 {count} 条（可在「任务日志」查看进度）。",
     }
 
 @app.post("/api/task/cancel/{task_id}")

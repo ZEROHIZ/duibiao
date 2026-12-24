@@ -33,6 +33,7 @@
         items: [],
         counts: { all: 0, hook: 0, story: 0, idea: 0, topic: 0, inbox: 0 },
         allTags: [],
+        pendingTranscribeCount: 0,
         topicAccounts: [],
         topicAccountsLoaded: false,
         selectedTargetAcc: {},
@@ -351,6 +352,7 @@
             state.items = data.items || [];
             state.counts = data.counts || { all: 0, hook: 0, story: 0, idea: 0, topic: 0, inbox: 0 };
             state.allTags = data.all_tags || [];
+            state.pendingTranscribeCount = Number(data.pending_transcribe_count || 0);
             renderInboxView();
             _renderQuickFeedHistoryTags();
         } catch (err) {
@@ -592,6 +594,7 @@
                     <div class="filter-tags">${kindButtons}</div>
                     <div class="inbox-toolbar-right">
                         <input type="text" id="inbox-search-input" class="input-search" value="${_esc(state.q)}" placeholder="搜标题 / 备注 / 作者 / 标签 / 逐字稿...">
+                        <button type="button" id="inbox-btn-flush-tx" class="btn-outline-flat" ${state.pendingTranscribeCount > 0 ? "" : "disabled"} title="立即把队列里所有待转录视频打包送去转录（Kaggle 模式会跳过攒批等待）">🎙️ 批量转录 (${state.pendingTranscribeCount})</button>
                         <button type="button" id="inbox-btn-new-feed" class="btn-primary" style="width:auto; padding:0.38rem 0.9rem;">⚡ 快捷投喂</button>
                     </div>
                 </div>
@@ -624,6 +627,20 @@
             });
         });
         document.getElementById("inbox-btn-new-feed")?.addEventListener("click", () => openQuickFeedModal());
+        const flushBtn = document.getElementById("inbox-btn-flush-tx");
+        if (flushBtn) {
+            flushBtn.addEventListener("click", async () => {
+                flushBtn.disabled = true;
+                try {
+                    const res = await _api("/api/transcribe/trigger", { method: "POST" });
+                    _toast(res.message || "已触发批量转录", "success");
+                    setTimeout(loadItems, 800);
+                } catch (err) {
+                    _toast(`触发批量转录失败：${err.message}`, "error");
+                    flushBtn.disabled = false;
+                }
+            });
+        }
         const searchInp = document.getElementById("inbox-search-input");
         if (searchInp) {
             searchInp.addEventListener("keydown", (e) => {
