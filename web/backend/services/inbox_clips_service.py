@@ -588,7 +588,9 @@ def ingest_inbox_clip(
     finally:
         conn.close()
 
-    if should_wake_transcribe and on_transcribe_needed:
+    # Kaggle 模式下随手标「好选题」仅入队列攒批，不立即唤醒 T4；本地模式立即唤醒
+    provider_now = str(cfg.get("transcribe_provider") or "local").strip().lower()
+    if should_wake_transcribe and on_transcribe_needed and provider_now != "kaggle":
         try:
             on_transcribe_needed()
         except Exception:

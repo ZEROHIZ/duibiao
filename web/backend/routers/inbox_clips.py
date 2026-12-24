@@ -213,7 +213,9 @@ def patch_inbox_item(note_id: str, body: ClipPatchBody):
             cfg_now = _load_app_cfg()
             if cfg_now.get("enable_transcribe", True):
                 if enqueue_note_for_transcription(conn, note_id):
-                    _trigger_transcribe_worker()
+                    provider_now = str(cfg_now.get("transcribe_provider") or "local").strip().lower()
+                    if provider_now != "kaggle":
+                        _trigger_transcribe_worker()
 
             def _bg_enrich_comments(nid_target: str = note_id):
                 c2 = get_db_connection()

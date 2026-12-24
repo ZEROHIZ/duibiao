@@ -3541,8 +3541,8 @@ async function loadSettingsPageData() {
         if (kTokEl) kTokEl.value = settings.kaggle_api_token || "";
         const kUserEl = document.getElementById("setting-kaggle-username");
         if (kUserEl) kUserEl.value = settings.kaggle_username || "";
-        const kWaitEl = document.getElementById("setting-kaggle-batch-wait");
-        if (kWaitEl) kWaitEl.value = String(settings.kaggle_batch_wait_sec !== undefined ? settings.kaggle_batch_wait_sec : 25);
+        const kIntervalEl = document.getElementById("setting-kaggle-batch-interval-min");
+        if (kIntervalEl) kIntervalEl.value = String(settings.kaggle_batch_interval_min !== undefined ? settings.kaggle_batch_interval_min : 60);
         _bindKaggleSettingsEvents();
         _syncTranscribeProviderUI();
         document.getElementById("setting-max-videos").value = settings.max_videos || 5;
@@ -3630,7 +3630,7 @@ async function handleSystemSettingsSubmit(e) {
     const transcribe_provider = (document.getElementById("setting-transcribe-provider")?.value || "local").trim();
     const kaggle_api_token = (document.getElementById("setting-kaggle-token")?.value || "").trim();
     const kaggle_username = (document.getElementById("setting-kaggle-username")?.value || "").trim();
-    const kaggle_batch_wait_sec = parseInt(document.getElementById("setting-kaggle-batch-wait")?.value ?? "25", 10);
+    const kaggle_batch_interval_min = parseInt(document.getElementById("setting-kaggle-batch-interval-min")?.value ?? "60", 10);
     const max_videos = parseInt(document.getElementById("setting-max-videos").value);
     const transcribe_interval = parseInt(document.getElementById("setting-transcribe-interval").value);
     const headless = document.getElementById("setting-headless").value === "true";
@@ -3682,7 +3682,7 @@ async function handleSystemSettingsSubmit(e) {
             transcribe_provider,
             kaggle_api_token,
             kaggle_username,
-            kaggle_batch_wait_sec: Number.isNaN(kaggle_batch_wait_sec) ? 25 : kaggle_batch_wait_sec,
+            kaggle_batch_interval_min: Number.isNaN(kaggle_batch_interval_min) ? 60 : kaggle_batch_interval_min,
             max_videos,
             transcribe_interval,
             headless,

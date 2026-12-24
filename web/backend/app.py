@@ -541,6 +541,7 @@ def transcription_worker_loop():
     import shutil
 
     db_path = os.path.join(ROOT_DIR, "data", "distiller.db")
+    last_kaggle_auto_flush_ts = time.time()
 
     while True:
         try:
@@ -550,7 +551,8 @@ def transcription_worker_loop():
             enable_transcribe = bool(cfg.get("enable_transcribe", True))
             transcribe_interval = max(1, int(cfg.get("transcribe_interval", 5) or 5))
             provider = str(cfg.get("transcribe_provider") or "local").strip().lower()
-            batch_wait_sec = max(0, min(120, int(cfg.get("kaggle_batch_wait_sec", 25) or 0)))
+            raw_b_min = cfg.get("kaggle_batch_interval_min", 60)
+            batch_interval_min = max(0, min(1440, int(raw_b_min if raw_b_min is not None else 60)))
 
             is_manual_wake = manual_transcribe_event.is_set()
             if is_manual_wake:
@@ -570,14 +572,15 @@ def transcription_worker_loop():
                 continue
 
             if provider == "kaggle":
-                # 短窗口攒批：避免同时标多条好选题时反复冷启动 T4
-                if not is_manual_wake and batch_wait_sec > 0:
-                    print(f"[语音转录后台 Worker] Kaggle 攒批等待 {batch_wait_sec}s...")
-                    manual_transcribe_event.wait(timeout=batch_wait_sec)
-                    if manual_transcribe_event.is_set():
-                        manual_transcribe_event.clear()
-                    pending_notes = _query_pending_transcribe_notes(db_path, limit=10)
-                if not pending_notes:
+                # 周期性攒批：仅在手动触发、攒满 10 条、或到达自动清批周期时才发 T4
+                elapsed_min = (time.time() - last_kaggle_auto_flush_ts) / 60.0
+                should_flush = is_manual_wake
+                if not should_flush and enable_transcribe and batch_interval_min > 0:
+                    if len(pending_notes) >= 10 or elapsed_min >= batch_interval_min:
+                        should_flush = True
+                if not should_flush:
+                    transcribe_trigger_event.wait(timeout=30)
+                    transcribe_trigger_event.clear()
                     continue
 
                 print(f"[语音转录后台 Worker] Kaggle GPU 批处理开始，本批 {len(pending_notes)} 条。")
@@ -684,6 +687,7 @@ def transcription_worker_loop():
                                 )
                 finally:
                     shutil.rmtree(tmp_dir, ignore_errors=True)
+                last_kaggle_auto_flush_ts = time.time()
                 time.sleep(1)
                 continue
 
@@ -3040,6 +3044,7 @@ DEFAULT_SETTINGS = {
     "kaggle_api_token": "",
     "kaggle_username": "",
     "kaggle_batch_wait_sec": 25,
+    "kaggle_batch_interval_min": 60,
     "max_videos": 5,
     "headless": True,
     "enable_transcribe": True,
@@ -3524,7 +3529,8 @@ class SettingsUpdate(BaseModel):
     transcribe_provider: Optional[str] = "local"
     kaggle_api_token: Optional[str] = None
     kaggle_username: Optional[str] = None
-    kaggle_batch_wait_sec: Optional[int] = 25
+    kaggle_batch_wait_sec: Optional[int] = None
+    kaggle_batch_interval_min: Optional[int] = 60
     max_videos: int
     transcribe_interval: int = 5
     headless: bool = True
@@ -3599,7 +3605,7 @@ def update_settings_endpoint(settings: SettingsUpdate):
         "whisper_url": settings.whisper_url,
         "whisper_model": settings.whisper_model,
         "transcribe_provider": (settings.transcribe_provider or "local").strip().lower() if (settings.transcribe_provider or "").strip().lower() in ("local", "kaggle") else "local",
-        "kaggle_batch_wait_sec": max(0, min(120, int(settings.kaggle_batch_wait_sec if settings.kaggle_batch_wait_sec is not None else existing.get("kaggle_batch_wait_sec", 25)))),
+        "kaggle_batch_interval_min": max(0, min(1440, int(settings.kaggle_batch_interval_min if settings.kaggle_batch_interval_min is not None else existing.get("kaggle_batch_interval_min", 60)))),
         "max_videos": settings.max_videos,
         "transcribe_interval": settings.transcribe_interval,
         "headless": settings.headless,

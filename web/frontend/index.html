@@ -2509,16 +2509,21 @@
                                         </div>
                                     </div>
                                     <div class="settings-kaggle-ops">
-                                        <div class="settings-field-item" style="max-width: 180px;">
-                                            <label for="setting-kaggle-batch-wait">攒批等待秒数</label>
-                                            <input type="number" id="setting-kaggle-batch-wait" min="0" max="120" value="25">
+                                        <div class="settings-field-item" style="min-width: 240px;">
+                                            <label for="setting-kaggle-batch-interval-min">自动清批频率（随手标「好选题」先攒进队列）</label>
+                                            <select id="setting-kaggle-batch-interval-min">
+                                                <option value="60">每 60 分钟自动清一批（满 10 条提前发，推荐）</option>
+                                                <option value="180">每 3 小时自动清一批（满 10 条提前发）</option>
+                                                <option value="1440">每天自动清一批（24 小时，满 10 条提前发）</option>
+                                                <option value="0">仅手动清批（点「批量转录」或「推入选题库」才发）</option>
+                                            </select>
                                         </div>
                                         <div class="settings-kaggle-btns">
                                             <button type="button" id="btn-test-kaggle" class="btn-outline-flat">测试连接</button>
                                             <button type="button" id="btn-init-kaggle-cache" class="btn-outline-flat">预热模型缓存</button>
                                         </div>
                                     </div>
-                                    <div id="kaggle-test-status" class="settings-kaggle-status">提示：本机 FFmpeg 抽超轻 MP3 后上传至私有临时脚本，T4 转录完立即 os._exit(0) 停表销毁；预热缓存一次后无需重复下载模型。</div>
+                                    <div id="kaggle-test-status" class="settings-kaggle-status">提示：随手标「好选题」仅加入待转录队列，按上方频率自动打包一次上 T4（满 10 条提前发），也可随时点「批量转录」或「推入选题库」立即顺带全转完。</div>
                                 </div>
 
                                 <div class="settings-two-col">
@@ -3660,7 +3665,7 @@
     <script src="modules/recommendations.js?v=20261218_1"></script>
     <script src="modules/api_docs.js?v=20261217_1"></script>
     <script src="modules/inbox_clips.js?v=20261224_10"></script>
-    <script src="app.js?v=20261224_9"></script>
+    <script src="app.js?v=20261224_11"></script>
 </body>
 
 </html>
