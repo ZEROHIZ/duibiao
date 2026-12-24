@@ -375,6 +375,9 @@ def _finalize_transcribe_note(
     cursor = conn.cursor()
     cols = {r[1] for r in cursor.execute("PRAGMA table_info(blogger_notes);").fetchall()}
     has_tx_req = "transcribe_requested" in cols
+    final_status = "success"
+    step_msg = "转录成功，正文回填完成"
+    run_sum = ""
     if success:
         final_text = str(text or "").strip()
         if has_tx_req:
@@ -382,20 +385,10 @@ def _finalize_transcribe_note(
         else:
             cursor.execute("UPDATE blogger_notes SET desc = ? WHERE id = ?", (final_text, note_id))
         print(f"[语音转录后台 Worker] 视频 [{note_id}] 转录成功，内容已回填。")
-        with tasks_lock:
-            if task_id in active_transcribe_tasks:
-                active_transcribe_tasks[task_id]["status"] = "success"
-                active_transcribe_tasks[task_id]["finished_at"] = datetime.now().isoformat()
-                active_transcribe_tasks[task_id]["current_step"] = "转录成功，正文回填完成"
         suffix = f" · {extra_summary}" if extra_summary else ""
-        finish_task_run(
-            task_id,
-            status="success",
-            summary=f"转录成功，正文 {len(final_text)} 字{suffix}",
-            output_data={"nav_tab": "bloggers", "blogger": blogger_name, "note_id": note_id, "text_len": len(final_text)},
-            started_ts=tx_t0,
-        )
+        run_sum = f"转录成功，正文 {len(final_text)} 字{suffix}"
     else:
+        final_status = "failed"
         if retry_count < 3 and video_url.startswith("http"):
             final_text = f"[转录失败_第{retry_count + 1}次重试]: {video_url}"
             cursor.execute("UPDATE blogger_notes SET desc = ? WHERE id = ?", (final_text, note_id))
@@ -411,11 +404,26 @@ def _finalize_transcribe_note(
             print(f"[语音转录后台 Worker] 视频 [{note_id}] 转录失败已达上限，停止重试：{text}")
             step_msg = "转录失败已达上限"
             run_sum = "转录失败已达上限"
-        with tasks_lock:
-            if task_id in active_transcribe_tasks:
-                active_transcribe_tasks[task_id]["status"] = "failed"
-                active_transcribe_tasks[task_id]["finished_at"] = datetime.now().isoformat()
-                active_transcribe_tasks[task_id]["current_step"] = step_msg
+
+    # 必须先提交并释放 SQLite 写锁，再调用 finish_task_run（避免同库双连接自死锁导致状态卡在 running）
+    conn.commit()
+    conn.close()
+
+    with tasks_lock:
+        if task_id in active_transcribe_tasks:
+            active_transcribe_tasks[task_id]["status"] = final_status
+            active_transcribe_tasks[task_id]["finished_at"] = datetime.now().isoformat()
+            active_transcribe_tasks[task_id]["current_step"] = step_msg
+
+    if success:
+        finish_task_run(
+            task_id,
+            status="success",
+            summary=run_sum,
+            output_data={"nav_tab": "bloggers", "blogger": blogger_name, "note_id": note_id, "text_len": len(final_text)},
+            started_ts=tx_t0,
+        )
+    else:
         finish_task_run(
             task_id,
             status="failed",
@@ -424,8 +432,6 @@ def _finalize_transcribe_note(
             output_data={"nav_tab": "bloggers", "blogger": blogger_name, "note_id": note_id},
             started_ts=tx_t0,
         )
-    conn.commit()
-    conn.close()
 
     try:
         processed_file = os.path.join(ROOT_DIR, "data", "processed", f"{blogger_name}_notes_details.json")
