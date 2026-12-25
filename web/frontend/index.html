@@ -688,6 +688,10 @@
                                         </div>
                                     </div>
                                     <div id="ss-mat-form-motif-meta" style="display:none; margin-top:0.45rem;">
+                                        <div class="form-group" style="margin-bottom:0.45rem;">
+                                            <label for="ss-mat-form-core-theme">核心主题（脱离原片道具/台词的 1 句道理，可衍生多种拍法）</label>
+                                            <input type="text" id="ss-mat-form-core-theme" placeholder="如：为什么总是在等，而不是享受当下">
+                                        </div>
                                         <div class="ss-extract-grid">
                                             <div class="form-group">
                                                 <label for="ss-mat-form-side-a" id="ss-mat-form-side-a-label">A方立场</label>
@@ -725,6 +729,7 @@
                             <span>已勾选 <strong id="ss-mat-selected-count">0</strong> 条资产用于融合改编</span>
                             <div style="display:flex; gap:0.6rem;">
                                 <button type="button" id="ss-btn-go-fusion-with-mats" class="btn-primary" style="width:auto; padding:0.35rem 0.9rem;">⚡ 带入融合改编工坊 →</button>
+                                <button type="button" id="ss-btn-batch-delete-mats" class="btn-text" style="border:1px solid var(--accent-primary); color:var(--accent-primary); padding:0.3rem 0.7rem;">🗑 批量删除</button>
                                 <button type="button" id="ss-btn-clear-selected-mats" class="btn-text" style="border:1px solid var(--border-primary); padding:0.3rem 0.7rem;">清空勾选</button>
                             </div>
                         </div>
@@ -3659,7 +3664,7 @@
     <script src="modules/my_accounts.js?v=20261224_8"></script>
     <script src="modules/task_logs.js?v=20261126_2"></script>
     <script src="modules/note_works.js?v=20261224_9"></script>
-    <script src="modules/story_studio.js?v=20261224_1"></script>
+    <script src="modules/story_studio.js?v=20261225_2"></script>
     <script src="modules/prompts_ui.js?v=20261201_1"></script>
     <script src="modules/x_lists.js?v=20261209_3"></script>
     <script src="modules/recommendations.js?v=20261218_1"></script>

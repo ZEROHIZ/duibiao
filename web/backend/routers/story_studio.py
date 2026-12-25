@@ -212,6 +212,7 @@ def _normalize_asset_kind(raw: Any) -> str:
 def _normalize_motif_meta(raw: Any) -> Dict[str, str]:
     src = raw if isinstance(raw, dict) else {}
     return {
+        "core_theme": str(src.get("core_theme") or "").strip(),
         "side_a": str(src.get("side_a") or "").strip(),
         "side_b": str(src.get("side_b") or "").strip(),
         "engine": str(src.get("engine") or "").strip(),
@@ -332,6 +333,7 @@ def _serialize_material(row) -> Dict[str, Any]:
         lc = "evergreen"
         ttl = 0
         exp = ""
+    motif_meta = _normalize_motif_meta(_safe_json_loads(d.get("motif_meta_json"), {}))
     return {
         "id": d["id"],
         "title": d["title"],
@@ -341,7 +343,8 @@ def _serialize_material(row) -> Dict[str, Any]:
         "motif_id": int(d.get("motif_id") or 0),
         "motif_title": "",
         "linked_details_count": 0,
-        "motif_meta": _normalize_motif_meta(_safe_json_loads(d.get("motif_meta_json"), {})),
+        "core_theme": motif_meta.get("core_theme", ""),
+        "motif_meta": motif_meta,
         "lifecycle": lc,
         "ttl_days": ttl,
         "expires_at": exp,
@@ -2811,6 +2814,46 @@ def update_material(mat_id: int, body: MaterialSaveBody):
         conn.commit()
         row = conn.execute("SELECT * FROM story_materials WHERE id = ?", (mat_id,)).fetchone()
         return {"status": "success", "data": _serialize_material(row)}
+    finally:
+        conn.close()
+
+
+class MaterialsBatchDeleteBody(BaseModel):
+    ids: List[int]
+    delete_children: bool = False
+
+
+@router.post("/api/story-studio/materials/batch-delete")
+def batch_delete_materials(body: MaterialsBatchDeleteBody):
+    clean_ids: List[int] = []
+    seen = set()
+    for raw_id in body.ids or []:
+        try:
+            iv = int(raw_id)
+            if iv > 0 and iv not in seen:
+                seen.add(iv)
+                clean_ids.append(iv)
+        except Exception:
+            continue
+    if not clean_ids:
+        raise HTTPException(status_code=400, detail="请至少勾选 1 条要删除的资产")
+
+    conn = get_db_connection()
+    try:
+        ph = ",".join("?" for _ in clean_ids)
+        if body.delete_children:
+            cur = conn.execute(
+                f"DELETE FROM story_materials WHERE id IN ({ph}) OR motif_id IN ({ph})",
+                clean_ids + clean_ids,
+            )
+            deleted = int(cur.rowcount or 0)
+        else:
+            cur = conn.execute(f"DELETE FROM story_materials WHERE id IN ({ph})", clean_ids)
+            deleted = int(cur.rowcount or 0)
+            # 解绑未被勾选的子细节，避免产生悬空 motif_id
+            conn.execute(f"UPDATE story_materials SET motif_id = 0 WHERE motif_id IN ({ph})", clean_ids)
+        conn.commit()
+        return {"status": "success", "deleted": deleted}
     finally:
         conn.close()
 

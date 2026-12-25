@@ -734,6 +734,7 @@ def _resolve_prompt_domain_ctx(domain_pack: Optional[Dict[str, Any]] = None) -> 
 def _normalize_motif_meta(raw: Any) -> Dict[str, str]:
     src = raw if isinstance(raw, dict) else {}
     return {
+        "core_theme": str(src.get("core_theme") or "").strip(),
         "side_a": str(src.get("side_a") or "").strip(),
         "side_b": str(src.get("side_b") or "").strip(),
         "engine": str(src.get("engine") or "").strip(),
@@ -1651,6 +1652,7 @@ def organize_material_with_ai(
     "content": "{motif_content_hint}",
     "tags": ["1~2个短标签"],
     "motif_meta": {{
+      "core_theme": "1句大白话核心主题/人生命题（完全脱离原片具体人物、道具和台词，如：为什么总是在等而不是享受当下；同一主题可演化多种完全不同的拍法）",
       "side_a": "{eff_ms['side_a_label']}（25字以内大白话）",
       "side_b": "{eff_ms['side_b_label']}（25字以内大白话）",
       "engine": "{eff_ms['engine_label']}（25字以内大白话，说清为啥能反复火）"
@@ -1865,6 +1867,7 @@ def brainstorm_story_seeds_with_ai(
       "emotion_tone": "基调标签",
       "tags": ["适用子场景1", "适用子场景2"],
       "motif_meta": {{
+        "core_theme": "1句大白话核心主题/底层道理（脱离具体人物道具，可衍生多种拍法）",
         "side_a": "{ms['side_a_label']}",
         "side_b": "{ms['side_b_label']}",
         "engine": "{ms['engine_label']}"
@@ -2028,8 +2031,14 @@ def _format_material_for_fusion(
 
     motif_meta = _normalize_motif_meta(material.get("motif_meta"))
     if asset_kind == "motif" or any(motif_meta.values()):
+        theme_line = (
+            f"    - 核心主题（可完全跳出原片骨架、围绕此道理重造新拍法）: {motif_meta['core_theme']}\n"
+            if motif_meta.get("core_theme")
+            else ""
+        )
         lines.append(
             "  母题结构引擎:\n"
+            f"{theme_line}"
             f"    - {ms['side_a_label']}: {motif_meta.get('side_a') or '—'}\n"
             f"    - {ms['side_b_label']}: {motif_meta.get('side_b') or '—'}\n"
             f"    - {ms['engine_label']}: {motif_meta.get('engine') or '—'}"

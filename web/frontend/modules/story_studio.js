@@ -518,6 +518,11 @@
             });
         }
 
+        const btnBatchDelMats = document.getElementById("ss-btn-batch-delete-mats");
+        if (btnBatchDelMats) {
+            btnBatchDelMats.addEventListener("click", handleBatchDeleteMaterials);
+        }
+
         // 融合工坊控件
         const fwSelect = document.getElementById("ss-fusion-fw-select");
         if (fwSelect) fwSelect.addEventListener("change", onFusionFrameworkChanged);
@@ -2431,6 +2436,7 @@
                 const domName = getDomainName(m.domain);
                 const driveSub = m.drive_tag ? `${domName} · ${m.drive_tag}` : domName;
 
+                const coreTheme = kind === "motif" ? String((m.motif_meta && m.motif_meta.core_theme) || m.core_theme || "").trim() : "";
                 let coreLine = String(m.summary || "").trim();
                 if (!coreLine && kind === "motif") {
                     const mm = m.motif_meta || {};
@@ -2462,6 +2468,7 @@
                         </td>
                         <td class="ss-mat-col-main">
                             <div class="ss-mat-row-title">${_esc(m.title)} ${_formatMotifLifecycleBadge(m)}</div>
+                            ${coreTheme ? `<div class="ss-mat-row-sub" style="color:var(--accent-primary); font-weight:600;">主题：${_esc(coreTheme)}</div>` : ""}
                             ${coreLine ? `<div class="ss-mat-row-sub">${_esc(coreLine)}</div>` : ""}
                         </td>
                         <td class="ss-mat-col-rel" onclick="event.stopPropagation()">${relHtml}</td>
@@ -2693,6 +2700,10 @@
                         </div>
                     </div>
                     <div id="ss-mat-edit-motif-meta" style="display:${kind === "motif" ? "block" : "none"};">
+                        <div class="form-group">
+                            <label for="ss-mat-edit-core-theme">核心主题（脱离原片道具/台词的 1 句道理，可演化多种拍法）</label>
+                            <input type="text" id="ss-mat-edit-core-theme" value="${_esc(mm.core_theme || mat.core_theme || "")}" placeholder="如：为什么总是在等，而不是享受当下">
+                        </div>
                         <div class="ss-seed-edit-grid">
                             <div class="form-group">
                                 <label for="ss-mat-edit-side-a" id="ss-mat-edit-side-a-label">${_esc(ms.side_a_label)}</label>
@@ -2791,7 +2802,14 @@
         const localLinkedDetails = kind === "motif" ? state.materials.filter((x) => Number(x.motif_id) === mat.id) : [];
         const cachedLinkedDetails = kind === "motif" && Array.isArray(state.activeMotifDetails[mat.id]) ? state.activeMotifDetails[mat.id] : [];
         const linkedDetails = cachedLinkedDetails.length > localLinkedDetails.length ? cachedLinkedDetails : localLinkedDetails;
+        const coreThemeVal = String(mm.core_theme || mat.core_theme || "").trim();
         const hasMotifMeta = mm.side_a || mm.side_b || mm.engine;
+        const coreThemeHtml = coreThemeVal
+            ? `<div style="border-left:3px solid var(--accent-primary); background:var(--bg-primary); padding:0.48rem 0.72rem; margin-bottom:0.75rem;">
+                    <span class="ss-mm-k">核心主题（可脱离原片骨架自由演化多种拍法）</span>
+                    <div class="ss-mm-v" style="font-weight:700; margin-top:0.15rem;">${_esc(coreThemeVal)}</div>
+               </div>`
+            : "";
         const linkedSectionHtml =
             kind === "motif"
                 ? `<section class="ss-seed-elems" style="margin-top:1rem;">
@@ -2799,6 +2817,7 @@
                         <span class="ss-seed-section-label">套路结构 &amp; 关联细节</span>
                         <button type="button" id="ss-btn-detail-pack-motif" class="btn-text ss-seed-ai-btn">⚡ 打包母题+细节去融合</button>
                     </div>
+                    ${coreThemeHtml}
                     ${hasMotifMeta
                     ? `<div class="ss-motif-meta-grid" style="margin-bottom:0.85rem;">
                                 <div><span class="ss-mm-k">${_esc(ms.side_a_label)}</span><div class="ss-mm-v">${_esc(mm.side_a || "—")}</div></div>
@@ -2925,6 +2944,7 @@
         const motif_meta =
             asset_kind === "motif"
                 ? {
+                    core_theme: (document.getElementById("ss-mat-edit-core-theme")?.value || "").trim(),
                     side_a: (document.getElementById("ss-mat-edit-side-a")?.value || "").trim(),
                     side_b: (document.getElementById("ss-mat-edit-side-b")?.value || "").trim(),
                     engine: (document.getElementById("ss-mat-edit-engine")?.value || "").trim(),
@@ -3017,6 +3037,43 @@
         }
     }
 
+    async function handleBatchDeleteMaterials() {
+        const ids = Array.from(state.selectedMaterialIds)
+            .map((x) => Number(x))
+            .filter((x) => x > 0);
+        if (!ids.length) {
+            _toast("请先勾选要删除的资产", "info");
+            return;
+        }
+        if (!confirm(`确认永久删除已勾选的 ${ids.length} 条资产？（已挂载的具体细节将自动解绑保留，若也勾选则一并删除）`)) {
+            return;
+        }
+        const btn = document.getElementById("ss-btn-batch-delete-mats");
+        if (btn) btn.disabled = true;
+        try {
+            const res = await _api("/api/story-studio/materials/batch-delete", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ ids, delete_children: false }),
+            });
+            const deletedCnt = Number(res.deleted || ids.length);
+            ids.forEach((id) => {
+                state.selectedMaterialIds.delete(id);
+                delete state.materialRoles[id];
+            });
+            if (state.activeMaterialId && ids.includes(Number(state.activeMaterialId))) {
+                closeMaterialDetail();
+            }
+            _toast(`已批量删除 ${deletedCnt} 条资产`, "success");
+            await loadMaterials();
+            renderFusionConfigPanel();
+        } catch (err) {
+            _toast(`批量删除失败：${err.message}`, "error");
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
     async function handleManualMaterialSubmit(e) {
         e.preventDefault();
         const title = document.getElementById("ss-mat-form-title").value.trim();
@@ -3027,6 +3084,7 @@
         const motif_meta =
             asset_kind === "motif"
                 ? {
+                    core_theme: (document.getElementById("ss-mat-form-core-theme")?.value || "").trim(),
                     side_a: (document.getElementById("ss-mat-form-side-a")?.value || "").trim(),
                     side_b: (document.getElementById("ss-mat-form-side-b")?.value || "").trim(),
                     engine: (document.getElementById("ss-mat-form-engine")?.value || "").trim(),
