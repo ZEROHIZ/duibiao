@@ -690,7 +690,7 @@ API_DOCS_CATALOG: List[Dict[str, Any]] = [
                 "title": "快捷指令 · 收录单条抖音视频（独立接口）",
                 "method": "POST",
                 "path": "/api/bloggers/shortcut",
-                "summary": "仅用于收录**单条抖音视频**入「单条灵感库」（与 `POST /api/inbox/clip` 等价；录入对标博主主页请用 `POST /api/bloggers`）。**日常无需填写 `auto_analyze`**，系统直接按 `mode` 自动分流：`仅收藏`＝只存链接与标签；纯 `好选题`＝抓前 20 条热评 + 进 Kaggle 周期攒批队列（不下 MP4）；`好开头 + 好选题`＝抓热评 + 进 Kaggle 队列 + 切前 15 秒拆开头；`好故事 / 好创意`（含与 `好选题` 多选）＝下载全片并拉片看图，自动把识别出的字幕回写进逐字稿（含 `好选题` 时同步抓热评，不重复进 Kaggle）；纯 `好开头`＝切前 15 秒拆开头。仅在显式传 `auto_analyze: false` 时强制仅存链接。",
+                "summary": "仅用于收录**单条抖音视频**入「单条灵感库」（与 `POST /api/inbox/clip` 等价；录入对标博主主页请用 `POST /api/bloggers`）。**日常无需填写 `auto_analyze`**，系统直接按 `mode` 自动分流：`仅收藏`＝只存链接与标签；纯 `好选题`＝抓前 20 条热评 + 进 Kaggle 周期攒批队列（不下 MP4）；纯 `好开头` 或 `好开头 + 好选题`＝切前 15 秒拆开头（含 `好选题` 时同步抓热评并进 Kaggle 队列）；只勾 `好故事`＝下全片完整拉片并回写字幕；只勾 `好创意`＝下全片拆剪辑/脑洞并回写字幕；同时勾 `好故事 + 好创意`（无论顺序与是否叠加其他标签）＝下全片按 **2 步依次跑「完整拉片 + 剪辑脑洞拆解」** 并回写字幕（含 `好选题` 时同步抓热评，不重复进 Kaggle）。仅在显式传 `auto_analyze: false` 时强制仅存链接。",
                 "params": [
                     {"name": "text", "in": "Body", "type": "string", "required": "是", "desc": "直接粘贴的抖音单条视频分享口令或 `/video/` 链接"},
                     {"name": "mode", "in": "Body", "type": "string|array", "required": "否", "desc": "单条视频分类（**支持多选**，逗号分隔字符串或数组）：`好开头`（hook，单独选时下载切前 15 秒）| `好故事`（story，全片）| `好创意`（idea，全片）| `好选题`（topic，解锁改写推入选题库）| `仅收藏`（默认，inbox）"},

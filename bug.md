@@ -1212,3 +1212,32 @@
 * **解决方案**：
   1. 在 [database.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/database.py) 新增 `track` 列时紧接着执行 `UPDATE story_domains SET track = 'story' WHERE id = 'story';`；
   2. 在 [studio_taxonomy.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/studio_taxonomy.py) 的 `ensure_default_domains()` 中，当 `not cur_color`（未完成过新字段初始化的历史行）时强制按 `item["track"]` 补齐 `track`。
+
+---
+
+## Bug: 单条灵感库已拉片作品再次进入仍显示黑色「🎬 完整拉片」主按钮，且未展示已入库状态
+
+* **发生时间**：2026-12-25
+* **问题现象**：单条灵感库中已经完成完整拉片的视频，再次进入该页面时，底部仍突出显示黑色的「🎬 完整拉片」主按钮，既不展示「已拉片 #FW-X」状态，也没有直达拉片报告的按钮。
+* **主要根源**：
+  1. `inbox_clips_service.py` 的 `list_inbox_items()` 与 `story_studio.py` 的 `list_benchmark_works()` 仅查询 `story_frameworks.source_note_id` 构建 `note_id -> framework_id` 映射，遗漏了通过 `framework_variants.note_id` 归并挂载到已有框架的作品；
+  2. `inbox_clips.js` 的 `_renderAnalysisCard()` 限定了 `it.inbox_kind === "story"` 才渲染已拉片提示卡，而多选「好开头 + 好故事 + 好选题」时主类型 `inbox_kind` 为 `"hook"`，导致提示被跳过；
+  3. `_renderClipCard()` 的底部按钮区未根据 `extracted_framework_id` / `analysis.kind` 区分已完成态，且 `[data-jump-fw]` 仅切换了 `story-studio` 标签页，未调用 `StoryStudio.jumpToFrameworkDetail(fwId)` 直达对应报告。
+* **解决方案**：
+  1. 在 [inbox_clips_service.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/inbox_clips_service.py) 新增 `_build_extracted_framework_map()`（同时查询 `story_frameworks.source_note_id` 与 `framework_variants` 关联 `story_frameworks` 的有效记录，排除已删框架的悬空 ID），并在 [story_studio.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/story_studio.py) 的 `list_benchmark_works()` 中同步补齐 `framework_variants` 映射；
+  2. 在 [inbox_clips.js](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/modules/inbox_clips.js) 中解除 `_renderAnalysisCard()` 对 `inbox_kind === "story"` 的限制、新增顶部 `🎬 已拉片 #FW-X` 徽标、将已拉片/已拆解项的黑色主按钮替换为 `📋 查看拉片报告 (#FW-X)` 与带二次确认的次级 `↻ 重新拉片/重拆` 按钮，并让 `[data-jump-fw]` 调用 `StoryStudio.initOrRefresh()` + `StoryStudio.jumpToFrameworkDetail(fwId)`；
+  3. 在 [index.html](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/index.html) 升级 `inbox_clips.js?v=20261225_2` 刷新前端缓存。
+
+---
+
+## Bug: 单条灵感库多选标签时按传参/勾选顺序挑拆解模式，导致含「好故事 / 好创意」的组合误跑 15 秒开头拆解并漏字幕
+
+* **发生时间**：2026-12-25
+* **问题现象**：多选同时勾选 `好开头` 与 `好故事` / `好创意`（例如 `["hook", "story", "topic"]`）时，系统虽跳过了 Kaggle 且下载了全片 MP4，但后台却只执行了前 15 秒开头拆解，完整拉片未跑，且全片字幕未回写 `desc`。
+* **主要根源**：
+  1. `inbox_clips_service.py` 的 `ingest_inbox_clip()` 使用 `next((k for k in inbox_kinds if k in ("story", "idea", "hook")), "")`，按输入顺序而非固定优先级挑选拆解目标；
+  2. `analyze_inbox_clip()` 与 `routers/inbox_clips.py` 的 `start_inbox_analyze()` 在未传 `mode` 时仅读取单值列 `inbox_kind`（多选时存的是首项），未按 `inbox_kinds_json` 计算优先级。
+* **解决方案**：
+  1. 在 [inbox_clips_service.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/inbox_clips_service.py) 新增 `pick_primary_analyze_mode()`，固定优先级 `story > idea > hook`（仅纯 `hook` 或 `hook + topic` 才返回 `hook`），并统一替换 `ingest_inbox_clip()` 与 `analyze_inbox_clip()` 的默认模式解析；
+  2. 在 [inbox_clips.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/inbox_clips.py) 的 `start_inbox_analyze()` 中读取 `inbox_kinds_json` 并复用 `pick_primary_analyze_mode()`；
+  3. 同步更新 [api_docs_catalog.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/api_docs_catalog.py) 中 `blog-shortcut` 的分流优先级说明。

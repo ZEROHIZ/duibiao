@@ -5,7 +5,7 @@
  * 1. 全局快捷投喂弹窗（#modal-quick-feed）：粘贴分享口令自动识别「单条视频」或「博主主页」，
  *    支持中文多选分类（好开头[切前15秒] / 好故事 / 好创意 / 好选题 / 仅收藏）、手打标签（带历史快选）、备注与自动拆解开关。
  * 2. 单条灵感库（#inbox-clips-root）：两排筛选（固定类型 + 动态手打标签汇总）、关键词搜索、
- *    本地原视频/15秒切片原地播放、原地多选编辑分类/标签/备注、轮询 AI 拆解结果、转存细节库、
+ *    本地原视频/15秒切片原地播放、原地多选编辑分类/标签/备注、轮询 AI 拆解结果、已拉片态展示与直达报告、转存细节库、
  *    仅对勾选「好选题」的条目开放目标选题库选择并结合对标账号 AI 改写推入、以及一键关注作者。
  */
 
@@ -167,9 +167,11 @@
             return;
         }
         const hasTopic = modes.includes("好选题");
-        const hasFull = modes.includes("好故事") || modes.includes("好创意");
-        const hasHook = modes.includes("好开头");
-        if (hasFull) {
+        const hasStory = modes.includes("好故事");
+        const hasIdea = modes.includes("好创意");
+        if (hasStory && hasIdea) {
+            submitBtn.textContent = hasTopic ? "抓评 + 全片拉片与拆脑洞" : "下载全片：拉片 + 拆脑洞";
+        } else if (hasStory || hasIdea) {
             submitBtn.textContent = hasTopic ? "抓评 + 下载全片拉片" : "下载全片并拉片";
         } else if (hasHook && hasTopic) {
             submitBtn.textContent = "抓评入队 + 切前15秒拆解";
@@ -365,11 +367,11 @@
         return [it.inbox_kind || "inbox"];
     }
 
-    function _pickPrimaryAnalyzeMode(kinds) {
-        if (kinds.includes("story")) return "story";
-        if (kinds.includes("idea")) return "idea";
-        if (kinds.includes("hook")) return "hook";
-        return "";
+    function _pickActionAnalyzeModes(kinds) {
+        const fullModes = ["story", "idea"].filter((m) => kinds.includes(m));
+        if (fullModes.length) return fullModes;
+        if (kinds.includes("hook")) return ["hook"];
+        return [];
     }
 
     function _formatAccountOptionLabel(acc) {
@@ -382,19 +384,21 @@
 
     function _renderAnalysisCard(it) {
         const a = it.analysis || {};
-        if (it.inbox_kind === "story" && it.extracted_framework_id > 0) {
-            return `
-                <div class="inbox-analysis-box">
-                    <div class="inbox-analysis-head">🎬 已完成完整拉片，已入母本库 <strong>#FW-${it.extracted_framework_id}</strong></div>
-                    <button type="button" class="btn-text inbox-jump-fw-btn" data-jump-fw="${it.extracted_framework_id}">前往故事工坊查看 →</button>
-                </div>
-            `;
-        }
-        if (!a || !a.kind) return "";
+        const fwId = Number(it.extracted_framework_id || 0);
+        const blocks = [];
 
-        if (a.kind === "hook") {
+        if (fwId > 0) {
+            blocks.push(`
+                <div class="inbox-analysis-box">
+                    <div class="inbox-analysis-head">🎬 已完成完整拉片，已入母本库 <strong>#FW-${fwId}</strong></div>
+                    <button type="button" class="btn-text inbox-jump-fw-btn" data-jump-fw="${fwId}">前往故事工坊查看报告 →</button>
+                </div>
+            `);
+        }
+
+        if (a && a.kind === "hook") {
             const formulas = Array.isArray(a.reusable_formulas) ? a.reusable_formulas : [];
-            return `
+            blocks.push(`
                 <div class="inbox-analysis-box is-hook">
                     <div class="inbox-analysis-head">⚡ 前 15 秒开头拆解</div>
                     <div class="inbox-analysis-row"><span>前 3 秒画面：</span>${_esc(a.hook_3s_visual || "—")}</div>
@@ -406,14 +410,12 @@
                     : ""
                 }
                 </div>
-            `;
-        }
-
-        if (a.kind === "idea") {
+            `);
+        } else if (a && a.kind === "idea") {
             const edits = Array.isArray(a.editing_techniques) ? a.editing_techniques : [];
             const tricks = Array.isArray(a.visual_tricks) ? a.visual_tricks : [];
             const angles = Array.isArray(a.adapt_angles) ? a.adapt_angles : [];
-            return `
+            blocks.push(`
                 <div class="inbox-analysis-box is-idea">
                     <div class="inbox-analysis-head">💡 创意与剪辑手法拆解</div>
                     <div class="inbox-analysis-row"><span>核心脑洞：</span><strong>${_esc(a.core_idea || "—")}</strong></div>
@@ -425,9 +427,9 @@
                     : ""
                 }
                 </div>
-            `;
+            `);
         }
-        return "";
+        return blocks.join("");
     }
 
     function _renderClipCard(it) {
@@ -436,16 +438,12 @@
         const kinds = _getItemKinds(it);
         const isOnlyHook = kinds.includes("hook") && !kinds.includes("story") && !kinds.includes("idea");
         const hasTopicKind = Boolean(it.has_topic_kind || kinds.includes("topic"));
-        const primaryMode = _pickPrimaryAnalyzeMode(kinds);
-        const primaryAnalyzeLabel =
-            primaryMode === "hook"
-                ? "⚡ 拆前15秒开头"
-                : primaryMode === "story"
-                    ? "🎬 完整拉片"
-                    : primaryMode === "idea"
-                        ? "💡 拆剪辑脑洞"
-                        : "";
-        const hasHookIdeaAnalysis = it.analysis && (it.analysis.kind === "hook" || it.analysis.kind === "idea");
+        const actionModes = _pickActionAnalyzeModes(kinds);
+        const fwId = Number(it.extracted_framework_id || 0);
+        const isStoryDone = fwId > 0;
+        const isHookDone = Boolean(it.analysis && it.analysis.kind === "hook");
+        const isIdeaDone = Boolean(it.analysis && it.analysis.kind === "idea");
+        const hasHookIdeaAnalysis = isHookDone || isIdeaDone;
         const pushedTopics = Array.isArray(it.analysis?.pushed_topics) ? it.analysis.pushed_topics : [];
 
         const mediaHtml = it.local_video_path
@@ -470,7 +468,10 @@
         const txStateBadge = it.has_transcript
             ? ` <span class="inbox-tx-pill is-ok">🟢 已有逐字稿</span>`
             : (it.transcribe_requested ? ` <span class="inbox-tx-pill is-wait">⏳ 转录排队中</span>` : "");
-        const txBadge = `${videoStatusBadge}${txStateBadge}${cmtBadge}`;
+        const fwDoneBadge = isStoryDone
+            ? ` <span class="inbox-tx-pill is-ok">🎬 已拉片 #FW-${fwId}</span>`
+            : "";
+        const txBadge = `${videoStatusBadge}${txStateBadge}${fwDoneBadge}${cmtBadge}`;
 
         const kindPillsHtml = kinds
             .map((k) => `<span class="inbox-kind-pill is-${_esc(k)}">${_esc(KIND_META[k]?.label || k)}</span>`)
@@ -526,6 +527,33 @@
                 : `<div class="inbox-push-bar"><span class="inbox-muted">暂无选题库，请先到「选题与成稿库」新建一个目标选题库。</span></div>`
             : "";
 
+        const hasPendingStory = actionModes.includes("story") && !isStoryDone;
+        const actionBtnsHtml = actionModes.length
+            ? actionModes
+                .map((m) => {
+                    if (m === "story") {
+                        return isStoryDone
+                            ? `<button type="button" class="btn-outline-flat inbox-jump-fw-btn" data-jump-fw="${fwId}">📋 查看拉片报告 (#FW-${fwId})</button><button type="button" class="btn-text inbox-btn-analyze" data-id="${_esc(it.id)}" data-mode="story" data-reanalyze="1" ${job ? "disabled" : ""}>↻ 重新拉片</button>`
+                            : `<button type="button" class="btn-primary inbox-btn-analyze" data-id="${_esc(it.id)}" data-mode="story" style="width:auto; padding:0.32rem 0.8rem;" ${job ? "disabled" : ""}>🎬 完整拉片</button>`;
+                    }
+                    if (m === "idea") {
+                        if (isIdeaDone) {
+                            return `<button type="button" class="btn-text inbox-btn-analyze" data-id="${_esc(it.id)}" data-mode="idea" data-reanalyze="1" ${job ? "disabled" : ""}>↻ 重新拆脑洞</button>`;
+                        }
+                        const ideaCls = hasPendingStory ? "btn-outline-flat" : "btn-primary";
+                        const ideaStyle = hasPendingStory ? "" : `style="width:auto; padding:0.32rem 0.8rem;"`;
+                        return `<button type="button" class="${ideaCls} inbox-btn-analyze" data-id="${_esc(it.id)}" data-mode="idea" ${ideaStyle} ${job ? "disabled" : ""}>💡 拆剪辑脑洞</button>`;
+                    }
+                    if (m === "hook") {
+                        return isHookDone
+                            ? `<button type="button" class="btn-text inbox-btn-analyze" data-id="${_esc(it.id)}" data-mode="hook" data-reanalyze="1" ${job ? "disabled" : ""}>↻ 重新拆开头</button>`
+                            : `<button type="button" class="btn-primary inbox-btn-analyze" data-id="${_esc(it.id)}" data-mode="hook" style="width:auto; padding:0.32rem 0.8rem;" ${job ? "disabled" : ""}>⚡ 拆前15秒开头</button>`;
+                    }
+                    return "";
+                })
+                .join("")
+            : `<span class="inbox-muted">${hasTopicKind ? "仅标记「好选题」，可直接选择上方选题库改写推入" : "如需拆解或推选题，请先「改标签/分类」"}</span>`;
+
         return `
             <article class="inbox-clip-card" data-clip-id="${_esc(it.id)}">
                 ${mediaHtml}
@@ -549,10 +577,7 @@
                     ${pushedHtml}
                     ${pushBarHtml}
                     <div class="inbox-card-actions">
-                        ${primaryMode
-                ? `<button type="button" class="btn-primary inbox-btn-analyze" data-id="${_esc(it.id)}" data-mode="${_esc(primaryMode)}" style="width:auto; padding:0.32rem 0.8rem;" ${job ? "disabled" : ""}>${primaryAnalyzeLabel}</button>`
-                : `<span class="inbox-muted">${hasTopicKind ? "仅标记「好选题」，可直接选择上方选题库改写推入" : "如需拆解或推选题，请先「改标签/分类」"}</span>`
-            }
+                        ${actionBtnsHtml}
                         ${!it.has_transcript ? `<button type="button" class="btn-text inbox-btn-transcribe" data-id="${_esc(it.id)}">${it.transcribe_requested ? "⏳ 转录中" : "🎙️ 转录"}</button>` : ""}
                         ${hasHookIdeaAnalysis ? `<button type="button" class="btn-text inbox-btn-save-detail" data-id="${_esc(it.id)}">💾 存细节库</button>` : ""}
                         ${it.author_url ? `<button type="button" class="btn-text inbox-btn-follow" data-id="${_esc(it.id)}">➕ 关注作者</button>` : ""}
@@ -713,6 +738,9 @@
         });
         root.querySelectorAll(".inbox-btn-analyze").forEach((btn) => {
             btn.addEventListener("click", () => {
+                if (btn.getAttribute("data-reanalyze") === "1") {
+                    if (!confirm("这条视频已经拆解/拉片过，确认重新运行并覆盖/生成新记录吗？")) return;
+                }
                 startAnalyze(btn.getAttribute("data-id"), btn.getAttribute("data-mode"));
             });
         });
@@ -760,8 +788,17 @@
             });
         });
         root.querySelectorAll("[data-jump-fw]").forEach((btn) => {
-            btn.addEventListener("click", () => {
+            btn.addEventListener("click", async () => {
+                const fwId = Number(btn.getAttribute("data-jump-fw") || 0);
                 if (typeof window.switchTab === "function") window.switchTab("story-studio");
+                if (fwId > 0 && window.StoryStudio) {
+                    if (typeof window.StoryStudio.initOrRefresh === "function") {
+                        await window.StoryStudio.initOrRefresh();
+                    }
+                    if (typeof window.StoryStudio.jumpToFrameworkDetail === "function") {
+                        await window.StoryStudio.jumpToFrameworkDetail(fwId);
+                    }
+                }
             });
         });
     }

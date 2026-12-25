@@ -134,6 +134,27 @@ def normalize_inbox_kind(raw_mode: Any) -> str:
     return normalize_inbox_kinds(raw_mode)[0]
 
 
+def pick_auto_analyze_modes(inbox_kinds: Any) -> List[str]:
+    """选择自动执行的分析管线列表：
+    - 若含 story 或 idea，按 ["story", "idea"] 顺序返回勾选的项（两者都选则分 2 步依次跑完整拉片 + 拆脑洞）；
+    - 否则若含 hook，返回 ["hook"]（仅纯好开头或好开头+好选题切前 15 秒拆开头）；
+    - 其余返回 []。
+    """
+    kinds = normalize_inbox_kinds(inbox_kinds)
+    full_modes = [m for m in ("story", "idea") if m in kinds]
+    if full_modes:
+        return full_modes
+    if "hook" in kinds:
+        return ["hook"]
+    return []
+
+
+def pick_primary_analyze_mode(inbox_kinds: Any) -> str:
+    """返回最高优先级的单个拆解模式（委托给 pick_auto_analyze_modes）。"""
+    modes = pick_auto_analyze_modes(inbox_kinds)
+    return modes[0] if modes else ""
+
+
 def normalize_custom_tags(raw_tags: Any) -> List[str]:
     """解析用户手打分类标签（支持中文逗号/顿号/斜杠/空格/数组），保序去重最多 12 个。"""
     if isinstance(raw_tags, list):
@@ -318,6 +339,30 @@ def enqueue_note_for_transcription(conn: sqlite3.Connection, note_id: str, play_
     return True
 
 
+def _build_extracted_framework_map(conn: sqlite3.Connection) -> Dict[str, int]:
+    """构建 note_id -> 最新有效 framework_id 映射，兼容主来源与归并变体（过滤已删框架的悬空记录）。"""
+    fw_map: Dict[str, int] = {}
+    for r in conn.execute(
+        "SELECT id, source_note_id FROM story_frameworks WHERE COALESCE(source_note_id, '') != '' ORDER BY id DESC"
+    ).fetchall():
+        nid = str(r["source_note_id"] or "").strip()
+        if nid and nid not in fw_map:
+            fw_map[nid] = int(r["id"])
+    for r in conn.execute(
+        """
+        SELECT v.framework_id, v.note_id
+        FROM framework_variants v
+        INNER JOIN story_frameworks f ON f.id = v.framework_id
+        WHERE COALESCE(v.note_id, '') != ''
+        ORDER BY v.id DESC
+        """
+    ).fetchall():
+        nid = str(r["note_id"] or "").strip()
+        if nid and nid not in fw_map:
+            fw_map[nid] = int(r["framework_id"])
+    return fw_map
+
+
 def list_inbox_items(
     conn: sqlite3.Connection,
     kind: str = "all",
@@ -335,10 +380,7 @@ def list_inbox_items(
         """
     ).fetchall()
 
-    fw_map = {
-        str(r["source_note_id"]): int(r["id"])
-        for r in conn.execute("SELECT id, source_note_id FROM story_frameworks WHERE COALESCE(source_note_id, '') != ''").fetchall()
-    }
+    fw_map = _build_extracted_framework_map(conn)
     all_items = [serialize_inbox_item(r, fw_map) for r in rows]
 
     counts = {"all": len(all_items), "hook": 0, "story": 0, "idea": 0, "topic": 0, "inbox": 0}
@@ -608,12 +650,16 @@ def ingest_inbox_clip(
         except Exception:
             pass
 
-    analyze_target = next((k for k in inbox_kinds if k in ("story", "idea", "hook")), "")
-    if auto_enabled and analyze_target:
-        threading.Thread(
-            target=lambda: analyze_inbox_clip(aweme_id, mode_override=analyze_target, engine=engine, model=model),
-            daemon=True,
-        ).start()
+    analyze_targets = pick_auto_analyze_modes(inbox_kinds)
+    if auto_enabled and analyze_targets:
+        def _run_auto_analyses() -> None:
+            for m in analyze_targets:
+                try:
+                    analyze_inbox_clip(aweme_id, mode_override=m, engine=engine, model=model)
+                except Exception as ae:
+                    print(f"[InboxAutoAnalyze] {aweme_id} mode={m} 失败: {ae}")
+
+        threading.Thread(target=_run_auto_analyses, daemon=True).start()
 
     return serialized
 
@@ -644,7 +690,12 @@ def analyze_inbox_clip(
     finally:
         conn.close()
 
-    target_mode = normalize_inbox_kind(mode_override or note.get("inbox_kind") or "idea")
+    if mode_override:
+        target_mode = normalize_inbox_kind(mode_override)
+    else:
+        raw_kinds = _safe_json_loads(note.get("inbox_kinds_json"), [])
+        src_kinds = raw_kinds if (isinstance(raw_kinds, list) and raw_kinds) else (note.get("inbox_kind") or "idea")
+        target_mode = pick_primary_analyze_mode(src_kinds) or "idea"
     if target_mode == "inbox":
         target_mode = "idea"
 
@@ -802,6 +853,15 @@ def analyze_inbox_clip(
 
         conn_w = get_db_connection()
         try:
+            # 保留既有已推选题记录（pushed_topics），避免后跑拆解覆盖丢失
+            cur_row = conn_w.execute(
+                "SELECT inbox_analysis_json FROM blogger_notes WHERE id = ? LIMIT 1",
+                (nid,),
+            ).fetchone()
+            cur_analysis = _safe_json_loads(cur_row["inbox_analysis_json"], {}) if cur_row else {}
+            if isinstance(cur_analysis, dict) and cur_analysis.get("pushed_topics"):
+                analysis_obj["pushed_topics"] = cur_analysis["pushed_topics"]
+
             conn_w.execute(
                 "UPDATE blogger_notes SET inbox_analysis_json = ?, inbox_kind = ? WHERE id = ?",
                 (json.dumps(analysis_obj, ensure_ascii=False), target_mode, nid),

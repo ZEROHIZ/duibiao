@@ -1139,6 +1139,19 @@ def list_benchmark_works_for_studio(
             nid = str(fr["source_note_id"] or "").strip()
             if nid and nid not in extracted_map:
                 extracted_map[nid] = int(fr["id"])
+        fv_rows = conn.execute(
+            """
+            SELECT v.framework_id, v.note_id
+            FROM framework_variants v
+            INNER JOIN story_frameworks f ON f.id = v.framework_id
+            WHERE COALESCE(v.note_id, '') != ''
+            ORDER BY v.id DESC
+            """
+        ).fetchall()
+        for fv in fv_rows:
+            nid = str(fv["note_id"] or "").strip()
+            if nid and nid not in extracted_map:
+                extracted_map[nid] = int(fv["framework_id"])
 
         where_clauses = ["1=1"]
         params: List[Any] = []

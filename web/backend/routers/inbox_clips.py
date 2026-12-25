@@ -37,6 +37,7 @@ try:
         normalize_custom_tags,
         normalize_inbox_kind,
         normalize_inbox_kinds,
+        pick_primary_analyze_mode,
         push_inbox_clip_to_topic_library,
         remove_inbox_video_files,
         save_inbox_analysis_to_material,
@@ -56,6 +57,7 @@ except ImportError:
         normalize_custom_tags,
         normalize_inbox_kind,
         normalize_inbox_kinds,
+        pick_primary_analyze_mode,
         push_inbox_clip_to_topic_library,
         remove_inbox_video_files,
         save_inbox_analysis_to_material,
@@ -255,10 +257,19 @@ def start_inbox_analyze(note_id: str, body: Optional[ClipAnalyzeBody] = Body(def
     init_db()
     conn = get_db_connection()
     try:
-        row = conn.execute("SELECT id, title, inbox_kind FROM blogger_notes WHERE id = ? LIMIT 1", (note_id,)).fetchone()
+        row = conn.execute(
+            "SELECT id, title, inbox_kind, inbox_kinds_json FROM blogger_notes WHERE id = ? LIMIT 1",
+            (note_id,),
+        ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="未找到该灵感视频")
-        target_mode = normalize_inbox_kind((body.mode if body else "") or row["inbox_kind"] or "idea")
+        raw_mode = (body.mode if body else "").strip()
+        if raw_mode:
+            target_mode = normalize_inbox_kind(raw_mode)
+        else:
+            raw_kinds = json.loads(row["inbox_kinds_json"] or "[]") if row["inbox_kinds_json"] else []
+            src_kinds = raw_kinds if (isinstance(raw_kinds, list) and raw_kinds) else (row["inbox_kind"] or "idea")
+            target_mode = pick_primary_analyze_mode(src_kinds) or "idea"
         if target_mode == "inbox":
             target_mode = "idea"
     finally:
