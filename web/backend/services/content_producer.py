@@ -384,7 +384,7 @@ def produce_topic_script(
 
             n_row = conn.execute(
                 """
-                SELECT n.*, b.avg_likes AS blogger_avg_likes, b.name AS b_name, b.id AS b_id
+                SELECT n.*, b.avg_likes AS blogger_avg_likes, b.name AS b_name, b.id AS b_id, COALESCE(b.platform, '') AS b_platform
                 FROM blogger_notes n
                 LEFT JOIN bloggers b ON b.id = n.blogger_id
                 WHERE n.id = ?;
@@ -413,9 +413,11 @@ def produce_topic_script(
 
             n_dict = dict(n_row)
             b_id = int(n_dict.get("b_id") or n_dict.get("blogger_id") or 0)
-            b_name = str(n_dict.get("b_name") or bname_fallback)
-            if b_name and b_name not in seen_blogger_map:
-                seen_blogger_map[b_name] = b_id or None
+            raw_b_name = str(n_dict.get("b_name") or bname_fallback)
+            inbox_author = str(n_dict.get("inbox_author_name") or "").strip()
+            b_name = f"收件箱({inbox_author})" if (str(n_dict.get("b_platform") or "").lower() == "inbox" and inbox_author) else raw_b_name
+            if raw_b_name and raw_b_name not in seen_blogger_map:
+                seen_blogger_map[raw_b_name] = b_id or None
 
             inspected = inspect_note_fn(n_dict, b_name, float(n_dict.get("blogger_avg_likes") or 0))
             sum_text = str(inspected.get("summary_text") or n_dict.get("summary") or "").strip()

@@ -97,7 +97,7 @@ class ClipIngestBody(BaseModel):
     mode: Any = "inbox"
     tags: Any = None
     note: str = ""
-    auto_analyze: Any = False
+    auto_analyze: Any = None
     engine: str = "auto"
     model: str = ""
 
@@ -208,10 +208,12 @@ def patch_inbox_item(note_id: str, body: ClipPatchBody):
             conn.execute(f"UPDATE blogger_notes SET {', '.join(updates)} WHERE id = ?", params)
             conn.commit()
 
-        # 若新勾选了「好选题」，后台自动补抓前 20 条高赞评论，并在开启转录时自动入转录队列
+        # 若新勾选了「好选题」，后台自动补抓前 20 条高赞评论；
+        # 只有未同时勾选「好故事 / 好创意」时才入语音转录队列（故事/创意由拉片看图直接回写字幕）
         if "topic" in new_kinds and "topic" not in prev_kinds:
             cfg_now = _load_app_cfg()
-            if cfg_now.get("enable_transcribe", True):
+            has_full_breakdown = any(k in new_kinds for k in ("story", "idea"))
+            if not has_full_breakdown and cfg_now.get("enable_transcribe", True):
                 if enqueue_note_for_transcription(conn, note_id):
                     provider_now = str(cfg_now.get("transcribe_provider") or "local").strip().lower()
                     if provider_now != "kaggle":

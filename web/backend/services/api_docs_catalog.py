@@ -690,20 +690,19 @@ API_DOCS_CATALOG: List[Dict[str, Any]] = [
                 "title": "快捷指令 · 收录单条抖音视频（独立接口）",
                 "method": "POST",
                 "path": "/api/bloggers/shortcut",
-                "summary": "仅用于收录**单条抖音视频**入「单条灵感库」（与 `POST /api/inbox/clip` 等价；录入对标博主/主页链接请使用 `POST /api/bloggers`，传主页链接本接口会返回 400）。`auto_analyze=false` 默认仅存链接、元数据、标签与备注，不下载不转录不拆解；`auto_analyze=true` 直接下载原视频（`mode=好开头` 自动 FFmpeg 切前 15 秒并删原大文件），不走 Whisper 转录，直接后台看关键帧字幕拆解。",
+                "summary": "仅用于收录**单条抖音视频**入「单条灵感库」（与 `POST /api/inbox/clip` 等价；录入对标博主主页请用 `POST /api/bloggers`）。**日常无需填写 `auto_analyze`**，系统直接按 `mode` 自动分流：`仅收藏`＝只存链接与标签；纯 `好选题`＝抓前 20 条热评 + 进 Kaggle 周期攒批队列（不下 MP4）；`好开头 + 好选题`＝抓热评 + 进 Kaggle 队列 + 切前 15 秒拆开头；`好故事 / 好创意`（含与 `好选题` 多选）＝下载全片并拉片看图，自动把识别出的字幕回写进逐字稿（含 `好选题` 时同步抓热评，不重复进 Kaggle）；纯 `好开头`＝切前 15 秒拆开头。仅在显式传 `auto_analyze: false` 时强制仅存链接。",
                 "params": [
                     {"name": "text", "in": "Body", "type": "string", "required": "是", "desc": "直接粘贴的抖音单条视频分享口令或 `/video/` 链接"},
                     {"name": "mode", "in": "Body", "type": "string|array", "required": "否", "desc": "单条视频分类（**支持多选**，逗号分隔字符串或数组）：`好开头`（hook，单独选时下载切前 15 秒）| `好故事`（story，全片）| `好创意`（idea，全片）| `好选题`（topic，解锁改写推入选题库）| `仅收藏`（默认，inbox）"},
                     {"name": "tags", "in": "Body", "type": "string|array", "required": "否", "desc": "手打分类标签（支持中文逗号/顿号/空格分隔，如 `婆媳,神转场`）"},
                     {"name": "note", "in": "Body", "type": "string", "required": "否", "desc": "可选备注（如“开头摔碗特写很绝”）"},
-                    {"name": "auto_analyze", "in": "Body", "type": "boolean|string", "required": "否", "desc": "默认 `false`（仅保存元数据/标签/备注，不下载视频、不转录、不拆解）；传 `true` 或 `自动分析` 直接下载原视频并由 AI 看关键帧字幕拆解（不走语音转录）"},
+                    {"name": "auto_analyze", "in": "Body", "type": "boolean|string", "required": "否", "desc": "**无需填写**（默认按 `mode` 自动分流）。仅在想强制纯书签保存时传 `false`（不下载、不抓评、不入转录队列、不拆解）。"},
                 ],
                 "request_example": """{
   "text": "8- 长按复制此条消息，打开抖音搜索 https://v.douyin.com/xxxxx/",
   "mode": ["好开头", "好选题"],
   "tags": "婆媳,神转场",
-  "note": "开头摔碗特写很抓人",
-  "auto_analyze": false
+  "note": "开头摔碗特写很抓人"
 }""",
                 "response_example": """{
   "status": "success",

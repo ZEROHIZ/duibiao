@@ -395,30 +395,37 @@ def ingest_inbox_clip(
     mode: str = "inbox",
     tags: Any = None,
     note: str = "",
-    auto_analyze: Any = False,
+    auto_analyze: Any = None,
     engine: str = "auto",
     model: str = "",
     on_transcribe_needed: Optional[Callable[[], None]] = None,
 ) -> Dict[str, Any]:
     """
-    接收一条抖音视频链接/分享口令，完成：
-    1. 解析详情（标题、作者、主页、封面、点赞、无水印直链）；
-    2. auto_analyze=False（默认）：仅入库保存链接/元数据/分类/标签/备注，不下载视频、不裁切、不转录、不拆解；
-    3. auto_analyze=True：直接下载原视频落盘（好开头自动 FFmpeg 切前 15 秒并删原大文件），不走 Whisper 转录，直接后台触发多模态 AI 看关键帧字幕拆解。
+    接收一条抖音视频链接/分享口令，按 mode 自动分流（无需手动填 auto_analyze；显式传 false 可强制仅存链接）：
+    - 仅收藏：仅存链接/元数据/标签/备注，不下载不抓评不转录不拆解；
+    - 纯好选题：抓前 20 条热评 + 进 Kaggle 周期攒批队列，不下载完整 MP4；
+    - 好开头 + 好选题：抓前 20 条热评 + 进 Kaggle 攒批队列 + 切前 15 秒拆开头；
+    - 好故事 / 好创意（含与好选题多选组合）：下载全片并拉片看图，顺便把识别出的字幕回写进 desc；
+      含好选题时同步抓前 20 条热评，但不重复进 Kaggle 转录队列。
     """
     inbox_kinds = normalize_inbox_kinds(mode)
     inbox_kind = inbox_kinds[0]
     new_tags = normalize_custom_tags(tags)
     clean_note = str(note or "").strip()
-    do_auto_analyze = parse_bool_flag(auto_analyze)
 
+    explicit_disable = (auto_analyze is not None) and (not parse_bool_flag(auto_analyze))
+    is_only_inbox = inbox_kinds == ["inbox"]
+    auto_enabled = (not explicit_disable) and (not is_only_inbox)
     is_topic_kind = "topic" in inbox_kinds
+    has_full_breakdown = any(k in inbox_kinds for k in ("story", "idea"))
+    has_visual_breakdown = has_full_breakdown or ("hook" in inbox_kinds)
+
     work_url = resolve_douyin_work_url(raw_text)
     cfg = _load_app_cfg()
     detail = fetch_douyin_work_detail(
         work_url,
         cfg,
-        fetch_comments=is_topic_kind,
+        fetch_comments=(auto_enabled and is_topic_kind),
         max_comments=int(cfg.get("douyin_max_comments") or 20),
     )
     aweme_id = str(detail.get("aweme_id") or "").strip()
@@ -435,12 +442,13 @@ def ingest_inbox_clip(
     author_url = str(detail.get("author_home_url") or "").strip()
     cover_url = str(detail.get("cover_url") or "").strip()
     title = str(detail.get("title") or f"抖音作品_{aweme_id}").strip()
+    detail_published_at = str(detail.get("published_at") or "").strip()
 
-    # 仅在 auto_analyze=True 时才下载原视频；只有纯好开头（不含 story/idea）才裁前 15 秒省盘
-    only_hook_slice = ("hook" in inbox_kinds) and ("story" not in inbox_kinds) and ("idea" not in inbox_kinds)
+    # 仅在需要画面拆解（好开头/好故事/好创意）时才下载 MP4；纯好选题不下视频占硬盘
+    only_hook_slice = ("hook" in inbox_kinds) and (not has_full_breakdown)
     local_video_web_url = ""
     effective_duration = duration_sec
-    if do_auto_analyze and play_urls:
+    if auto_enabled and has_visual_breakdown and play_urls:
         os.makedirs(INBOX_VIDEOS_DIR, exist_ok=True)
         raw_mp4 = os.path.join(INBOX_VIDEOS_DIR, f"{aweme_id}_raw.mp4")
         download_douyin_video(play_urls, raw_mp4, timeout=90)
@@ -503,6 +511,7 @@ def ingest_inbox_clip(
                     shares = MAX(COALESCE(shares, 0), ?),
                     duration_sec = CASE WHEN ? > 0 THEN ? ELSE duration_sec END,
                     desc = ?,
+                    published_at = COALESCE(NULLIF(?, ''), published_at),
                     created_at = COALESCE(NULLIF(created_at, ''), ?)
                 WHERE id = ?
                 """,
@@ -524,6 +533,7 @@ def ingest_inbox_clip(
                     effective_duration,
                     effective_duration,
                     final_desc,
+                    detail_published_at,
                     now_str,
                     aweme_id,
                 ),
@@ -533,6 +543,7 @@ def ingest_inbox_clip(
             inbox_bid = ensure_inbox_blogger(conn)
             initial_desc = ""
             init_comments_json = json.dumps(fetched_comments, ensure_ascii=False) if fetched_comments else "[]"
+            real_published_at = detail_published_at or now_str
             conn.execute(
                 """
                 INSERT INTO blogger_notes (
@@ -555,7 +566,7 @@ def ingest_inbox_clip(
                     effective_duration,
                     INBOX_KIND_LABELS.get(inbox_kind, "仅收藏"),
                     init_comments_json,
-                    now_str,
+                    real_published_at,
                     cover_url,
                     work_url,
                     inbox_kind,
@@ -571,7 +582,8 @@ def ingest_inbox_clip(
             conn.commit()
 
         should_wake_transcribe = False
-        if is_topic_kind and cfg.get("enable_transcribe", True):
+        # 仅纯好选题或好开头+好选题进语音转录队列；故事/创意走拉片看图直接回写字幕，不进 Kaggle
+        if auto_enabled and is_topic_kind and (not has_full_breakdown) and cfg.get("enable_transcribe", True):
             first_play_url = str(play_urls[0]) if play_urls else ""
             should_wake_transcribe = enqueue_note_for_transcription(conn, aweme_id, play_url=first_play_url)
 
@@ -597,7 +609,7 @@ def ingest_inbox_clip(
             pass
 
     analyze_target = next((k for k in inbox_kinds if k in ("story", "idea", "hook")), "")
-    if do_auto_analyze and analyze_target:
+    if auto_enabled and analyze_target:
         threading.Thread(
             target=lambda: analyze_inbox_clip(aweme_id, mode_override=analyze_target, engine=engine, model=model),
             daemon=True,
@@ -763,7 +775,8 @@ def analyze_inbox_clip(
     "可以套到什么新题材/行业 1（说清怎么套）",
     "新题材 2",
     "新题材 3"
-  ]
+  ],
+  "extracted_subtitles": "若画面中有清晰硬字幕或口播原话，按先后顺序列出完整字幕文字；无字幕则留空字符串"
 }}"""
 
         raw_resp = _run_llm(
@@ -793,6 +806,17 @@ def analyze_inbox_clip(
                 "UPDATE blogger_notes SET inbox_analysis_json = ?, inbox_kind = ? WHERE id = ?",
                 (json.dumps(analysis_obj, ensure_ascii=False), target_mode, nid),
             )
+            # 若原视频无逐字稿且好创意拆解顺带提取到了字幕，直接回写 desc 并清除转录排队标记
+            extracted_subs = str(parsed.get("extracted_subtitles") or "").strip()
+            if (not _is_valid_transcript(note.get("desc"))) and len(extracted_subs) >= 15:
+                n_cols = {c[1] for c in conn_w.execute("PRAGMA table_info(blogger_notes);").fetchall()}
+                if "transcribe_requested" in n_cols:
+                    conn_w.execute(
+                        "UPDATE blogger_notes SET desc = ?, transcribe_requested = 0 WHERE id = ?",
+                        (extracted_subs, nid),
+                    )
+                else:
+                    conn_w.execute("UPDATE blogger_notes SET desc = ? WHERE id = ?", (extracted_subs, nid))
             conn_w.commit()
         finally:
             conn_w.close()

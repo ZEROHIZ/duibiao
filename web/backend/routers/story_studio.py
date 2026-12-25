@@ -1153,8 +1153,8 @@ def list_benchmark_works_for_studio(
             where_clauses.append("COALESCE(n.duration_sec, 0) > 180")
         if q and q.strip():
             kw = f"%{q.strip()}%"
-            where_clauses.append("(n.title LIKE ? OR n.desc LIKE ? OR b.name LIKE ?)")
-            params.extend([kw, kw, kw])
+            where_clauses.append("(n.title LIKE ? OR n.desc LIKE ? OR b.name LIKE ? OR COALESCE(n.inbox_author_name, '') LIKE ?)")
+            params.extend([kw, kw, kw, kw])
 
         order_map = {
             "likes": "COALESCE(n.likes, 0) DESC, n.published_at DESC",
@@ -1172,6 +1172,7 @@ def list_benchmark_works_for_studio(
                    COALESCE(n.shares, 0) AS shares,
                    COALESCE(n.duration_sec, 0) AS duration_sec,
                    n.published_at,
+                   COALESCE(n.inbox_author_name, '') AS inbox_author_name,
                    b.name AS blogger_name,
                    COALESCE(b.platform, 'douyin') AS platform
             FROM blogger_notes n
@@ -1207,7 +1208,7 @@ def list_benchmark_works_for_studio(
                 {
                     "id": nid,
                     "blogger_id": int(r["blogger_id"]),
-                    "blogger_name": r["blogger_name"],
+                    "blogger_name": _format_display_blogger_name(r["blogger_name"], r["platform"], r["inbox_author_name"]),
                     "platform": r["platform"],
                     "title": r["title"] or "无标题作品",
                     "type": r["type"] or "video",
@@ -1588,6 +1589,56 @@ def _auto_split_materials_from_extract(
         conn_w.close()
 
 
+def _format_display_blogger_name(blogger_name: Any, platform: Any, inbox_author_name: Any) -> str:
+    bname = str(blogger_name or "").strip()
+    plat = str(platform or "").strip().lower()
+    ia = str(inbox_author_name or "").strip()
+    if plat == "inbox" and ia:
+        return f"收件箱({ia})"
+    return bname
+
+
+def _extract_subtitles_from_forensic(extracted: Dict[str, Any]) -> str:
+    """从拉片结果（时间线分镜对话内容 + cleaned_transcript）提炼可用于回写逐字稿的干净字幕文本。"""
+    forensic = extracted.get("forensic") if isinstance(extracted.get("forensic"), dict) else {}
+    timeline = forensic.get("时间线") if isinstance(forensic.get("时间线"), list) else []
+    dialogue_lines: List[str] = []
+    for seg in timeline:
+        if not isinstance(seg, dict):
+            continue
+        shot = seg.get("分镜") if isinstance(seg.get("分镜"), dict) else seg
+        dialogs = shot.get("对话内容") or []
+        if not isinstance(dialogs, list):
+            continue
+        for item in dialogs:
+            if not isinstance(item, dict):
+                continue
+            line = str(item.get("台词") or item.get("字幕") or item.get("content") or item.get("text") or "").strip()
+            if not line:
+                continue
+            role = str(item.get("角色") or item.get("speaker") or "").strip()
+            tm = str(item.get("时间") or item.get("time") or "").strip()
+            if role and tm:
+                dialogue_lines.append(f"{role} [{tm}]: {line}")
+            elif role:
+                dialogue_lines.append(f"{role}: {line}")
+            elif tm:
+                dialogue_lines.append(f"[{tm}]: {line}")
+            else:
+                dialogue_lines.append(line)
+    dialogue_text = "\n".join(dialogue_lines).strip()
+
+    cleaned = str(extracted.get("cleaned_transcript") or "").strip()
+    if cleaned.startswith("【作品标题】") and len(cleaned) <= 60:
+        cleaned = ""
+
+    if len(dialogue_text) >= 15 and len(dialogue_text) >= len(cleaned):
+        return dialogue_text
+    if len(cleaned) >= 15:
+        return cleaned
+    return dialogue_text or cleaned
+
+
 def run_extract_benchmark_note_sync(
     note_id: str,
     domain: str = "auto",
@@ -1608,6 +1659,7 @@ def run_extract_benchmark_note_sync(
         row = conn.execute(
             """
             SELECT n.id, n.title, n.desc, n.type, n.likes, n.published_at, n.blogger_id,
+                   COALESCE(n.inbox_author_name, '') AS inbox_author_name,
                    b.name AS blogger_name, COALESCE(b.avg_likes, 0) AS avg_likes, COALESCE(b.platform, 'douyin') AS platform
             FROM blogger_notes n
             JOIN bloggers b ON n.blogger_id = b.id
@@ -1619,6 +1671,11 @@ def run_extract_benchmark_note_sync(
         if not row:
             raise ValueError(f"未在数据库中找到对标作品 {nid}")
         note_info = dict(row)
+        note_info["display_blogger_name"] = _format_display_blogger_name(
+            note_info.get("blogger_name"),
+            note_info.get("platform"),
+            note_info.get("inbox_author_name"),
+        )
     finally:
         conn.close()
 
@@ -1633,7 +1690,7 @@ def run_extract_benchmark_note_sync(
         category="ai_gen",
         task_type="story_extract_benchmark_note",
         task_label="对标作品拉片与母题连拆",
-        target_name=f"{note_info.get('blogger_name')} · {(note_info.get('title') or nid)[:26]}",
+        target_name=f"{note_info.get('display_blogger_name') or note_info.get('blogger_name')} · {(note_info.get('title') or nid)[:26]}",
         engine=resolved_engine,
         model_name=model_disp,
         status="running",
@@ -1738,6 +1795,26 @@ def run_extract_benchmark_note_sync(
         )
         log(f"[4/5] AI 拆解完成: 框架《{extracted.get('title')}》, 大类={extracted.get('domain')}/{extracted.get('drive_tag')}, 槽位={len(extracted.get('slots') or [])}")
 
+        # 若原笔记没有逐字稿，将拉片提取出的字幕/台词直接回写进 blogger_notes.desc 并清除排队标记
+        if not has_tx:
+            recovered_tx = _extract_subtitles_from_forensic(extracted)
+            if len(recovered_tx) >= 15:
+                conn_tx = get_db_connection()
+                try:
+                    n_cols = {c[1] for c in conn_tx.execute("PRAGMA table_info(blogger_notes);").fetchall()}
+                    if "transcribe_requested" in n_cols:
+                        conn_tx.execute(
+                            "UPDATE blogger_notes SET desc = ?, transcribe_requested = 0 WHERE id = ?",
+                            (recovered_tx, nid),
+                        )
+                    else:
+                        conn_tx.execute("UPDATE blogger_notes SET desc = ? WHERE id = ?", (recovered_tx, nid))
+                    conn_tx.commit()
+                    text_for_ai = recovered_tx
+                    log(f"[4.5/5] 已将拉片提取字幕回写至逐字稿 ({len(recovered_tx)} 字)")
+                finally:
+                    conn_tx.close()
+
         public_sheets = [
             {
                 "index": s.get("index"),
@@ -1763,7 +1840,7 @@ def run_extract_benchmark_note_sync(
                     note_meta={
                         "note_id": nid,
                         "blogger_id": int(note_info.get("blogger_id") or 0),
-                        "blogger_name": str(note_info.get("blogger_name") or ""),
+                        "blogger_name": str(note_info.get("display_blogger_name") or note_info.get("blogger_name") or ""),
                         "note_title": str(note_info.get("title") or extracted["title"]),
                         "source_url": source_url,
                         "source_type": "benchmark_note",

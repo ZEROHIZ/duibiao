@@ -903,7 +903,7 @@ class BloggerShortcutCreate(BaseModel):
     mode: Any = ""
     tags: Any = None
     note: str = ""
-    auto_analyze: Any = False
+    auto_analyze: Any = None
 
 
 

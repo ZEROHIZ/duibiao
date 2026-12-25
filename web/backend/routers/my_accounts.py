@@ -2855,7 +2855,7 @@ def _assemble_topic_prompt_pack(
 
         n_row = conn.execute(
             """
-            SELECT n.*, b.avg_likes AS blogger_avg_likes, b.name AS b_name
+            SELECT n.*, b.avg_likes AS blogger_avg_likes, b.name AS b_name, COALESCE(b.platform, '') AS b_platform
             FROM blogger_notes n
             LEFT JOIN bloggers b ON b.id = n.blogger_id
             WHERE n.id = ?;
@@ -2865,9 +2865,12 @@ def _assemble_topic_prompt_pack(
 
         if n_row:
             n_dict = dict(n_row)
+            raw_bname = str(n_dict.get("b_name") or bname or "").strip()
+            inbox_author = str(n_dict.get("inbox_author_name") or "").strip()
+            disp_bname = f"收件箱({inbox_author})" if (str(n_dict.get("b_platform") or "").lower() == "inbox" and inbox_author) else raw_bname
             inspected = _inspect_note_materials(
                 n_dict,
-                n_dict.get("b_name") or bname,
+                disp_bname,
                 float(n_dict.get("blogger_avg_likes") or 0),
             )
             transcript_body = (

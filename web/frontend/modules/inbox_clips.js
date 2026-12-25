@@ -161,22 +161,22 @@
         if (!submitBtn || state.detectedKind !== "video") return;
         const doAuto = Boolean(document.getElementById("qf-auto-analyze")?.checked);
         const modes = state.selectedModes;
-        if (!doAuto) {
+        const isOnlyInbox = modes.length === 1 && modes[0] === "仅收藏";
+        if (!doAuto || isOnlyInbox) {
             submitBtn.textContent = "仅保存灵感";
             return;
         }
-        const onlyHook =
-            modes.includes("好开头") &&
-            !modes.includes("好故事") &&
-            !modes.includes("好创意");
-        const hasAnalyzeKind =
-            modes.includes("好开头") ||
-            modes.includes("好故事") ||
-            modes.includes("好创意");
-        if (!hasAnalyzeKind) {
-            submitBtn.textContent = "下载并备存";
+        const hasTopic = modes.includes("好选题");
+        const hasFull = modes.includes("好故事") || modes.includes("好创意");
+        const hasHook = modes.includes("好开头");
+        if (hasFull) {
+            submitBtn.textContent = hasTopic ? "抓评 + 下载全片拉片" : "下载全片并拉片";
+        } else if (hasHook && hasTopic) {
+            submitBtn.textContent = "抓评入队 + 切前15秒拆解";
+        } else if (hasTopic) {
+            submitBtn.textContent = "抓热评并入转录队列";
         } else {
-            submitBtn.textContent = onlyHook ? "下载前15秒并拆解" : "下载并自动拆解";
+            submitBtn.textContent = "切前15秒并拆开头";
         }
     }
 

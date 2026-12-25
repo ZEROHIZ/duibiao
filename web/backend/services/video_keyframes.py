@@ -10,6 +10,7 @@ web/backend/services/video_keyframes.py
 """
 
 import base64
+from datetime import datetime
 import json
 import os
 import re
@@ -187,6 +188,13 @@ def fetch_douyin_work_detail(
     cover_url = next((str(u).strip() for u in cover_candidates if u and str(u).strip()), "")
     duration_ms = int(video_node.get("duration") or 0)
     duration_sec = round(duration_ms / 1000.0, 1) if duration_ms > 0 else 0.0
+    create_time = int(detail.get("create_time") or 0)
+    published_at = ""
+    if create_time > 0:
+        try:
+            published_at = datetime.fromtimestamp(create_time).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            published_at = ""
 
     candidate_urls: List[str] = []
     play_addr = video_node.get("play_addr") or {}
@@ -212,6 +220,8 @@ def fetch_douyin_work_detail(
         "author_home_url": author_home_url,
         "cover_url": cover_url,
         "duration_sec": duration_sec,
+        "create_time": create_time,
+        "published_at": published_at,
         "play_urls": candidate_urls,
         "statistics": {
             "likes": int(stats.get("digg_count") or 0),
