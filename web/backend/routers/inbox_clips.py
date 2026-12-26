@@ -78,13 +78,18 @@ def _set_job(job_id: str, **updates: Any) -> None:
         job.update(updates)
 
 
-def _trigger_transcribe_worker() -> None:
+def _trigger_transcribe_worker(force_manual: bool = False) -> None:
     try:
         from web.backend.app import transcribe_trigger_event
+        if force_manual:
+            from web.backend.app import manual_transcribe_event
+            manual_transcribe_event.set()
         transcribe_trigger_event.set()
     except Exception:
         try:
             import app as app_mod
+            if force_manual and hasattr(app_mod, "manual_transcribe_event"):
+                app_mod.manual_transcribe_event.set()
             if hasattr(app_mod, "transcribe_trigger_event"):
                 app_mod.transcribe_trigger_event.set()
         except Exception:
@@ -135,7 +140,7 @@ class AiPickItem(BaseModel):
 class AiPicksBatchBody(BaseModel):
     items: List[AiPickItem]
     enqueue_transcribe: bool = True
-    trigger_batch_now: bool = False
+    trigger_batch_now: bool = True
 
 
 @router.post("/detect-link")
@@ -215,8 +220,8 @@ def batch_ingest_ai_picks(body: AiPicksBatchBody):
         except Exception as exc:
             errors.append({"index": idx, "target": target_text[:100], "error": str(exc)})
 
-    if body.trigger_batch_now and ok_items:
-        _trigger_transcribe_worker()
+    if body.enqueue_transcribe and body.trigger_batch_now and ok_items:
+        _trigger_transcribe_worker(force_manual=True)
 
     return {
         "status": "success",
