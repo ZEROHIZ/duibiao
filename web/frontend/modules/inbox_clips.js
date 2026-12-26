@@ -16,6 +16,7 @@
         story: { label: "🎬 好故事" },
         idea: { label: "💡 好创意" },
         topic: { label: "🎯 好选题" },
+        ai_pick: { label: "🤖 AI找的" },
         inbox: { label: "📌 仅收藏" },
     };
 
@@ -24,6 +25,7 @@
         { key: "story", label: "🎬 好故事" },
         { key: "idea", label: "💡 好创意" },
         { key: "topic", label: "🎯 好选题" },
+        { key: "ai_pick", label: "🤖 AI找的" },
     ];
 
     const state = {
@@ -31,7 +33,7 @@
         tag: "",
         q: "",
         items: [],
-        counts: { all: 0, hook: 0, story: 0, idea: 0, topic: 0, inbox: 0 },
+        counts: { all: 0, hook: 0, story: 0, idea: 0, topic: 0, ai_pick: 0, inbox: 0 },
         allTags: [],
         pendingTranscribeCount: 0,
         topicAccounts: [],
@@ -84,7 +86,7 @@
         const modal = document.getElementById("modal-quick-feed");
         if (!modal) return;
         modal.style.display = "flex";
-        if (prefillMode && ["好开头", "好故事", "好创意", "好选题", "仅收藏"].includes(prefillMode)) {
+        if (prefillMode && ["好开头", "好故事", "好创意", "好选题", "AI找的", "仅收藏"].includes(prefillMode)) {
             state.selectedModes = [prefillMode];
         } else if (!state.selectedModes.length) {
             state.selectedModes = ["好开头"];
@@ -352,7 +354,7 @@
             ]);
             const data = res.data || {};
             state.items = data.items || [];
-            state.counts = data.counts || { all: 0, hook: 0, story: 0, idea: 0, topic: 0, inbox: 0 };
+            state.counts = data.counts || { all: 0, hook: 0, story: 0, idea: 0, topic: 0, ai_pick: 0, inbox: 0 };
             state.allTags = data.all_tags || [];
             state.pendingTranscribeCount = Number(data.pending_transcribe_count || 0);
             renderInboxView();
@@ -592,7 +594,7 @@
         const root = document.getElementById("inbox-clips-root");
         if (!root) return;
 
-        const kindButtons = ["all", "hook", "story", "idea", "topic", "inbox"]
+        const kindButtons = ["all", "hook", "story", "idea", "topic", "ai_pick", "inbox"]
             .map((k) => {
                 const cnt = state.counts[k] || 0;
                 return `<button type="button" class="filter-tag ${state.kind === k ? "active" : ""}" data-inbox-kind="${k}">${KIND_META[k].label} <span>(${cnt})</span></button>`;

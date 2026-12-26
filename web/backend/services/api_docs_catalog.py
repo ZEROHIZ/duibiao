@@ -693,7 +693,7 @@ API_DOCS_CATALOG: List[Dict[str, Any]] = [
                 "summary": "仅用于收录**单条抖音视频**入「单条灵感库」（与 `POST /api/inbox/clip` 等价；录入对标博主主页请用 `POST /api/bloggers`）。**日常无需填写 `auto_analyze`**，系统直接按 `mode` 自动分流：`仅收藏`＝只存链接与标签；纯 `好选题`＝抓前 20 条热评 + 进 Kaggle 周期攒批队列（不下 MP4）；纯 `好开头` 或 `好开头 + 好选题`＝切前 15 秒拆开头（含 `好选题` 时同步抓热评并进 Kaggle 队列）；只勾 `好故事`＝下全片完整拉片并回写字幕；只勾 `好创意`＝下全片拆剪辑/脑洞并回写字幕；同时勾 `好故事 + 好创意`（无论顺序与是否叠加其他标签）＝下全片按 **2 步依次跑「完整拉片 + 剪辑脑洞拆解」** 并回写字幕（含 `好选题` 时同步抓热评，不重复进 Kaggle）。仅在显式传 `auto_analyze: false` 时强制仅存链接。",
                 "params": [
                     {"name": "text", "in": "Body", "type": "string", "required": "是", "desc": "直接粘贴的抖音单条视频分享口令或 `/video/` 链接"},
-                    {"name": "mode", "in": "Body", "type": "string|array", "required": "否", "desc": "单条视频分类（**支持多选**，逗号分隔字符串或数组）：`好开头`（hook，单独选时下载切前 15 秒）| `好故事`（story，全片）| `好创意`（idea，全片）| `好选题`（topic，解锁改写推入选题库）| `仅收藏`（默认，inbox）"},
+                    {"name": "mode", "in": "Body", "type": "string|array", "required": "否", "desc": "单条视频分类（**支持多选**，逗号分隔字符串或数组）：`好开头`（hook，单独选时下载切前 15 秒）| `好故事`（story，全片）| `好创意`（idea，全片）| `好选题`（topic，解锁改写推入选题库）| `AI找的`（ai_pick，AI 探索专用隔离分类，不下 MP4、抓热评并入转录队列）| `仅收藏`（默认，inbox）"},
                     {"name": "tags", "in": "Body", "type": "string|array", "required": "否", "desc": "手打分类标签（支持中文逗号/顿号/空格分隔，如 `婆媳,神转场`）"},
                     {"name": "note", "in": "Body", "type": "string", "required": "否", "desc": "可选备注（如“开头摔碗特写很绝”）"},
                     {"name": "auto_analyze", "in": "Body", "type": "boolean|string", "required": "否", "desc": "**无需填写**（默认按 `mode` 自动分流）。仅在想强制纯书签保存时传 `false`（不下载、不抓评、不入转录队列、不拆解）。"},
@@ -728,7 +728,7 @@ API_DOCS_CATALOG: List[Dict[str, Any]] = [
                 "path": "/api/inbox/items",
                 "summary": "按固定类型（好开头/好故事/好创意/仅收藏）、自定义手打标签及关键词筛选单条视频，同时返回各类型计数与去重标签清单。",
                 "params": [
-                    {"name": "kind", "in": "Query", "type": "string", "required": "否", "desc": "`all`（默认）| `hook` | `story` | `idea` | `topic` | `inbox`（也支持中文）"},
+                    {"name": "kind", "in": "Query", "type": "string", "required": "否", "desc": "`all`（默认）| `hook` | `story` | `idea` | `topic` | `ai_pick` | `inbox`（也支持中文）"},
                     {"name": "tag", "in": "Query", "type": "string", "required": "否", "desc": "按单个手打标签精确筛选"},
                     {"name": "q", "in": "Query", "type": "string", "required": "否", "desc": "搜索标题、备注、作者、标签、逐字稿或拆解内容"},
                 ],
@@ -737,9 +737,36 @@ API_DOCS_CATALOG: List[Dict[str, Any]] = [
   "status": "success",
   "data": {
     "items": [],
-    "counts": {"all": 3, "hook": 1, "story": 1, "idea": 1, "topic": 1, "inbox": 0},
+    "counts": {"all": 4, "hook": 1, "story": 1, "idea": 1, "topic": 1, "ai_pick": 0, "inbox": 0},
     "all_tags": [{"tag": "婆媳", "count": 2}]
   }
+}""",
+            },
+            {
+                "id": "inbox-ai-picks",
+                "title": "AI 探索批量投喂「AI找的」独立分类（不下 MP4 / 统一攒批转录）",
+                "method": "POST",
+                "path": "/api/inbox/ai-picks",
+                "summary": "供外部自主探索 Agent 批量提交精选视频到独立 `ai_pick`（🤖 AI找的）分类，绝不混入人工 `好开头 / 好故事 / 好创意 / 好选题`。默认不下载 MP4、自动抓前 20 条热评，并统一入语音转录队列等待周期攒批（或传 `trigger_batch_now: true` 立即触发一次）。",
+                "params": [
+                    {"name": "items", "in": "Body", "type": "array", "required": "是", "desc": "精选视频数组（单次 1~10 条），每项含 `url` 或 `aweme_id`（二选一），可选 `tags` 与 `note`"},
+                    {"name": "enqueue_transcribe", "in": "Body", "type": "boolean", "required": "否", "desc": "是否加入语音转录队列（默认 `true`）"},
+                    {"name": "trigger_batch_now", "in": "Body", "type": "boolean", "required": "否", "desc": "入队完成后是否立即唤醒一次转录 worker（默认 `false`，走周期攒批）"},
+                ],
+                "request_example": """{
+  "items": [
+    {"aweme_id": "7722100665928944947", "tags": ["省钱陷阱", "算账"], "note": "6.2万赞，探讨越省钱越穷"}
+  ],
+  "enqueue_transcribe": true,
+  "trigger_batch_now": false
+}""",
+                "response_example": """{
+  "status": "success",
+  "total": 1,
+  "succeeded": 1,
+  "failed": 0,
+  "items": [],
+  "errors": []
 }""",
             },
             {

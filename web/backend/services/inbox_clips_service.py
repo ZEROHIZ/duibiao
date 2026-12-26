@@ -57,6 +57,7 @@ INBOX_KIND_LABELS: Dict[str, str] = {
     "story": "好故事",
     "idea": "好创意",
     "topic": "好选题",
+    "ai_pick": "AI找的",
     "inbox": "仅收藏",
 }
 
@@ -80,6 +81,11 @@ _KIND_ALIASES: Dict[str, str] = {
     "好选题": "topic",
     "选题": "topic",
     "topic": "topic",
+    "ai找的": "ai_pick",
+    "ai推荐": "ai_pick",
+    "ai精选": "ai_pick",
+    "ai_pick": "ai_pick",
+    "aipick": "ai_pick",
     "仅收藏": "inbox",
     "收藏": "inbox",
     "收件箱": "inbox",
@@ -383,7 +389,7 @@ def list_inbox_items(
     fw_map = _build_extracted_framework_map(conn)
     all_items = [serialize_inbox_item(r, fw_map) for r in rows]
 
-    counts = {"all": len(all_items), "hook": 0, "story": 0, "idea": 0, "topic": 0, "inbox": 0}
+    counts = {"all": len(all_items), "hook": 0, "story": 0, "idea": 0, "topic": 0, "ai_pick": 0, "inbox": 0}
     tag_counter: Dict[str, int] = {}
     for it in all_items:
         for k in it["inbox_kinds"]:
@@ -459,6 +465,7 @@ def ingest_inbox_clip(
     is_only_inbox = inbox_kinds == ["inbox"]
     auto_enabled = (not explicit_disable) and (not is_only_inbox)
     is_topic_kind = "topic" in inbox_kinds
+    is_ai_pick = "ai_pick" in inbox_kinds
     has_full_breakdown = any(k in inbox_kinds for k in ("story", "idea"))
     has_visual_breakdown = has_full_breakdown or ("hook" in inbox_kinds)
 
@@ -467,7 +474,7 @@ def ingest_inbox_clip(
     detail = fetch_douyin_work_detail(
         work_url,
         cfg,
-        fetch_comments=(auto_enabled and is_topic_kind),
+        fetch_comments=(auto_enabled and (is_topic_kind or is_ai_pick)),
         max_comments=int(cfg.get("douyin_max_comments") or 20),
     )
     aweme_id = str(detail.get("aweme_id") or "").strip()
@@ -624,8 +631,8 @@ def ingest_inbox_clip(
             conn.commit()
 
         should_wake_transcribe = False
-        # 仅纯好选题或好开头+好选题进语音转录队列；故事/创意走拉片看图直接回写字幕，不进 Kaggle
-        if auto_enabled and is_topic_kind and (not has_full_breakdown) and cfg.get("enable_transcribe", True):
+        # 仅纯好选题、好开头+好选题、或 AI找的 进语音转录队列（不下 MP4）；故事/创意走拉片看图直接回写字幕，不进 Kaggle
+        if auto_enabled and (is_topic_kind or is_ai_pick) and (not has_full_breakdown) and cfg.get("enable_transcribe", True):
             first_play_url = str(play_urls[0]) if play_urls else ""
             should_wake_transcribe = enqueue_note_for_transcription(conn, aweme_id, play_url=first_play_url)
 

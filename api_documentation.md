@@ -815,7 +815,7 @@ curl "http://192.168.110.30:8899/api/x-lists/tweets?signal=signal_any&days=7&sor
 | 字段 | 位置 | 类型 | 必填 | 说明 |
 |---|---|---|---|---|
 | `text` | Body | `string` | 是 | 直接粘贴的抖音单条视频分享口令或 `/video/` 链接 |
-| `mode` | Body | `string|array` | 否 | 单条视频分类（**支持多选**，逗号分隔字符串或数组）：`好开头`（hook，单独选时下载切前 15 秒）| `好故事`（story，全片）| `好创意`（idea，全片）| `好选题`（topic，解锁改写推入选题库）| `仅收藏`（默认，inbox） |
+| `mode` | Body | `string|array` | 否 | 单条视频分类（**支持多选**，逗号分隔字符串或数组）：`好开头`（hook，单独选时下载切前 15 秒）| `好故事`（story，全片）| `好创意`（idea，全片）| `好选题`（topic，解锁改写推入选题库）| `AI找的`（ai_pick，AI 探索专用隔离分类，不下 MP4、抓热评并入转录队列）| `仅收藏`（默认，inbox） |
 | `tags` | Body | `string|array` | 否 | 手打分类标签（支持中文逗号/顿号/空格分隔，如 `婆媳,神转场`） |
 | `note` | Body | `string` | 否 | 可选备注（如“开头摔碗特写很绝”） |
 | `auto_analyze` | Body | `boolean|string` | 否 | **无需填写**（默认按 `mode` 自动分流）。仅在想强制纯书签保存时传 `false`（不下载、不抓评、不入转录队列、不拆解）。 |
@@ -858,7 +858,7 @@ curl "http://192.168.110.30:8899/api/x-lists/tweets?signal=signal_any&days=7&sor
 
 | 字段 | 位置 | 类型 | 必填 | 说明 |
 |---|---|---|---|---|
-| `kind` | Query | `string` | 否 | `all`（默认）| `hook` | `story` | `idea` | `topic` | `inbox`（也支持中文） |
+| `kind` | Query | `string` | 否 | `all`（默认）| `hook` | `story` | `idea` | `topic` | `ai_pick` | `inbox`（也支持中文） |
 | `tag` | Query | `string` | 否 | 按单个手打标签精确筛选 |
 | `q` | Query | `string` | 否 | 搜索标题、备注、作者、标签、逐字稿或拆解内容 |
 
@@ -873,9 +873,44 @@ curl "http://192.168.110.30:8899/api/inbox/items?kind=hook&tag=%E5%A9%86%E5%AA%B
   "status": "success",
   "data": {
     "items": [],
-    "counts": {"all": 3, "hook": 1, "story": 1, "idea": 1, "topic": 1, "inbox": 0},
+    "counts": {"all": 4, "hook": 1, "story": 1, "idea": 1, "topic": 1, "ai_pick": 0, "inbox": 0},
     "all_tags": [{"tag": "婆媳", "count": 2}]
   }
+}
+```
+
+### AI 探索批量投喂「AI找的」独立分类（不下 MP4 / 统一攒批转录）
+
+* **HTTP 方法**：`POST`
+* **接口路径**：`/api/inbox/ai-picks`
+* **接口说明**：供外部自主探索 Agent 批量提交精选视频到独立 `ai_pick`（🤖 AI找的）分类，绝不混入人工 `好开头 / 好故事 / 好创意 / 好选题`。默认不下载 MP4、自动抓前 20 条热评，并统一入语音转录队列等待周期攒批（或传 `trigger_batch_now: true` 立即触发一次）。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `items` | Body | `array` | 是 | 精选视频数组（单次 1~10 条），每项含 `url` 或 `aweme_id`（二选一），可选 `tags` 与 `note` |
+| `enqueue_transcribe` | Body | `boolean` | 否 | 是否加入语音转录队列（默认 `true`） |
+| `trigger_batch_now` | Body | `boolean` | 否 | 入队完成后是否立即唤醒一次转录 worker（默认 `false`，走周期攒批） |
+
+**请求示例：**
+```json
+{
+  "items": [
+    {"aweme_id": "7722100665928944947", "tags": ["省钱陷阱", "算账"], "note": "6.2万赞，探讨越省钱越穷"}
+  ],
+  "enqueue_transcribe": true,
+  "trigger_batch_now": false
+}
+```
+
+**响应格式：**
+```json
+{
+  "status": "success",
+  "total": 1,
+  "succeeded": 1,
+  "failed": 0,
+  "items": [],
+  "errors": []
 }
 ```
 

@@ -5,6 +5,7 @@ web/backend/routers/inbox_clips.py
 - POST /api/inbox/detect-link: 自动识别粘贴文本是单条视频还是博主主页
 - GET /api/inbox/items: 按固定类型与手打自定义标签/关键词筛选灵感视频
 - POST /api/inbox/clip: 单条抖音视频入库并直接下载原视频（好开头自动切前 15 秒）
+- POST /api/inbox/ai-picks: 外部 AI 探索批量投喂至独立「AI找的 (ai_pick)」分类（不下 MP4、抓热评并统一入转录队列）
 - PATCH /api/inbox/items/{note_id}: 修改类型、手打标签或备注
 - POST /api/inbox/items/{note_id}/analyze: 后台异步执行对应类型 AI 拆解
 - GET /api/inbox/jobs/{job_id}: 轮询拆解任务状态
@@ -124,6 +125,19 @@ class ClipPushTopicBody(BaseModel):
     model: str = ""
 
 
+class AiPickItem(BaseModel):
+    url: str = ""
+    aweme_id: str = ""
+    tags: Any = None
+    note: str = ""
+
+
+class AiPicksBatchBody(BaseModel):
+    items: List[AiPickItem]
+    enqueue_transcribe: bool = True
+    trigger_batch_now: bool = False
+
+
 @router.post("/detect-link")
 def detect_share_link(body: DetectLinkBody):
     """自动识别粘贴的分享文案/链接是单条视频还是博主主页。"""
@@ -168,6 +182,50 @@ def create_inbox_clip(body: ClipIngestBody):
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"单条视频入库失败: {e}")
+
+
+@router.post("/ai-picks")
+def batch_ingest_ai_picks(body: AiPicksBatchBody):
+    """外部 AI 探索批量投喂精选视频到独立「AI找的 (ai_pick)」分类，不下 MP4、不混入人工分类，支持统一攒批转录。"""
+    raw_items = body.items or []
+    if not raw_items:
+        raise HTTPException(status_code=400, detail="items 不能为空")
+    if len(raw_items) > 10:
+        raise HTTPException(status_code=400, detail="单次批量投喂上限 10 条")
+
+    ok_items: List[Dict[str, Any]] = []
+    errors: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_items):
+        raw_url = (item.url or "").strip()
+        aid = (item.aweme_id or "").strip()
+        target_text = raw_url or (f"https://www.douyin.com/video/{aid}" if aid else "")
+        if not target_text:
+            errors.append({"index": idx, "error": "url 和 aweme_id 至少传一个"})
+            continue
+        try:
+            data = ingest_inbox_clip(
+                raw_text=target_text,
+                mode="ai_pick",
+                tags=item.tags,
+                note=item.note,
+                auto_analyze=bool(body.enqueue_transcribe),
+                on_transcribe_needed=None,
+            )
+            ok_items.append(data)
+        except Exception as exc:
+            errors.append({"index": idx, "target": target_text[:100], "error": str(exc)})
+
+    if body.trigger_batch_now and ok_items:
+        _trigger_transcribe_worker()
+
+    return {
+        "status": "success",
+        "total": len(raw_items),
+        "succeeded": len(ok_items),
+        "failed": len(errors),
+        "items": ok_items,
+        "errors": errors,
+    }
 
 
 @router.patch("/items/{note_id}")
