@@ -744,14 +744,14 @@ API_DOCS_CATALOG: List[Dict[str, Any]] = [
             },
             {
                 "id": "inbox-ai-picks",
-                "title": "AI 探索批量投喂「AI找的」独立分类（不下 MP4 / 入队即触发整批转录）",
+                "title": "AI 探索批量投喂「AI找的」独立分类（不下 MP4 / 统一攒批转录）",
                 "method": "POST",
                 "path": "/api/inbox/ai-picks",
-                "summary": "供外部自主探索 Agent 批量提交精选视频到独立 `ai_pick`（🤖 AI找的）分类，绝不混入人工 `好开头 / 好故事 / 好创意 / 好选题`。默认不下载 MP4、自动抓前 20 条热评，并在全部入队完成后立即唤醒整批转录（跳过 Kaggle 周期攒批等待）。",
+                "summary": "供外部自主探索 Agent 批量提交精选视频到独立 `ai_pick`（🤖 AI找的）分类，绝不混入人工 `好开头 / 好故事 / 好创意 / 好选题`。默认不下载 MP4、自动抓前 20 条热评，整批入队完成后**立即触发一次批量转录**（支持 Kaggle T4 与本地 Whisper，设为 `trigger_batch_now: false` 可改为等待周期攒批）。",
                 "params": [
                     {"name": "items", "in": "Body", "type": "array", "required": "是", "desc": "精选视频数组（单次 1~10 条），每项含 `url` 或 `aweme_id`（二选一），可选 `tags` 与 `note`"},
                     {"name": "enqueue_transcribe", "in": "Body", "type": "boolean", "required": "否", "desc": "是否加入语音转录队列（默认 `true`）"},
-                    {"name": "trigger_batch_now", "in": "Body", "type": "boolean", "required": "否", "desc": "全部入队后是否立即触发整批转录，跳过周期攒批等待（默认 `true`）"},
+                    {"name": "trigger_batch_now", "in": "Body", "type": "boolean", "required": "否", "desc": "入队完成后是否立即唤醒一次批量转录 worker（默认 `true`，立即触发；传 `false` 走周期攒批）"},
                 ],
                 "request_example": """{
   "items": [
@@ -765,6 +765,7 @@ API_DOCS_CATALOG: List[Dict[str, Any]] = [
   "total": 1,
   "succeeded": 1,
   "failed": 0,
+  "transcribe_triggered": true,
   "items": [],
   "errors": []
 }""",
