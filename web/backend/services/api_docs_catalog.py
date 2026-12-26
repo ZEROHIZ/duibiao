@@ -847,7 +847,7 @@ API_DOCS_CATALOG: List[Dict[str, Any]] = [
         "id": "trends-knowledge",
         "num": 8,
         "title": "8. 全网热点、思维模型与行业探索",
-        "badge": "情报源 · 8 个接口",
+        "badge": "情报源 · 9 个接口",
         "subtitle": "飞书近 3 天热搜集群、思维模型方法论库、行业快讯与 AI 探索细分赛道。",
         "endpoint_grid": [
             {"method": "GET", "path": "/api/trending", "desc": "获取近 3 天全网热搜、跨平台事件共振簇与赛道交集分析", "detail_id": "tk-trending"},
@@ -858,6 +858,7 @@ API_DOCS_CATALOG: List[Dict[str, Any]] = [
             {"method": "GET", "path": "/api/niches-exploration", "desc": "获取 AI 探索发散出的高潜细分赛道库"},
             {"method": "POST", "path": "/api/niches-exploration/refresh", "desc": "触发新一轮赛道探索发散"},
             {"method": "POST", "path": "/api/douyin/search", "desc": "抖音协议关键词实搜对标账号与爆款"},
+            {"method": "POST", "path": "/api/douyin/comments", "desc": "抖音协议拉取单条视频高赞一级评论（默认前 20 条，上限 50）", "detail_id": "tk-douyin-comments"},
         ],
         "endpoints": [
             {
@@ -896,6 +897,30 @@ API_DOCS_CATALOG: List[Dict[str, Any]] = [
                 ],
                 "request_example": '{"topic": "黄金三秒反差钩子", "niche": "故事剧情", "insight": "开篇直接抛反常物件", "pitfall": "别先铺垫背景", "analogy": "先给结果再说过程"}',
                 "response_example": '{"status": "success", "id": 42}',
+            },
+            {
+                "id": "tk-douyin-comments",
+                "title": "拉取单条抖音视频高赞评论",
+                "method": "POST",
+                "path": "/api/douyin/comments",
+                "summary": "通过抖音协议拉取单条作品的高赞一级评论，同时返回基础作品信息与互动统计，适合探索与选题采集。",
+                "params": [
+                    {"name": "url", "in": "Body", "type": "string", "required": "二选一", "desc": "抖音单条视频分享口令或 `/video/` 链接"},
+                    {"name": "aweme_id", "in": "Body", "type": "string", "required": "二选一", "desc": "裸视频 ID（未传 `url` 时自动拼为标准视频链接）"},
+                    {"name": "max_comments", "in": "Body", "type": "integer", "required": "否", "desc": "拉取高赞一级评论条数（默认 `20`，范围 `1~50`）"},
+                ],
+                "request_example": '{"aweme_id": "7722479513137652089", "max_comments": 20}',
+                "response_example": """{
+  "status": "success",
+  "aweme_id": "7722479513137652089",
+  "work_url": "https://www.douyin.com/video/7722479513137652089",
+  "title": "月薪6000普通人照样能实现财务自由！",
+  "author": "熊猫存钱记",
+  "statistics": {"likes": 10044, "collects": 1200, "comments": 180, "shares": 95},
+  "count": 20,
+  "comments": [{"nickname": "...", "content": "...", "likes": 320}],
+  "comments_error": ""
+}""",
             },
         ],
     },

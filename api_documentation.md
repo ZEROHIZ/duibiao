@@ -787,10 +787,13 @@ curl "http://192.168.110.30:8899/api/x-lists/tweets?signal=signal_any&days=7&sor
 | `POST` | `/api/bloggers/shortcut` | 快捷指令 · 仅收录单条抖音视频入灵感库（支持中文多选 mode：好开头/好故事/好创意/好选题/仅收藏） |
 | `POST` | `/api/inbox/detect-link` | 识别分享文本是单条视频还是博主主页 |
 | `GET` | `/api/inbox/items` | 查询单条灵感库（支持 kind / tag / q 筛选与全部手打标签汇总） |
-| `POST` | `/api/inbox/clip` | 单条抖音视频入库（`auto_analyze=true` 时下载原视频，仅勾好开头自动切前 15 秒） |
-| `PATCH` | `/api/inbox/items/{note_id}` | 修改单条灵感视频的多选类型（`inbox_kinds`）、手打标签或备注 |
+| `POST` | `/api/inbox/clip` | 单条抖音视频入库并直接下载原视频（仅勾好开头时自动切前 15 秒） |
+| `PATCH` | `/api/inbox/items/{note_id}` | 修改单条灵感视频的多选类型（inbox_kinds）、手打标签或备注 |
 | `POST` | `/api/inbox/items/{note_id}/analyze` | 后台异步执行前15秒开头/完整故事/剪辑脑洞拆解 |
 | `POST` | `/api/inbox/items/{note_id}/push-topic` | 仅限含「好选题」的条目：结合目标选题库及其绑定对标账号 AI 改写并推入选题库 |
+| `POST` | `/api/notes/{note_id}/transcribe` | 手动触发任意单条视频语音转录（不受博主 is_transcribe=0 限制，自动走本地或 Kaggle GPU） |
+| `POST` | `/api/transcribe/kaggle/test` | 测试 Kaggle KGAT Token 连通性、自动识别用户名及检查 Whisper 模型缓存状态 |
+| `POST` | `/api/transcribe/kaggle/init-cache` | 在 Kaggle CPU 容器一次性构建私有 faster-whisper 模型缓存（不耗 GPU 额度） |
 | `GET` | `/api/inbox/jobs/{job_id}` | 轮询单条灵感拆解或改写推入任务进度 |
 | `POST` | `/api/inbox/items/{note_id}/save-to-details` | 将开头或创意拆解结果转存进细节库 |
 | `POST` | `/api/inbox/items/{note_id}/follow-author` | 顺手一键关注原作者转正为长期对标博主 |
@@ -807,15 +810,15 @@ curl "http://192.168.110.30:8899/api/x-lists/tweets?signal=signal_any&days=7&sor
 
 * **HTTP 方法**：`POST`
 * **接口路径**：`/api/bloggers/shortcut`
-* **接口说明**：仅用于收录**单条抖音视频**入「单条灵感库」（与 `POST /api/inbox/clip` 等价；录入对标博主主页请用 `POST /api/bloggers`）。**日常无需填写 `auto_analyze`**，系统直接按 `mode` 自动分流：`仅收藏`＝只存链接与标签；纯 `好选题`＝抓前 20 条热评 + 进 Kaggle 周期攒批队列（不下 MP4）；`好开头 + 好选题`＝抓热评 + 进 Kaggle 队列 + 切前 15 秒拆开头；`好故事 / 好创意`（含与 `好选题` 多选）＝下载全片并拉片看图，自动把识别出的字幕回写进逐字稿（含 `好选题` 时同步抓热评，不重复进 Kaggle）；纯 `好开头`＝切前 15 秒拆开头。仅在显式传 `auto_analyze: false` 时强制仅存链接。
+* **接口说明**：仅用于收录**单条抖音视频**入「单条灵感库」（与 `POST /api/inbox/clip` 等价；录入对标博主主页请用 `POST /api/bloggers`）。**日常无需填写 `auto_analyze`**，系统直接按 `mode` 自动分流：`仅收藏`＝只存链接与标签；纯 `好选题`＝抓前 20 条热评 + 进 Kaggle 周期攒批队列（不下 MP4）；纯 `好开头` 或 `好开头 + 好选题`＝切前 15 秒拆开头（含 `好选题` 时同步抓热评并进 Kaggle 队列）；只勾 `好故事`＝下全片完整拉片并回写字幕；只勾 `好创意`＝下全片拆剪辑/脑洞并回写字幕；同时勾 `好故事 + 好创意`（无论顺序与是否叠加其他标签）＝下全片按 **2 步依次跑「完整拉片 + 剪辑脑洞拆解」** 并回写字幕（含 `好选题` 时同步抓热评，不重复进 Kaggle）。仅在显式传 `auto_analyze: false` 时强制仅存链接。
 
 | 字段 | 位置 | 类型 | 必填 | 说明 |
 |---|---|---|---|---|
 | `text` | Body | `string` | 是 | 直接粘贴的抖音单条视频分享口令或 `/video/` 链接 |
-| `mode` | Body | `string\|array` | 否 | 单条视频分类（**支持多选**，逗号分隔字符串或数组）：`好开头`（hook，单独选时下载切前 15 秒）| `好故事`（story，全片）| `好创意`（idea，全片）| `好选题`（topic，解锁改写推入选题库）| `仅收藏`（默认，inbox） |
-| `tags` | Body | `string\|array` | 否 | 手打分类标签（支持中文逗号/顿号/空格分隔，如 `婆媳,神转场`） |
+| `mode` | Body | `string|array` | 否 | 单条视频分类（**支持多选**，逗号分隔字符串或数组）：`好开头`（hook，单独选时下载切前 15 秒）| `好故事`（story，全片）| `好创意`（idea，全片）| `好选题`（topic，解锁改写推入选题库）| `仅收藏`（默认，inbox） |
+| `tags` | Body | `string|array` | 否 | 手打分类标签（支持中文逗号/顿号/空格分隔，如 `婆媳,神转场`） |
 | `note` | Body | `string` | 否 | 可选备注（如“开头摔碗特写很绝”） |
-| `auto_analyze` | Body | `boolean\|string` | 否 | **无需填写**（默认按 `mode` 自动分流）。仅在想强制纯书签保存时传 `false`（不下载、不抓评、不入转录队列、不拆解）。 |
+| `auto_analyze` | Body | `boolean|string` | 否 | **无需填写**（默认按 `mode` 自动分流）。仅在想强制纯书签保存时传 `false`（不下载、不抓评、不入转录队列、不拆解）。 |
 
 **请求示例：**
 ```json
@@ -861,7 +864,7 @@ curl "http://192.168.110.30:8899/api/x-lists/tweets?signal=signal_any&days=7&sor
 
 **请求示例：**
 ```bash
-curl "{BASE_URL}/api/inbox/items?kind=hook&tag=%E5%A9%86%E5%AA%B3"
+curl "http://192.168.110.30:8899/api/inbox/items?kind=hook&tag=%E5%A9%86%E5%AA%B3"
 ```
 
 **响应格式：**
@@ -1027,6 +1030,7 @@ curl "http://192.168.110.30:8899/api/distill/pending_tasks/%E6%8B%BE%E5%85%89%E6
 | `GET` | `/api/niches-exploration` | 获取 AI 探索发散出的高潜细分赛道库 |
 | `POST` | `/api/niches-exploration/refresh` | 触发新一轮赛道探索发散 |
 | `POST` | `/api/douyin/search` | 抖音协议关键词实搜对标账号与爆款 |
+| `POST` | `/api/douyin/comments` | 抖音协议拉取单条视频高赞一级评论（默认前 20 条，上限 50） |
 
 ### 查询全网热点与共振簇
 
@@ -1079,6 +1083,38 @@ curl "http://192.168.110.30:8899/api/trending?date=all&hide_noise=true"
 **响应格式：**
 ```json
 {"status": "success", "id": 42}
+```
+
+### 拉取单条抖音视频高赞评论
+
+* **HTTP 方法**：`POST`
+* **接口路径**：`/api/douyin/comments`
+* **接口说明**：通过抖音协议拉取单条作品的高赞一级评论，同时返回基础作品信息与互动统计，适合探索与选题采集。
+
+| 字段 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `url` | Body | `string` | 二选一 | 抖音单条视频分享口令或 `/video/` 链接 |
+| `aweme_id` | Body | `string` | 二选一 | 裸视频 ID（未传 `url` 时自动拼为标准视频链接） |
+| `max_comments` | Body | `integer` | 否 | 拉取高赞一级评论条数（默认 `20`，范围 `1~50`） |
+
+**请求示例：**
+```json
+{"aweme_id": "7722479513137652089", "max_comments": 20}
+```
+
+**响应格式：**
+```json
+{
+  "status": "success",
+  "aweme_id": "7722479513137652089",
+  "work_url": "https://www.douyin.com/video/7722479513137652089",
+  "title": "月薪6000普通人照样能实现财务自由！",
+  "author": "熊猫存钱记",
+  "statistics": {"likes": 10044, "collects": 1200, "comments": 180, "shares": 95},
+  "count": 20,
+  "comments": [{"nickname": "...", "content": "...", "likes": 320}],
+  "comments_error": ""
+}
 ```
 
 ---
