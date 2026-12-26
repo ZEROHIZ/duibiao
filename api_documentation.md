@@ -883,13 +883,13 @@ curl "http://192.168.110.30:8899/api/inbox/items?kind=hook&tag=%E5%A9%86%E5%AA%B
 
 * **HTTP 方法**：`POST`
 * **接口路径**：`/api/inbox/ai-picks`
-* **接口说明**：供外部自主探索 Agent 批量提交精选视频到独立 `ai_pick`（🤖 AI找的）分类，绝不混入人工 `好开头 / 好故事 / 好创意 / 好选题`。默认不下载 MP4、自动抓前 20 条热评，整批入队完成后**立即触发一次批量转录**（支持 Kaggle T4 与本地 Whisper，设为 `trigger_batch_now: false` 可改为等待周期攒批）。
+* **接口说明**：供外部自主探索 Agent 批量提交精选视频到独立 `ai_pick`（🤖 AI找的）分类，绝不混入人工 `好开头 / 好故事 / 好创意 / 好选题`。默认不下载 MP4、自动抓前 20 条热评，并**立即触发一次批量转录**（同时置位 `manual_transcribe_event` 与 `transcribe_trigger_event`，Kaggle 模式下也会跳过 60 分钟等待直接发车）。
 
 | 字段 | 位置 | 类型 | 必填 | 说明 |
 |---|---|---|---|---|
 | `items` | Body | `array` | 是 | 精选视频数组（单次 1~10 条），每项含 `url` 或 `aweme_id`（二选一），可选 `tags` 与 `note` |
 | `enqueue_transcribe` | Body | `boolean` | 否 | 是否加入语音转录队列（默认 `true`） |
-| `trigger_batch_now` | Body | `boolean` | 否 | 入队完成后是否立即唤醒一次批量转录 worker（默认 `true`，立即触发；传 `false` 走周期攒批） |
+| `trigger_batch_now` | Body | `boolean` | 否 | 入队完成后是否立即唤醒转录 worker 并强制发车（默认 `true`；传 `false` 则等待周期攒批） |
 
 **请求示例：**
 ```json
@@ -909,7 +909,7 @@ curl "http://192.168.110.30:8899/api/inbox/items?kind=hook&tag=%E5%A9%86%E5%AA%B
   "total": 1,
   "succeeded": 1,
   "failed": 0,
-  "transcribe_triggered": true,
+  "triggered_transcribe": true,
   "items": [],
   "errors": []
 }
