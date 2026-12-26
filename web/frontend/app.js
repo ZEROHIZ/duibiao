@@ -2616,11 +2616,22 @@ function _syncTranscribeProviderUI() {
     if (kaggleGrp) kaggleGrp.style.display = provider === "kaggle" ? "flex" : "none";
 }
 
+function _syncKaggleBatchIntervalCustomUI() {
+    const sel = document.getElementById("setting-kaggle-batch-interval-min");
+    const wrap = document.getElementById("setting-kaggle-batch-interval-custom-wrap");
+    if (wrap) wrap.style.display = sel && sel.value === "custom" ? "flex" : "none";
+}
+
 function _bindKaggleSettingsEvents() {
     const provSel = document.getElementById("setting-transcribe-provider");
     if (provSel && provSel.dataset.bound !== "1") {
         provSel.dataset.bound = "1";
         provSel.addEventListener("change", _syncTranscribeProviderUI);
+    }
+    const intervalSel = document.getElementById("setting-kaggle-batch-interval-min");
+    if (intervalSel && intervalSel.dataset.bound !== "1") {
+        intervalSel.dataset.bound = "1";
+        intervalSel.addEventListener("change", _syncKaggleBatchIntervalCustomUI);
     }
     const testBtn = document.getElementById("btn-test-kaggle");
     if (testBtn && testBtn.dataset.bound !== "1") {
@@ -3542,9 +3553,29 @@ async function loadSettingsPageData() {
         const kUserEl = document.getElementById("setting-kaggle-username");
         if (kUserEl) kUserEl.value = settings.kaggle_username || "";
         const kIntervalEl = document.getElementById("setting-kaggle-batch-interval-min");
-        if (kIntervalEl) kIntervalEl.value = String(settings.kaggle_batch_interval_min !== undefined ? settings.kaggle_batch_interval_min : 60);
+        const kIntervalCustomEl = document.getElementById("setting-kaggle-batch-interval-custom");
+        if (kIntervalEl) {
+            const rawInt = settings.kaggle_batch_interval_min !== undefined ? Number(settings.kaggle_batch_interval_min) : 60;
+            const presets = new Set(["0", "15", "30", "60", "180", "1440"]);
+            if (presets.has(String(rawInt))) {
+                kIntervalEl.value = String(rawInt);
+            } else {
+                kIntervalEl.value = "custom";
+                if (kIntervalCustomEl) kIntervalCustomEl.value = String(rawInt);
+            }
+        }
+        const kTimeoutEl = document.getElementById("setting-kaggle-timeout-min");
+        if (kTimeoutEl) {
+            const sec = Number(settings.kaggle_timeout_sec || 1200);
+            kTimeoutEl.value = String(Math.max(2, Math.min(60, Math.round(sec / 60))));
+        }
+        const txRetriesEl = document.getElementById("setting-transcribe-max-retries");
+        if (txRetriesEl) {
+            txRetriesEl.value = String(settings.transcribe_max_retries !== undefined ? settings.transcribe_max_retries : 3);
+        }
         _bindKaggleSettingsEvents();
         _syncTranscribeProviderUI();
+        _syncKaggleBatchIntervalCustomUI();
         document.getElementById("setting-max-videos").value = settings.max_videos || 5;
         document.getElementById("setting-transcribe-interval").value = settings.transcribe_interval || 5;
         document.getElementById("setting-headless").value = settings.headless !== false ? "true" : "false";
@@ -3630,7 +3661,14 @@ async function handleSystemSettingsSubmit(e) {
     const transcribe_provider = (document.getElementById("setting-transcribe-provider")?.value || "local").trim();
     const kaggle_api_token = (document.getElementById("setting-kaggle-token")?.value || "").trim();
     const kaggle_username = (document.getElementById("setting-kaggle-username")?.value || "").trim();
-    const kaggle_batch_interval_min = parseInt(document.getElementById("setting-kaggle-batch-interval-min")?.value ?? "60", 10);
+    const kIntervalRaw = document.getElementById("setting-kaggle-batch-interval-min")?.value ?? "60";
+    const kaggle_batch_interval_min = kIntervalRaw === "custom"
+        ? parseInt(document.getElementById("setting-kaggle-batch-interval-custom")?.value ?? "60", 10)
+        : parseInt(kIntervalRaw, 10);
+    const kTimeoutMin = parseInt(document.getElementById("setting-kaggle-timeout-min")?.value ?? "20", 10);
+    const kaggle_timeout_sec = Math.max(2, Math.min(60, Number.isNaN(kTimeoutMin) ? 20 : kTimeoutMin)) * 60;
+    const txRetriesRaw = parseInt(document.getElementById("setting-transcribe-max-retries")?.value ?? "3", 10);
+    const transcribe_max_retries = Math.max(0, Math.min(10, Number.isNaN(txRetriesRaw) ? 3 : txRetriesRaw));
     const max_videos = parseInt(document.getElementById("setting-max-videos").value);
     const transcribe_interval = parseInt(document.getElementById("setting-transcribe-interval").value);
     const headless = document.getElementById("setting-headless").value === "true";
@@ -3683,6 +3721,8 @@ async function handleSystemSettingsSubmit(e) {
             kaggle_api_token,
             kaggle_username,
             kaggle_batch_interval_min: Number.isNaN(kaggle_batch_interval_min) ? 60 : kaggle_batch_interval_min,
+            kaggle_timeout_sec,
+            transcribe_max_retries,
             max_videos,
             transcribe_interval,
             headless,

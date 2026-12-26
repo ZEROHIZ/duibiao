@@ -631,8 +631,8 @@ def ingest_inbox_clip(
             conn.commit()
 
         should_wake_transcribe = False
-        # 仅纯好选题、好开头+好选题、或 AI找的 进语音转录队列（不下 MP4）；故事/创意走拉片看图直接回写字幕，不进 Kaggle
-        if auto_enabled and (is_topic_kind or is_ai_pick) and (not has_full_breakdown) and cfg.get("enable_transcribe", True):
+        # 仅纯好选题、好开头+好选题、或 AI找的 进语音转录队列（不下 MP4）；AI找的显式投喂不受全局 enable_transcribe=False 拦截
+        if auto_enabled and (not has_full_breakdown) and (is_ai_pick or (is_topic_kind and cfg.get("enable_transcribe", True))):
             first_play_url = str(play_urls[0]) if play_urls else ""
             should_wake_transcribe = enqueue_note_for_transcription(conn, aweme_id, play_url=first_play_url)
 

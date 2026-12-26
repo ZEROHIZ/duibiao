@@ -359,6 +359,7 @@ def _finalize_transcribe_note(
     success: bool,
     text: str,
     retry_count: int = 0,
+    max_retries: int = 3,
     extra_summary: str = "",
 ) -> None:
     note_id = str(note["id"])
@@ -370,6 +371,9 @@ def _finalize_transcribe_note(
         idx = raw_desc.find("http")
         if idx != -1:
             video_url = raw_desc[idx:]
+        else:
+            video_url = ""
+    has_source_fallback = bool(str(note.get("original_video_url") or "").strip()) or int(note.get("transcribe_requested") or 0) == 1
 
     conn = sqlite3.connect(db_path, timeout=30.0)
     cursor = conn.cursor()
@@ -389,12 +393,14 @@ def _finalize_transcribe_note(
         run_sum = f"转录成功，正文 {len(final_text)} 字{suffix}"
     else:
         final_status = "failed"
-        if retry_count < 3 and video_url.startswith("http"):
-            final_text = f"[转录失败_第{retry_count + 1}次重试]: {video_url}"
+        safe_max_retries = max(0, int(max_retries))
+        if retry_count < safe_max_retries and (video_url.startswith("http") or has_source_fallback):
+            retry_ref = video_url if video_url.startswith("http") else note_id
+            final_text = f"[转录失败_第{retry_count + 1}次重试]: {retry_ref}"
             cursor.execute("UPDATE blogger_notes SET desc = ? WHERE id = ?", (final_text, note_id))
             print(f"[语音转录后台 Worker] 视频 [{note_id}] 本轮转录失败，标记以待下轮重试：{text}")
             step_msg = f"本轮转录失败: {text}"
-            run_sum = f"第 {retry_count + 1} 次转录失败（待重试）"
+            run_sum = f"第 {retry_count + 1}/{safe_max_retries} 次转录失败（待重试）"
         else:
             final_text = f"[转录失败_已达上限]: {video_url}" if video_url.startswith("http") else f"[转录失败_已达上限]: {note_id}"
             if has_tx_req:
@@ -559,6 +565,8 @@ def transcription_worker_loop():
             provider = str(cfg.get("transcribe_provider") or "local").strip().lower()
             raw_b_min = cfg.get("kaggle_batch_interval_min", 60)
             batch_interval_min = max(0, min(1440, int(raw_b_min if raw_b_min is not None else 60)))
+            kaggle_timeout_sec = max(120, min(3600, int(cfg.get("kaggle_timeout_sec") or 1200)))
+            max_retries = max(0, min(10, int(cfg.get("transcribe_max_retries") if cfg.get("transcribe_max_retries") is not None else 3)))
 
             is_manual_wake = manual_transcribe_event.is_set()
             if is_manual_wake:
@@ -647,7 +655,7 @@ def transcription_worker_loop():
                             with open(log_path, "w", encoding="utf-8") as lf:
                                 lf.write(f"=== Kaggle 语音转录 {task_id} ===\n音频已提取: {mp3_path} ({os.path.getsize(mp3_path)} bytes)\n")
                         except Exception as ae:
-                            _finalize_transcribe_note(db_path, note, task_id, tx_t0, False, f"准备音频失败: {ae}", retry_count=retry_count)
+                            _finalize_transcribe_note(db_path, note, task_id, tx_t0, False, f"准备音频失败: {ae}", retry_count=retry_count, max_retries=max_retries)
                             meta_by_id.pop(nid, None)
 
                     if batch_items:
@@ -664,7 +672,7 @@ def transcription_worker_loop():
                                     pass
 
                         try:
-                            kres = transcribe_batch_on_kaggle(batch_items, cfg, progress_cb=_prog_batch)
+                            kres = transcribe_batch_on_kaggle(batch_items, cfg, progress_cb=_prog_batch, timeout_sec=kaggle_timeout_sec)
                             k_results = kres.get("results") or {}
                             km = kres.get("metrics") or {}
                             metric_note = f"Kaggle T4 ({km.get('total_sec', '?')}s/批, cache={'hit' if km.get('cache_ready') else 'miss'})"
@@ -678,6 +686,7 @@ def transcription_worker_loop():
                                     bool(one.get("ok")),
                                     str(one.get("text") if one.get("ok") else (one.get("error") or "转录失败")),
                                     retry_count=info["retry_count"],
+                                    max_retries=max_retries,
                                     extra_summary=metric_note,
                                 )
                         except Exception as ke:
@@ -690,6 +699,7 @@ def transcription_worker_loop():
                                     False,
                                     f"Kaggle 批处理异常: {ke}",
                                     retry_count=info["retry_count"],
+                                    max_retries=max_retries,
                                 )
                 finally:
                     shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -756,7 +766,7 @@ def transcription_worker_loop():
                         "created_at": tx_now_iso,
                         "started_at": tx_now_iso,
                         "finished_at": None,
-                        "current_step": f"正在本地转录视频 [{retry_count + 1}/3 次重试]",
+                        "current_step": f"正在本地转录视频 [{retry_count + 1}/{max_retries + 1}]",
                     }
                 create_task_run(
                     task_id=task_id,
@@ -802,6 +812,7 @@ def transcription_worker_loop():
                     success,
                     text,
                     retry_count=retry_count,
+                    max_retries=max_retries,
                     extra_summary=f"本地 Whisper（第 {retry_count + 1} 次）",
                 )
                 time.sleep(1)
@@ -3051,6 +3062,8 @@ DEFAULT_SETTINGS = {
     "kaggle_username": "",
     "kaggle_batch_wait_sec": 25,
     "kaggle_batch_interval_min": 60,
+    "kaggle_timeout_sec": 1200,
+    "transcribe_max_retries": 3,
     "max_videos": 5,
     "headless": True,
     "enable_transcribe": True,
@@ -3537,6 +3550,8 @@ class SettingsUpdate(BaseModel):
     kaggle_username: Optional[str] = None
     kaggle_batch_wait_sec: Optional[int] = None
     kaggle_batch_interval_min: Optional[int] = 60
+    kaggle_timeout_sec: Optional[int] = 1200
+    transcribe_max_retries: Optional[int] = 3
     max_videos: int
     transcribe_interval: int = 5
     headless: bool = True
@@ -3612,6 +3627,8 @@ def update_settings_endpoint(settings: SettingsUpdate):
         "whisper_model": settings.whisper_model,
         "transcribe_provider": (settings.transcribe_provider or "local").strip().lower() if (settings.transcribe_provider or "").strip().lower() in ("local", "kaggle") else "local",
         "kaggle_batch_interval_min": max(0, min(1440, int(settings.kaggle_batch_interval_min if settings.kaggle_batch_interval_min is not None else existing.get("kaggle_batch_interval_min", 60)))),
+        "kaggle_timeout_sec": max(120, min(3600, int(settings.kaggle_timeout_sec if settings.kaggle_timeout_sec is not None else existing.get("kaggle_timeout_sec", 1200)))),
+        "transcribe_max_retries": max(0, min(10, int(settings.transcribe_max_retries if settings.transcribe_max_retries is not None else existing.get("transcribe_max_retries", 3)))),
         "max_videos": settings.max_videos,
         "transcribe_interval": settings.transcribe_interval,
         "headless": settings.headless,

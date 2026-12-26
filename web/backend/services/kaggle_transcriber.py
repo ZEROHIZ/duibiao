@@ -209,7 +209,7 @@ def _wait_for_kernel_complete(
     token: str,
     username: str,
     slug: str,
-    timeout_sec: int = 600,
+    timeout_sec: int = 1200,
     poll_sec: float = 4.0,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
@@ -305,7 +305,7 @@ def ensure_whisper_cache_kernel(
     username: str,
     model_name: str = "medium",
     force_rebuild: bool = False,
-    timeout_sec: int = 600,
+    timeout_sec: int = 1200,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """确保 Kaggle 账号下存在已完成的私有 Whisper 模型缓存 Kernel（CPU 构建，零 GPU 消耗）。"""
@@ -574,7 +574,7 @@ def _run_one_kaggle_subbatch(
     cache_slug: str,
     cache_ready: bool,
     sub_items: List[Dict[str, str]],
-    timeout_sec: int = 600,
+    timeout_sec: int = 1200,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     run_id = uuid.uuid4().hex[:10]
@@ -656,7 +656,7 @@ def transcribe_batch_on_kaggle(
     items: List[Dict[str, Any]],
     cfg: Dict[str, Any],
     progress_cb: Optional[Callable[[str], None]] = None,
-    timeout_sec: int = 600,
+    timeout_sec: int = 1200,
 ) -> Dict[str, Any]:
     """
     将一批本地 MP3 音频推送至 Kaggle T4 GPU 完成 faster-whisper 转录，结束后容器自动销毁。
