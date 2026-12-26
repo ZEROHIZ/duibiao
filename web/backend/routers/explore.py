@@ -5,6 +5,7 @@ web/backend/routers/explore.py
 1. GET  /api/niches-exploration          读取已保存的发散赛道及数据库已覆盖领域大盘
 2. POST /api/niches-exploration/refresh  调用配置的 OpenAI 接口重新生成空白细分赛道与专业找号词
 3. POST /api/douyin/search               调用 DouYin_Spider 协议接口实时搜索抖音爆款视频或对标博主
+4. POST /api/douyin/comments             调用已有 fetch_douyin_work_detail 协议接口拉取单条抖音视频高赞一级评论
 """
 
 import json
@@ -19,9 +20,11 @@ from pydantic import BaseModel
 try:
     from web.backend.services.task_logger import create_task_run, finish_task_run
     from web.backend.services.prompt_store import get_prompt
+    from web.backend.services.video_keyframes import fetch_douyin_work_detail
 except ImportError:
     from services.task_logger import create_task_run, finish_task_run
     from services.prompt_store import get_prompt
+    from services.video_keyframes import fetch_douyin_work_detail
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
@@ -337,4 +340,64 @@ def douyin_protocol_search(body: DouyinSearchRequest):
     except Exception as e:
         finish_task_run(run_id, status="failed", error_msg=str(e), started_ts=started_ts)
         raise HTTPException(status_code=500, detail=f"协议搜索异常: {str(e)}")
+
+
+class DouyinCommentsRequest(BaseModel):
+    url: str = ""
+    aweme_id: str = ""
+    max_comments: int = 20
+
+
+@router.post("/api/douyin/comments")
+def douyin_work_comments(body: DouyinCommentsRequest):
+    """复用已有 fetch_douyin_work_detail 拉取单条抖音视频高赞一级评论（默认前 20 条，上限 50）。"""
+    raw_url = (body.url or "").strip()
+    aweme_id = (body.aweme_id or "").strip()
+    if not raw_url and not aweme_id:
+        raise HTTPException(status_code=400, detail="url 和 aweme_id 至少传一个")
+    target_url = raw_url or f"https://www.douyin.com/video/{aweme_id}"
+    limit = max(1, min(50, int(body.max_comments or 20)))
+
+    cfg = _load_config()
+    started_ts = time.time()
+    run_id = create_task_run(
+        category="crawl",
+        task_type="douyin_comments",
+        task_label="抖音评论抓取",
+        target_name=aweme_id or target_url[:80],
+        engine="protocol",
+        model_name=f"top{limit}",
+        status="running",
+        input_data={"target_url": target_url, "max_comments": limit},
+    )
+    try:
+        detail = fetch_douyin_work_detail(target_url, cfg, fetch_comments=True, max_comments=limit)
+        comments = list(detail.get("comments") or [])
+        finish_task_run(
+            run_id,
+            status="success",
+            summary=f"抓取评论 {len(comments)} 条",
+            output_data={"aweme_id": detail.get("aweme_id") or "", "count": len(comments)},
+            started_ts=started_ts,
+        )
+        return {
+            "status": "success",
+            "aweme_id": detail.get("aweme_id") or "",
+            "work_url": detail.get("work_url") or target_url,
+            "title": detail.get("title") or "",
+            "author": detail.get("author") or "",
+            "statistics": detail.get("statistics") or {},
+            "count": len(comments),
+            "comments": comments,
+            "comments_error": detail.get("comments_error") or "",
+        }
+    except HTTPException as he:
+        finish_task_run(run_id, status="failed", error_msg=str(he.detail), started_ts=started_ts)
+        raise
+    except RuntimeError as re_err:
+        finish_task_run(run_id, status="failed", error_msg=str(re_err), started_ts=started_ts)
+        raise HTTPException(status_code=502, detail=str(re_err))
+    except Exception as e:
+        finish_task_run(run_id, status="failed", error_msg=str(e), started_ts=started_ts)
+        raise HTTPException(status_code=500, detail=f"抓取抖音评论异常: {str(e)}")
 
