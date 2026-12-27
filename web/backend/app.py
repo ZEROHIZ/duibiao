@@ -707,6 +707,113 @@ def transcription_worker_loop():
                 time.sleep(1)
                 continue
 
+            if provider == "siliconflow":
+                sf_api_key = str(cfg.get("siliconflow_api_key") or "").strip()
+                sf_base_url = str(cfg.get("siliconflow_base_url") or "https://api.siliconflow.cn/v1").strip()
+                sf_model = str(cfg.get("siliconflow_asr_model") or "FunAudioLLM/SenseVoiceSmall").strip()
+                if not sf_api_key:
+                    print("[语音转录后台 Worker] 已选硅基流动 ASR，但尚未配置 API Key，休眠等待配置。")
+                    transcribe_trigger_event.wait(timeout=transcribe_interval * 60)
+                    transcribe_trigger_event.clear()
+                    continue
+
+                try:
+                    from web.backend.services.cloud_asr_transcriber import transcribe_audio_openai_compat
+                except ImportError:
+                    from services.cloud_asr_transcriber import transcribe_audio_openai_compat
+
+                print(f"[语音转录后台 Worker] 硅基流动 ASR 开始处理 {len(pending_notes)} 条待转录视频。")
+                log_dir = os.path.join(ROOT_DIR, "data", "logs")
+                os.makedirs(log_dir, exist_ok=True)
+                for note in pending_notes:
+                    cfg_loop = load_settings()
+                    if not cfg_loop.get("enable_transcribe", True) and int(note.get("transcribe_requested") or 0) != 1:
+                        print("[语音转录后台 Worker] 用户在任务执行间隙关闭了转录功能，挂起自动任务。")
+                        break
+                    nid = str(note["id"])
+                    blogger_name = str(note.get("blogger_name") or "")
+                    title = str(note.get("title") or "")
+                    raw_desc = str(note.get("desc") or "")
+                    retry_count = 0
+                    if raw_desc.startswith("[转录失败_第"):
+                        match = re.search(r"第(\d+)次重试", raw_desc)
+                        if match:
+                            retry_count = int(match.group(1))
+                    task_id = f"tx_{nid}"
+                    log_path = os.path.join(log_dir, f"{task_id}.log")
+                    tx_t0 = time.time()
+                    tx_now_iso = datetime.now().isoformat()
+                    with tasks_lock:
+                        active_transcribe_tasks[task_id] = {
+                            "id": task_id,
+                            "note_id": nid,
+                            "title": title,
+                            "blogger": blogger_name,
+                            "status": "running",
+                            "log_path": log_path,
+                            "created_at": tx_now_iso,
+                            "started_at": tx_now_iso,
+                            "finished_at": None,
+                            "current_step": f"正在提取轻量 MP3 并调用硅基流动 ASR [{retry_count + 1}/{max_retries + 1}]",
+                        }
+                    create_task_run(
+                        task_id=task_id,
+                        category="crawl",
+                        task_type="transcribe",
+                        task_label="硅基流动云端转录",
+                        target_name=f"{blogger_name} · {(title or nid)[:28]}",
+                        engine="siliconflow_asr",
+                        model_name=sf_model,
+                        status="running",
+                        input_data={"note_id": nid, "blogger": blogger_name, "provider": "siliconflow", "retry": retry_count + 1},
+                        log_path=log_path,
+                    )
+                    tmp_dir = tempfile.mkdtemp(prefix="tx_sf_")
+                    success = False
+                    text = ""
+                    extra_sum = f"硅基流动 ASR ({sf_model})"
+                    try:
+                        mp3_path = _prepare_audio_mp3_for_note(note, cfg_loop, tmp_dir)
+                        with open(log_path, "w", encoding="utf-8") as lf:
+                            lf.write(f"=== 硅基流动云端转录 {task_id} ===\n模型: {sf_model}\n接口: {sf_base_url}\n音频已提取: {mp3_path} ({os.path.getsize(mp3_path)} bytes)\n")
+                        sf_res = transcribe_audio_openai_compat(
+                            audio_path=mp3_path,
+                            api_key=sf_api_key,
+                            base_url=sf_base_url,
+                            model=sf_model,
+                            timeout_sec=120,
+                        )
+                        text = str(sf_res.get("text") or "").strip()
+                        if not text:
+                            raise RuntimeError("云端 ASR 返回空文本")
+                        success = True
+                        extra_sum = f"硅基流动 ASR ({sf_res.get('elapsed_sec', '?')}s)"
+                        with open(log_path, "a", encoding="utf-8") as lf:
+                            lf.write(f"转录完成，耗时 {sf_res.get('elapsed_sec', '?')}s，正文 {len(text)} 字\n")
+                    except Exception as se:
+                        text = str(se)
+                        try:
+                            with open(log_path, "a", encoding="utf-8") as lf:
+                                lf.write(f"转录失败: {se}\n")
+                        except Exception:
+                            pass
+                    finally:
+                        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+                    _finalize_transcribe_note(
+                        db_path,
+                        note,
+                        task_id,
+                        tx_t0,
+                        success,
+                        text,
+                        retry_count=retry_count,
+                        max_retries=max_retries,
+                        extra_summary=extra_sum,
+                    )
+                    time.sleep(0.5)
+                continue
+
             # 本地 Whisper API 模式
             if not transcribe_with_retry:
                 print("[语音转录后台 Worker] 未加载 local transcribe_with_retry，休眠。")
@@ -3058,6 +3165,9 @@ DEFAULT_SETTINGS = {
     "whisper_url": "http://192.168.110.30:7211/transcribe",
     "whisper_model": "medium",
     "transcribe_provider": "local",
+    "siliconflow_api_key": "",
+    "siliconflow_base_url": "https://api.siliconflow.cn/v1",
+    "siliconflow_asr_model": "FunAudioLLM/SenseVoiceSmall",
     "kaggle_api_token": "",
     "kaggle_username": "",
     "kaggle_batch_wait_sec": 25,
@@ -3546,6 +3656,9 @@ class SettingsUpdate(BaseModel):
     whisper_url: str
     whisper_model: str
     transcribe_provider: Optional[str] = "local"
+    siliconflow_api_key: Optional[str] = None
+    siliconflow_base_url: Optional[str] = None
+    siliconflow_asr_model: Optional[str] = None
     kaggle_api_token: Optional[str] = None
     kaggle_username: Optional[str] = None
     kaggle_batch_wait_sec: Optional[int] = None
@@ -3625,7 +3738,7 @@ def update_settings_endpoint(settings: SettingsUpdate):
     existing.update({
         "whisper_url": settings.whisper_url,
         "whisper_model": settings.whisper_model,
-        "transcribe_provider": (settings.transcribe_provider or "local").strip().lower() if (settings.transcribe_provider or "").strip().lower() in ("local", "kaggle") else "local",
+        "transcribe_provider": (settings.transcribe_provider or "local").strip().lower() if (settings.transcribe_provider or "").strip().lower() in ("local", "kaggle", "siliconflow") else "local",
         "kaggle_batch_interval_min": max(0, min(1440, int(settings.kaggle_batch_interval_min if settings.kaggle_batch_interval_min is not None else existing.get("kaggle_batch_interval_min", 60)))),
         "kaggle_timeout_sec": max(120, min(3600, int(settings.kaggle_timeout_sec if settings.kaggle_timeout_sec is not None else existing.get("kaggle_timeout_sec", 1200)))),
         "transcribe_max_retries": max(0, min(10, int(settings.transcribe_max_retries if settings.transcribe_max_retries is not None else existing.get("transcribe_max_retries", 3)))),
@@ -3656,6 +3769,12 @@ def update_settings_endpoint(settings: SettingsUpdate):
         existing["kaggle_api_token"] = str(settings.kaggle_api_token).strip()
     if settings.kaggle_username is not None:
         existing["kaggle_username"] = str(settings.kaggle_username).strip()
+    if settings.siliconflow_api_key is not None:
+        existing["siliconflow_api_key"] = str(settings.siliconflow_api_key).strip()
+    if settings.siliconflow_base_url is not None:
+        existing["siliconflow_base_url"] = str(settings.siliconflow_base_url).strip() or "https://api.siliconflow.cn/v1"
+    if settings.siliconflow_asr_model is not None:
+        existing["siliconflow_asr_model"] = str(settings.siliconflow_asr_model).strip() or "FunAudioLLM/SenseVoiceSmall"
     if settings.cli_provider is not None:
         p_clean = (settings.cli_provider or "auto").strip().lower()
         existing["cli_provider"] = p_clean if p_clean in ("auto", "agy", "codex") else "auto"
@@ -5352,6 +5471,32 @@ class SingleNoteTranscribeRequest(BaseModel):
     force: bool = False
 
 
+class CloudAsrCheckRequest(BaseModel):
+    siliconflow_api_key: Optional[str] = None
+    siliconflow_base_url: Optional[str] = None
+    siliconflow_asr_model: Optional[str] = None
+
+
+@app.post("/api/transcribe/siliconflow/test")
+def test_siliconflow_transcribe_connection(body: Optional[CloudAsrCheckRequest] = Body(default=None)):
+    """实测硅基流动 / OpenAI 兼容云端 ASR API Key 连通性与延迟。"""
+    cfg = load_settings()
+    api_key = (body.siliconflow_api_key if (body and body.siliconflow_api_key is not None) else cfg.get("siliconflow_api_key", "")).strip()
+    base_url = (body.siliconflow_base_url if (body and body.siliconflow_base_url is not None) else cfg.get("siliconflow_base_url", "https://api.siliconflow.cn/v1")).strip()
+    model = (body.siliconflow_asr_model if (body and body.siliconflow_asr_model is not None) else cfg.get("siliconflow_asr_model", "FunAudioLLM/SenseVoiceSmall")).strip()
+    if not api_key:
+        raise HTTPException(status_code=400, detail="请先填写硅基流动 API Key")
+    try:
+        try:
+            from web.backend.services.cloud_asr_transcriber import test_cloud_asr_connection
+        except ImportError:
+            from services.cloud_asr_transcriber import test_cloud_asr_connection
+        data = test_cloud_asr_connection(api_key=api_key, base_url=base_url, model=model)
+        return {"status": "success", "data": data}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"云端 ASR 连接失败: {e}")
+
+
 @app.post("/api/transcribe/kaggle/test")
 def test_kaggle_transcribe_connection(body: Optional[KaggleCheckRequest] = Body(default=None)):
     """测试 Kaggle KGAT Token 连通性、自动识别用户名并检查模型缓存状态。"""
@@ -5435,7 +5580,7 @@ def enqueue_single_note_transcribe(note_id: str, body: Optional[SingleNoteTransc
         "skipped": False,
         "note_id": note_id,
         "provider": provider,
-        "message": f"已加入单条转录队列（引擎：{'Kaggle T4 云端' if provider == 'kaggle' else '本地 Whisper'}），可在「任务日志」查看进度",
+        "message": f"已加入单条转录队列（引擎：{'Kaggle T4 云端' if provider == 'kaggle' else ('硅基流动云端 ASR' if provider == 'siliconflow' else '本地 Whisper')}），可在「任务日志」查看进度",
     }
 
 

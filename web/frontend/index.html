@@ -2492,6 +2492,7 @@
                                     <label for="setting-transcribe-provider">转录执行引擎 (PROVIDER)</label>
                                     <select id="setting-transcribe-provider">
                                         <option value="local">本地 Whisper API（局域网 / 本机服务）</option>
+                                        <option value="siliconflow">云端硅基流动 ASR（SenseVoiceSmall 免费直连 / 兼容 Groq）</option>
                                         <option value="kaggle">云端 Kaggle GPU（T4 免费额度，批处理用完即消）</option>
                                     </select>
                                 </div>
@@ -2500,6 +2501,29 @@
                                     <label for="setting-whisper-url">WHISPER API 接口地址</label>
                                     <input type="url" id="setting-whisper-url"
                                         placeholder="http://192.168.110.30:7211/transcribe">
+                                </div>
+
+                                <div id="setting-whisper-siliconflow-group" class="settings-kaggle-box" style="display:none;">
+                                    <div class="settings-two-col">
+                                        <div class="settings-field-item">
+                                            <label for="setting-sf-api-key">API KEY（仅存本地 config.json）</label>
+                                            <input type="password" id="setting-sf-api-key" placeholder="sk-... / pk-...">
+                                        </div>
+                                        <div class="settings-field-item">
+                                            <label for="setting-sf-asr-model">语音识别模型 ID</label>
+                                            <input type="text" id="setting-sf-asr-model" placeholder="FunAudioLLM/SenseVoiceSmall">
+                                        </div>
+                                    </div>
+                                    <div class="settings-kaggle-ops">
+                                        <div class="settings-field-item" style="flex: 1; min-width: 240px;">
+                                            <label for="setting-sf-base-url">API BASE URL（兼容 OpenAI /v1/audio/transcriptions）</label>
+                                            <input type="url" id="setting-sf-base-url" placeholder="https://api.siliconflow.cn/v1">
+                                        </div>
+                                        <div class="settings-kaggle-btns">
+                                            <button type="button" id="btn-test-siliconflow" class="btn-outline-flat">测试连接</button>
+                                        </div>
+                                    </div>
+                                    <div id="sf-test-status" class="settings-kaggle-status">提示：硅基流动 FunAudioLLM/SenseVoiceSmall 国内直连、免排队秒出纯文本逐字稿（不含 SRT 时间戳）；也可填入 Groq 地址与 Key 复用。</div>
                                 </div>
 
                                 <div id="setting-whisper-kaggle-group" class="settings-kaggle-box" style="display:none;">

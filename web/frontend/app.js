@@ -2612,8 +2612,10 @@ function _syncTranscribeProviderUI() {
     const provider = (document.getElementById("setting-transcribe-provider")?.value || "local").trim();
     const localGrp = document.getElementById("setting-whisper-local-group");
     const kaggleGrp = document.getElementById("setting-whisper-kaggle-group");
-    if (localGrp) localGrp.style.display = provider === "kaggle" ? "none" : "flex";
+    const sfGrp = document.getElementById("setting-whisper-siliconflow-group");
+    if (localGrp) localGrp.style.display = provider === "local" ? "flex" : "none";
     if (kaggleGrp) kaggleGrp.style.display = provider === "kaggle" ? "flex" : "none";
+    if (sfGrp) sfGrp.style.display = provider === "siliconflow" ? "flex" : "none";
 }
 
 function _syncKaggleBatchIntervalCustomUI() {
@@ -2696,6 +2698,37 @@ function _bindKaggleSettingsEvents() {
                 showToast(`预热模型缓存失败：${e.message}`, "error");
             } finally {
                 cacheBtn.disabled = false;
+            }
+        });
+    }
+    const sfTestBtn = document.getElementById("btn-test-siliconflow");
+    if (sfTestBtn && sfTestBtn.dataset.bound !== "1") {
+        sfTestBtn.dataset.bound = "1";
+        sfTestBtn.addEventListener("click", async () => {
+            const st = document.getElementById("sf-test-status");
+            const payload = {
+                siliconflow_api_key: (document.getElementById("setting-sf-api-key")?.value || "").trim(),
+                siliconflow_base_url: (document.getElementById("setting-sf-base-url")?.value || "https://api.siliconflow.cn/v1").trim(),
+                siliconflow_asr_model: (document.getElementById("setting-sf-asr-model")?.value || "FunAudioLLM/SenseVoiceSmall").trim(),
+            };
+            sfTestBtn.disabled = true;
+            if (st) st.textContent = "正在测试云端 ASR 连通性...";
+            try {
+                const res = await fetch(`${API_BASE}/api/transcribe/siliconflow/test`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+                const d = data.data || {};
+                if (st) st.textContent = `连接成功 ✅ 模型 ${d.model} · 延迟 ${d.latency_ms}ms`;
+                showToast(`云端 ASR 连接成功（${d.latency_ms}ms）`, "success");
+            } catch (e) {
+                if (st) st.textContent = `连接失败：${e.message}`;
+                showToast(`云端 ASR 连接失败：${e.message}`, "error");
+            } finally {
+                sfTestBtn.disabled = false;
             }
         });
     }
@@ -3552,6 +3585,12 @@ async function loadSettingsPageData() {
         if (kTokEl) kTokEl.value = settings.kaggle_api_token || "";
         const kUserEl = document.getElementById("setting-kaggle-username");
         if (kUserEl) kUserEl.value = settings.kaggle_username || "";
+        const sfKeyEl = document.getElementById("setting-sf-api-key");
+        if (sfKeyEl) sfKeyEl.value = settings.siliconflow_api_key || "";
+        const sfBaseEl = document.getElementById("setting-sf-base-url");
+        if (sfBaseEl) sfBaseEl.value = settings.siliconflow_base_url || "https://api.siliconflow.cn/v1";
+        const sfModelEl = document.getElementById("setting-sf-asr-model");
+        if (sfModelEl) sfModelEl.value = settings.siliconflow_asr_model || "FunAudioLLM/SenseVoiceSmall";
         const kIntervalEl = document.getElementById("setting-kaggle-batch-interval-min");
         const kIntervalCustomEl = document.getElementById("setting-kaggle-batch-interval-custom");
         if (kIntervalEl) {
@@ -3661,6 +3700,9 @@ async function handleSystemSettingsSubmit(e) {
     const transcribe_provider = (document.getElementById("setting-transcribe-provider")?.value || "local").trim();
     const kaggle_api_token = (document.getElementById("setting-kaggle-token")?.value || "").trim();
     const kaggle_username = (document.getElementById("setting-kaggle-username")?.value || "").trim();
+    const siliconflow_api_key = (document.getElementById("setting-sf-api-key")?.value || "").trim();
+    const siliconflow_base_url = (document.getElementById("setting-sf-base-url")?.value || "https://api.siliconflow.cn/v1").trim();
+    const siliconflow_asr_model = (document.getElementById("setting-sf-asr-model")?.value || "FunAudioLLM/SenseVoiceSmall").trim();
     const kIntervalRaw = document.getElementById("setting-kaggle-batch-interval-min")?.value ?? "60";
     const kaggle_batch_interval_min = kIntervalRaw === "custom"
         ? parseInt(document.getElementById("setting-kaggle-batch-interval-custom")?.value ?? "60", 10)
@@ -3720,6 +3762,9 @@ async function handleSystemSettingsSubmit(e) {
             transcribe_provider,
             kaggle_api_token,
             kaggle_username,
+            siliconflow_api_key,
+            siliconflow_base_url,
+            siliconflow_asr_model,
             kaggle_batch_interval_min: Number.isNaN(kaggle_batch_interval_min) ? 60 : kaggle_batch_interval_min,
             kaggle_timeout_sec,
             transcribe_max_retries,
