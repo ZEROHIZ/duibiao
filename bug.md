@@ -1241,3 +1241,21 @@
   1. 在 [inbox_clips_service.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/inbox_clips_service.py) 新增 `pick_primary_analyze_mode()`，固定优先级 `story > idea > hook`（仅纯 `hook` 或 `hook + topic` 才返回 `hook`），并统一替换 `ingest_inbox_clip()` 与 `analyze_inbox_clip()` 的默认模式解析；
   2. 在 [inbox_clips.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/inbox_clips.py) 的 `start_inbox_analyze()` 中读取 `inbox_kinds_json` 并复用 `pick_primary_analyze_mode()`；
   3. 同步更新 [api_docs_catalog.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/api_docs_catalog.py) 中 `blog-shortcut` 的分流优先级说明。
+
+
+---
+
+## Bug: 单条灵感库下载原视频永不自动清理、重复下载、`max_sheets` 参数缺失，且拉片时 AGY 登录/代理异常缺少 HTTP 第三方 API 自动降级
+
+* **发生时间**：2026-12-28
+* **问题现象**：
+  1. 在「对标灵感 → 单条灵感库」投喂「好故事 / 好创意 / 好开头」后，原视频 MP4 长期滞留在 `data/story_studio/inbox_videos/` 并显示 `已下原视频`，拆解或拉片完成后不会自动清除；
+  2. 跑「好开头 / 好创意」拆解时调用 `generate_contact_sheets_ffmpeg(..., max_sheets=...)` 会触发 `TypeError`（函数未定义该参数），且会在 `inbox_sheets/` 下残留临时 `head15.mp4`；
+  3. 拉片默认以 `agy` 为首选模型时，一旦发生 Google 账号未登录或代理断连/超时，任务直接失败中断，不会自动降级到已配置的 HTTP 第三方 OpenAI 兼容 API。
+* **主要根源**：
+  1. `inbox_clips_service.py` 的 `ingest_inbox_clip()` 在入库时即将原片落盘至 `inbox_videos/`，全仓仅 `DELETE /api/inbox/items/{note_id}` 调用 `remove_inbox_video_files()`；且 `story_studio.py` 的 `run_extract_benchmark_note_sync()` 未复用或清理 `local_video_path`，反而另下了一份到 `data/tmp/`；
+  2. `video_keyframes.py` 的 `generate_contact_sheets_ffmpeg()` 缺少 `max_sheets` 参数；
+  3. `story_ai.py` 的 `_call_cli()` 丢弃了 `fetch_agy_models()` 的错误返回，且 `extract_framework_pipeline()` / `_run_llm()` 未识别 AGY 登录与代理异常并切换至 HTTP 两段式拉片管线，`_call_openai()` 在代理故障时也未做直连重试。
+* **解决方案**：
+  1. **全链路不留本地 MP4**：[inbox_clips_service.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/inbox_clips_service.py) 与 [story_studio.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/story_studio.py) 改为仅在抽帧拼图或转录期间临时下载至 `data/tmp/` 并在 `finally` 无条件删除；新增 `cleanup_inbox_local_video()` 与 `cleanup_stale_inbox_videos_once()` 自动清理历史滞留 MP4 与 `local_video_path`（保留 `.jpg` 关键帧拼图）；[video_keyframes.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/video_keyframes.py) 补齐 `max_sheets` 可选上限；[inbox_clips.js](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/modules/inbox_clips.js) 同步修复 `hasHook` 未定义并支持在 `hook`/`idea` 拆解卡展示关键帧拼图缩略图。
+  2. **AGY 登录/代理异常自动降级 HTTP API**：在 [story_ai.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/story_ai.py) 新增 `AgyAuthOrProxyError`、`is_agy_auth_or_proxy_error()`、`resolve_openai_fallback_model()`、`_post_openai()`（坏代理直连重试一次）与 `run_llm_with_agy_fallback()`；在 `extract_framework_pipeline()` 捕获 AGY 登录/代理失败后自动切至 HTTP 两段式分批识图管线，并在 [story_studio.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/story_studio.py) 将降级后的引擎与模型粘性传递给下游母本归并与母题连拆步骤。

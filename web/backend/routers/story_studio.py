@@ -1655,6 +1655,26 @@ def _extract_subtitles_from_forensic(extracted: Dict[str, Any]) -> str:
     return dialogue_text or cleaned
 
 
+def _studio_web_url_to_abs_path(web_url: str) -> str:
+    prefix = "/story_studio_media/"
+    u = str(web_url or "").strip()
+    if not u.startswith(prefix):
+        return ""
+    rel = u[len(prefix) :].replace("/", os.sep)
+    return os.path.join(STORY_STUDIO_DIR, rel)
+
+
+def _cleanup_inbox_video_safe(note_id: str) -> None:
+    try:
+        from web.backend.services.inbox_clips_service import cleanup_inbox_local_video
+    except ImportError:
+        from services.inbox_clips_service import cleanup_inbox_local_video
+    try:
+        cleanup_inbox_local_video(note_id)
+    except Exception:
+        pass
+
+
 def run_extract_benchmark_note_sync(
     note_id: str,
     domain: str = "auto",
@@ -1676,6 +1696,7 @@ def run_extract_benchmark_note_sync(
             """
             SELECT n.id, n.title, n.desc, n.type, n.likes, n.published_at, n.blogger_id,
                    COALESCE(n.inbox_author_name, '') AS inbox_author_name,
+                   COALESCE(n.local_video_path, '') AS local_video_path,
                    b.name AS blogger_name, COALESCE(b.avg_likes, 0) AS avg_likes, COALESCE(b.platform, 'douyin') AS platform
             FROM blogger_notes n
             JOIN bloggers b ON n.blogger_id = b.id
@@ -1748,32 +1769,41 @@ def run_extract_benchmark_note_sync(
         log(f"作品信息: type={note_type} | platform={platform} | has_tx={has_tx} ({len(text_for_ai)}字) | source_url={source_url or '无'}")
 
         if is_video_note:
-            if not source_url:
-                raise RuntimeError(f"当前平台 ({platform}) 暂不支持协议拉取视频链接，无法进行视频拉片。")
-            if not (cfg.get("douyin_cookie") or "").strip():
-                raise RuntimeError("未配置抖音 Cookie，无法拉取视频进行逐帧拉片。请先前往「系统设置 -> 抖音采集与协议」配置有效 Cookie。")
+            existing_local_abs = _studio_web_url_to_abs_path(str(note_info.get("local_video_path") or ""))
+            reusable_video_path = existing_local_abs if (existing_local_abs and os.path.isfile(existing_local_abs)) else ""
+            if reusable_video_path:
+                log(f"[1-2/5] 检测到历史残留本地视频，直接复用抽帧（完成后自动清除）: {reusable_video_path}")
+                video_input_path = reusable_video_path
+                _prog("3/4 正在按每秒 1 帧抽帧并每 6 帧合并为 1 张拼图...", 34)
+            else:
+                if not source_url:
+                    raise RuntimeError(f"当前平台 ({platform}) 暂不支持协议拉取视频链接，无法进行视频拉片。")
+                if not (cfg.get("douyin_cookie") or "").strip():
+                    raise RuntimeError("未配置抖音 Cookie，无法拉取视频进行逐帧拉片。请先前往「系统设置 -> 抖音采集与协议」配置有效 Cookie。")
 
-            _prog("1/4 正在通过抖音协议拉取作品无水印直链...", 14)
-            log("[1/5] 开始调用抖音协议接口解析作品无水印直链...")
-            detail = fetch_douyin_work_detail(source_url, cfg)
-            play_urls = detail.get("play_urls") or []
-            log(f"[1/5] 协议解析成功: aweme_id={detail.get('aweme_id')} | 时长={detail.get('duration_sec')}s | 直链数量={len(play_urls)}")
-            if not text_for_ai:
-                db_tx = detail.get("db_transcript") or ""
-                title_desc = "\n".join(x for x in [detail.get("title"), detail.get("desc")] if x).strip()
-                text_for_ai = db_tx or title_desc
+                _prog("1/4 正在通过抖音协议拉取作品无水印直链...", 14)
+                log("[1/5] 开始调用抖音协议接口解析作品无水印直链...")
+                detail = fetch_douyin_work_detail(source_url, cfg)
+                play_urls = detail.get("play_urls") or []
+                log(f"[1/5] 协议解析成功: aweme_id={detail.get('aweme_id')} | 时长={detail.get('duration_sec')}s | 直链数量={len(play_urls)}")
+                if not text_for_ai:
+                    db_tx = detail.get("db_transcript") or ""
+                    title_desc = "\n".join(x for x in [detail.get("title"), detail.get("desc")] if x).strip()
+                    text_for_ai = db_tx or title_desc
 
-            _prog(f"2/4 正在下载视频 ({detail.get('duration_sec') or '?'}s)...", 24)
-            tmp_video_dir = os.path.join(ROOT_DIR, "data", "tmp")
-            os.makedirs(tmp_video_dir, exist_ok=True)
-            temp_video_path = os.path.join(tmp_video_dir, f"{sheet_tag}.mp4")
-            log(f"[2/5] 开始下载视频至临时路径: {temp_video_path}")
-            download_douyin_video(play_urls, temp_video_path, log_cb=log)
+                _prog(f"2/4 正在下载视频 ({detail.get('duration_sec') or '?'}s)...", 24)
+                tmp_video_dir = os.path.join(ROOT_DIR, "data", "tmp")
+                os.makedirs(tmp_video_dir, exist_ok=True)
+                temp_video_path = os.path.join(tmp_video_dir, f"{sheet_tag}.mp4")
+                log(f"[2/5] 开始下载视频至临时路径: {temp_video_path}")
+                download_douyin_video(play_urls, temp_video_path, log_cb=log)
+                video_input_path = temp_video_path
 
-            _prog("3/4 正在按每秒 1 帧抽帧并每 6 帧合并为 1 张拼图...", 34)
+                _prog("3/4 正在按每秒 1 帧抽帧并每 6 帧合并为 1 张拼图...", 34)
+
             sheet_dir = os.path.join(STORY_STUDIO_DIR, "sheets", sheet_tag)
             log(f"[3/5] 开始 FFmpeg 抽帧拼图输出目录: {sheet_dir}")
-            video_sheets = generate_contact_sheets_ffmpeg(temp_video_path, sheet_dir, fps=1, cols=3, rows=2, log_cb=log)
+            video_sheets = generate_contact_sheets_ffmpeg(video_input_path, sheet_dir, fps=1, cols=3, rows=2, log_cb=log)
             if not video_sheets:
                 raise RuntimeError("FFmpeg 未生成任何关键帧拼图。")
             all_sheets.extend(video_sheets)
@@ -1808,7 +1838,14 @@ def run_extract_benchmark_note_sync(
             domain_override=domain,
             drive_tag_override=drive_tag,
             available_domains=avail_domains,
+            log_cb=log,
         )
+        rt_meta = extracted.pop("_runtime_meta", {}) if isinstance(extracted, dict) else {}
+        active_engine = str(rt_meta.get("engine") or resolved_engine)
+        active_model = str(rt_meta.get("model") or model or "")
+        fallback_from = str(rt_meta.get("fallback_from") or "")
+        if fallback_from == "agy":
+            log(f"[4/5] 已自动降级执行：agy -> openai (model={active_model})")
         log(f"[4/5] AI 拆解完成: 框架《{extracted.get('title')}》, 大类={extracted.get('domain')}/{extracted.get('drive_tag')}, 槽位={len(extracted.get('slots') or [])}")
 
         # 若原笔记没有逐字稿，将拉片提取出的字幕/台词直接回写进 blogger_notes.desc 并清除排队标记
@@ -1863,9 +1900,9 @@ def run_extract_benchmark_note_sync(
                         "likes": likes_val,
                         "viral_multiple": viral_mult,
                     },
-                    engine=resolved_engine,
+                    engine=active_engine,
                     cfg=cfg,
-                    model_override=model or None,
+                    model_override=(active_model or None),
                     is_forensic_upgrade=True,
                     source_mode="forensic",
                     public_sheets=public_sheets,
@@ -1892,9 +1929,9 @@ def run_extract_benchmark_note_sync(
                     extracted=extracted,
                     fallback_text=text_for_ai,
                     fw_id=int(saved_fw["id"]) if saved_fw else 0,
-                    engine=resolved_engine,
+                    engine=active_engine,
                     cfg=cfg,
-                    model_override=model,
+                    model_override=active_model,
                     log_cb=log,
                 )
             except Exception as split_err:
@@ -1911,22 +1948,27 @@ def run_extract_benchmark_note_sync(
             "source_type": "benchmark_note",
             "source_url": source_url,
             "source_note_id": nid,
+            "runtime_meta": rt_meta,
         }
         if job_id:
             _set_job(job_id, status="success", step="拉片拆解完成", progress=100, result=result_payload, sheets=public_sheets)
-        log(f"=== 任务成功结束 === 总耗时 {time.time() - t0:.1f}s")
+        fb_suffix = f" [AGY降级→HTTP:{active_model}]" if fallback_from == "agy" else ""
+        log(f"=== 任务成功结束 === 总耗时 {time.time() - t0:.1f}s{fb_suffix}")
         finish_task_run(
             run_id,
             status="success",
             summary=f"对标拉片拆解《{extracted['title']}》({len(extracted['slots'])}槽位, {len(public_sheets)}张拼图"
             + (f", 拆出母题+{len(saved_details)}细节" if saved_motif else "")
-            + ")",
+            + f"){fb_suffix}",
             output_data={
                 "nav_tab": "story-studio",
                 "note_id": nid,
                 "framework_title": extracted["title"],
                 "motif_id": saved_motif["id"] if saved_motif else 0,
                 "details_count": len(saved_details),
+                "actual_engine": active_engine,
+                "actual_model": active_model,
+                "fallback_from": fallback_from,
             },
             log_path=log_path,
             started_ts=t0,
@@ -1952,6 +1994,7 @@ def run_extract_benchmark_note_sync(
                 os.remove(temp_video_path)
             except Exception:
                 pass
+        _cleanup_inbox_video_safe(nid)
 
 
 @router.post("/api/story-studio/extract-note")
@@ -2126,7 +2169,14 @@ def start_extract_framework(body: ExtractFrameworkBody):
                 domain_override=body.domain,
                 drive_tag_override=body.drive_tag,
                 available_domains=avail_domains,
+                log_cb=log,
             )
+            rt_meta = extracted.pop("_runtime_meta", {}) if isinstance(extracted, dict) else {}
+            active_engine = str(rt_meta.get("engine") or engine)
+            active_model = str(rt_meta.get("model") or body.model or "")
+            fallback_from = str(rt_meta.get("fallback_from") or "")
+            if fallback_from == "agy":
+                log(f"[4/5] 已自动降级执行：agy -> openai (model={active_model})")
 
             public_sheets = [
                 {
@@ -2178,9 +2228,9 @@ def start_extract_framework(body: ExtractFrameworkBody):
                         extracted=extracted,
                         fallback_text=text_for_ai,
                         fw_id=int(saved_fw["id"]) if saved_fw else 0,
-                        engine=engine,
+                        engine=active_engine,
                         cfg=cfg,
-                        model_override=body.model,
+                        model_override=active_model,
                         log_cb=log,
                     )
                 except Exception as split_err:
@@ -2195,14 +2245,23 @@ def start_extract_framework(body: ExtractFrameworkBody):
                 "sheets": public_sheets,
                 "source_type": source_type,
                 "source_url": source_url,
+                "runtime_meta": rt_meta,
             }
             _set_job(job_id, status="success", step="拆解完成", progress=100, result=result_payload, sheets=public_sheets)
-            log(f"=== 拆解完成 === 耗时 {time.time() - t0:.1f}s")
+            fb_suffix = f" [AGY降级→HTTP:{active_model}]" if fallback_from == "agy" else ""
+            log(f"=== 拆解完成 === 耗时 {time.time() - t0:.1f}s{fb_suffix}")
             finish_task_run(
                 run_id,
                 status="success",
-                summary=f"拆解框架《{extracted['title']}》({len(extracted['slots'])}槽位, {len(public_sheets)}张图)",
-                output_data={"nav_tab": "story-studio", "framework_title": extracted["title"], "sheets": len(public_sheets)},
+                summary=f"拆解框架《{extracted['title']}》({len(extracted['slots'])}槽位, {len(public_sheets)}张图){fb_suffix}",
+                output_data={
+                    "nav_tab": "story-studio",
+                    "framework_title": extracted["title"],
+                    "sheets": len(public_sheets),
+                    "actual_engine": active_engine,
+                    "actual_model": active_model,
+                    "fallback_from": fallback_from,
+                },
                 log_path=log_path,
                 started_ts=t0,
             )

@@ -1,7 +1,8 @@
 """
 web/backend/services/inbox_clips_service.py
-核心职责：抖音单条灵感视频（好开头 / 好故事 / 好创意 / 仅收藏）的入库、原视频落盘、好开头前 15 秒自动裁切、
+核心职责：抖音单条灵感视频（好开头 / 好故事 / 好创意 / 好选题 / AI找的 / 仅收藏）的入库、
 手打标签管理、专属多模态拆解（15 秒开头拆解 / 完整故事拉片 / 创意剪辑手法拆解）与转存细节/关注作者服务。
+视频仅在抽帧拼图或转录期间临时下载至 data/tmp/，完成后在 finally 中无条件清理（不长期保留本地 MP4）。
 """
 
 from __future__ import annotations
@@ -19,11 +20,15 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from web.backend.database import get_db_connection, init_db
-    from web.backend.services.story_ai import _extract_json_block, _run_llm, resolve_engine
+    from web.backend.services.story_ai import (
+        _extract_json_block,
+        _run_llm,
+        resolve_engine,
+        run_llm_with_agy_fallback,
+    )
     from web.backend.services.task_logger import create_task_run, finish_task_run
     from web.backend.services.video_keyframes import (
         STORY_STUDIO_DIR,
-        _to_studio_web_url,
         download_douyin_video,
         extract_audio_mp3_ffmpeg,
         fetch_douyin_work_comments,
@@ -34,11 +39,15 @@ try:
     )
 except ImportError:
     from database import get_db_connection, init_db
-    from services.story_ai import _extract_json_block, _run_llm, resolve_engine
+    from services.story_ai import (
+        _extract_json_block,
+        _run_llm,
+        resolve_engine,
+        run_llm_with_agy_fallback,
+    )
     from services.task_logger import create_task_run, finish_task_run
     from services.video_keyframes import (
         STORY_STUDIO_DIR,
-        _to_studio_web_url,
         download_douyin_video,
         extract_audio_mp3_ffmpeg,
         fetch_douyin_work_comments,
@@ -376,6 +385,7 @@ def list_inbox_items(
     q: str = "",
 ) -> Dict[str, Any]:
     """查询单条灵感库条目，返回按类型计数 counts 与全部手打标签汇总 all_tags。"""
+    cleanup_stale_inbox_videos_once(conn)
     rows = conn.execute(
         """
         SELECT n.*, b.name AS blogger_name, COALESCE(b.platform, '') AS blogger_platform
@@ -493,33 +503,9 @@ def ingest_inbox_clip(
     title = str(detail.get("title") or f"抖音作品_{aweme_id}").strip()
     detail_published_at = str(detail.get("published_at") or "").strip()
 
-    # 仅在需要画面拆解（好开头/好故事/好创意）时才下载 MP4；纯好选题不下视频占硬盘
-    only_hook_slice = ("hook" in inbox_kinds) and (not has_full_breakdown)
+    # 不长期落盘 MP4；视觉拆解与拉片在后台任务中按需临时下载、抽帧拼图后立即删除
     local_video_web_url = ""
     effective_duration = duration_sec
-    if auto_enabled and has_visual_breakdown and play_urls:
-        os.makedirs(INBOX_VIDEOS_DIR, exist_ok=True)
-        raw_mp4 = os.path.join(INBOX_VIDEOS_DIR, f"{aweme_id}_raw.mp4")
-        download_douyin_video(play_urls, raw_mp4, timeout=90)
-        if only_hook_slice:
-            hook_mp4 = os.path.join(INBOX_VIDEOS_DIR, f"{aweme_id}_hook15s.mp4")
-            trim_video_head_ffmpeg(raw_mp4, hook_mp4, seconds=15)
-            try:
-                if os.path.exists(raw_mp4) and os.path.abspath(raw_mp4) != os.path.abspath(hook_mp4):
-                    os.remove(raw_mp4)
-            except Exception:
-                pass
-            local_video_web_url = _to_studio_web_url(hook_mp4)
-            effective_duration = min(15, duration_sec) if duration_sec > 0 else 15
-        else:
-            full_mp4 = os.path.join(INBOX_VIDEOS_DIR, f"{aweme_id}.mp4")
-            if os.path.exists(full_mp4):
-                try:
-                    os.remove(full_mp4)
-                except Exception:
-                    pass
-            os.replace(raw_mp4, full_mp4)
-            local_video_web_url = _to_studio_web_url(full_mp4)
 
     init_db()
     conn = get_db_connection()
@@ -537,7 +523,7 @@ def ingest_inbox_clip(
                 _safe_json_loads(ex.get("custom_tags_json"), []) + new_tags
             )
             final_note = clean_note if clean_note else str(ex.get("user_note") or "").strip()
-            final_video_path = local_video_web_url or str(ex.get("local_video_path") or "").strip()
+            final_video_path = ""
             final_cover = cover_url or str(ex.get("cover_url") or "").strip()
             final_desc = str(ex.get("desc") or "").strip()
             ex_comments = _safe_json_loads(ex.get("comments_json"), [])
@@ -588,6 +574,7 @@ def ingest_inbox_clip(
                 ),
             )
             conn.commit()
+            cleanup_inbox_local_video(aweme_id, conn=conn)
         else:
             inbox_bid = ensure_inbox_blogger(conn)
             initial_desc = ""
@@ -713,15 +700,18 @@ def analyze_inbox_clip(
             from web.backend.routers.story_studio import run_extract_benchmark_note_sync
         except ImportError:
             from routers.story_studio import run_extract_benchmark_note_sync
-        res = run_extract_benchmark_note_sync(
-            note_id=nid,
-            domain="story",
-            engine=engine,
-            model=model,
-            auto_save=True,
-            auto_split_materials=True,
-        )
-        return {"kind": "story", "result": res}
+        try:
+            res = run_extract_benchmark_note_sync(
+                note_id=nid,
+                domain="story",
+                engine=engine,
+                model=model,
+                auto_save=True,
+                auto_split_materials=True,
+            )
+            return {"kind": "story", "result": res}
+        finally:
+            cleanup_inbox_local_video(nid)
 
     cfg = _load_app_cfg()
     resolved_eng = resolve_engine(engine or "auto", cfg)
@@ -737,49 +727,34 @@ def analyze_inbox_clip(
         input_data={"note_id": nid, "mode": target_mode},
     )
 
+    tmp_vid_dir = os.path.join(ROOT_DIR, "data", "tmp", f"inbox_vid_{nid}_{uuid.uuid4().hex[:6]}")
     try:
         if progress_cb:
-            progress_cb("正在准备本地视频文件...", 15)
-        abs_video = _web_url_to_abs_path(str(note.get("local_video_path") or ""))
-        if not abs_video or not os.path.isfile(abs_video):
+            progress_cb("正在准备临时视频文件...", 15)
+        os.makedirs(tmp_vid_dir, exist_ok=True)
+        existing_local = _web_url_to_abs_path(str(note.get("local_video_path") or ""))
+        if existing_local and os.path.isfile(existing_local):
+            abs_video = existing_local
+        else:
             detail = fetch_douyin_work_detail(str(note.get("original_video_url") or nid), cfg)
             play_urls = detail.get("play_urls") or []
             if not play_urls:
                 raise RuntimeError("未能获取该视频的下载地址")
-            os.makedirs(INBOX_VIDEOS_DIR, exist_ok=True)
-            tmp_raw = os.path.join(INBOX_VIDEOS_DIR, f"{nid}_raw.mp4")
+            tmp_raw = os.path.join(tmp_vid_dir, "raw.mp4")
             download_douyin_video(play_urls, tmp_raw, timeout=90)
-            if target_mode == "hook":
-                abs_video = os.path.join(INBOX_VIDEOS_DIR, f"{nid}_hook15s.mp4")
-                trim_video_head_ffmpeg(tmp_raw, abs_video, seconds=15)
-                try:
-                    os.remove(tmp_raw)
-                except Exception:
-                    pass
-            else:
-                abs_video = os.path.join(INBOX_VIDEOS_DIR, f"{nid}.mp4")
-                os.replace(tmp_raw, abs_video)
-            conn_v = get_db_connection()
-            try:
-                conn_v.execute(
-                    "UPDATE blogger_notes SET local_video_path = ? WHERE id = ?",
-                    (_to_studio_web_url(abs_video), nid),
-                )
-                conn_v.commit()
-            finally:
-                conn_v.close()
+            abs_video = tmp_raw
 
-        # hook 模式确保抽帧只看前 15 秒
+        # hook 模式确保抽帧只看前 15 秒；临时切片只放在 tmp_vid_dir，避免污染 inbox_sheets
         sheet_video = abs_video
-        tmp_dir = os.path.join(STORY_STUDIO_DIR, "inbox_sheets", f"{nid}_{target_mode}_{uuid.uuid4().hex[:6]}")
-        os.makedirs(tmp_dir, exist_ok=True)
+        sheet_dir = os.path.join(STORY_STUDIO_DIR, "inbox_sheets", f"{nid}_{target_mode}_{uuid.uuid4().hex[:6]}")
+        os.makedirs(sheet_dir, exist_ok=True)
         if target_mode == "hook":
-            trimmed_tmp = os.path.join(tmp_dir, "head15.mp4")
+            trimmed_tmp = os.path.join(tmp_vid_dir, "head15.mp4")
             sheet_video = trim_video_head_ffmpeg(abs_video, trimmed_tmp, seconds=15)
 
         if progress_cb:
             progress_cb("正在抽帧拼图（每秒 1 帧 6 合 1）...", 40)
-        sheets = generate_contact_sheets_ffmpeg(sheet_video, tmp_dir, fps=1.0, max_sheets=3 if target_mode == "hook" else 8)
+        sheets = generate_contact_sheets_ffmpeg(sheet_video, sheet_dir, fps=1, max_sheets=3 if target_mode == "hook" else 8)
         image_paths = [s["abs_path"] for s in (sheets or []) if s.get("abs_path") and os.path.isfile(s["abs_path"])]
         sheet_web_urls = [s["web_url"] for s in (sheets or []) if s.get("web_url")]
 
@@ -837,7 +812,7 @@ def analyze_inbox_clip(
   "extracted_subtitles": "若画面中有清晰硬字幕或口播原话，按先后顺序列出完整字幕文字；无字幕则留空字符串"
 }}"""
 
-        raw_resp = _run_llm(
+        raw_resp, rt_meta = run_llm_with_agy_fallback(
             resolved_eng,
             cfg,
             sys_prompt,
@@ -845,18 +820,25 @@ def analyze_inbox_clip(
             expect_json=True,
             image_paths=image_paths[:10],
             model_override=model or None,
+            progress_cb=progress_cb,
         )
         parsed = _extract_json_block(raw_resp) if isinstance(raw_resp, str) else {}
         if not isinstance(parsed, dict):
             parsed = {}
 
+        actual_eng = str(rt_meta.get("engine") or resolved_eng)
+        fallback_from = str(rt_meta.get("fallback_from") or "")
+        actual_model = str(rt_meta.get("model") or model or "")
         analysis_obj: Dict[str, Any] = {
             **parsed,
             "kind": target_mode,
             "analyzed_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "engine": resolved_eng,
+            "engine": actual_eng,
             "contact_sheets": sheet_web_urls[:4],
         }
+        if fallback_from:
+            analysis_obj["fallback_from"] = fallback_from
+            analysis_obj["fallback_reason"] = str(rt_meta.get("fallback_reason") or "")
 
         conn_w = get_db_connection()
         try:
@@ -888,11 +870,19 @@ def analyze_inbox_clip(
         finally:
             conn_w.close()
 
+        fb_note = f" [AGY降级→HTTP:{actual_model}]" if fallback_from == "agy" else ""
         finish_task_run(
             run_id,
             status="success",
-            summary=f"单条灵感「{INBOX_KIND_LABELS.get(target_mode, target_mode)}」拆解完成（{len(sheet_web_urls)}张拼图）",
-            output_data={"nav_tab": "bloggers", "note_id": nid, "mode": target_mode},
+            summary=f"单条灵感「{INBOX_KIND_LABELS.get(target_mode, target_mode)}」拆解完成（{len(sheet_web_urls)}张拼图）{fb_note}",
+            output_data={
+                "nav_tab": "bloggers",
+                "note_id": nid,
+                "mode": target_mode,
+                "actual_engine": actual_eng,
+                "actual_model": actual_model,
+                "fallback_from": fallback_from,
+            },
             started_ts=t0,
         )
         if progress_cb:
@@ -907,6 +897,9 @@ def analyze_inbox_clip(
             started_ts=t0,
         )
         raise
+    finally:
+        shutil.rmtree(tmp_vid_dir, ignore_errors=True)
+        cleanup_inbox_local_video(nid)
 
 
 def save_inbox_analysis_to_material(conn: sqlite3.Connection, note_id: str) -> Dict[str, Any]:
@@ -975,6 +968,10 @@ def save_inbox_analysis_to_material(conn: sqlite3.Connection, note_id: str) -> D
     return {"material_id": int(cur.lastrowid), "title": title}
 
 
+_LEGACY_VIDEOS_CLEANED = False
+_LEGACY_CLEAN_LOCK = threading.Lock()
+
+
 def remove_inbox_video_files(note_row: Dict[str, Any]) -> None:
     """安全删除某条虚拟收件箱视频关联的本地 MP4 文件。"""
     local_web = str(note_row.get("local_video_path") or "").strip()
@@ -984,6 +981,71 @@ def remove_inbox_video_files(note_row: Dict[str, Any]) -> None:
             os.remove(abs_p)
         except Exception:
             pass
+    nid = str(note_row.get("id") or "").strip()
+    if nid and os.path.isdir(INBOX_VIDEOS_DIR):
+        for suffix in (".mp4", "_raw.mp4", "_hook15s.mp4"):
+            cand = os.path.join(INBOX_VIDEOS_DIR, f"{nid}{suffix}")
+            if os.path.isfile(cand):
+                try:
+                    os.remove(cand)
+                except Exception:
+                    pass
+
+
+def cleanup_inbox_local_video(note_id: str, conn: Optional[sqlite3.Connection] = None) -> None:
+    """清理单条灵感视频在 inbox_videos/ 下的残留 MP4 并置空数据库 local_video_path（保留拼图与原链）。"""
+    nid = str(note_id or "").strip()
+    if not nid:
+        return
+    owns_conn = conn is None
+    c = conn or get_db_connection()
+    try:
+        row = c.execute("SELECT id, local_video_path FROM blogger_notes WHERE id = ? LIMIT 1", (nid,)).fetchone()
+        if row:
+            remove_inbox_video_files(dict(row))
+            if str(row["local_video_path"] or "").strip():
+                c.execute("UPDATE blogger_notes SET local_video_path = '' WHERE id = ?", (nid,))
+                c.commit()
+        else:
+            remove_inbox_video_files({"id": nid, "local_video_path": ""})
+    except Exception:
+        pass
+    finally:
+        if owns_conn:
+            c.close()
+
+
+def cleanup_stale_inbox_videos_once(conn: sqlite3.Connection) -> int:
+    """每进程幂等执行一次：清理历史滞留在 inbox_videos/ 中的 MP4 与临时目录，并置空存量 local_video_path。"""
+    global _LEGACY_VIDEOS_CLEANED
+    if _LEGACY_VIDEOS_CLEANED:
+        return 0
+    with _LEGACY_CLEAN_LOCK:
+        if _LEGACY_VIDEOS_CLEANED:
+            return 0
+        removed_files = 0
+        try:
+            if os.path.isdir(INBOX_VIDEOS_DIR):
+                for entry in os.listdir(INBOX_VIDEOS_DIR):
+                    full_p = os.path.join(INBOX_VIDEOS_DIR, entry)
+                    if os.path.isfile(full_p) and entry.lower().endswith(".mp4"):
+                        try:
+                            os.remove(full_p)
+                            removed_files += 1
+                        except Exception:
+                            pass
+                    elif os.path.isdir(full_p) and entry.startswith("_tmp_tx_"):
+                        shutil.rmtree(full_p, ignore_errors=True)
+            cur = conn.execute(
+                "UPDATE blogger_notes SET local_video_path = '' WHERE COALESCE(local_video_path, '') != ''"
+            )
+            if cur.rowcount and cur.rowcount > 0:
+                conn.commit()
+        except Exception as exc:
+            print(f"[InboxCleanup] 清理历史滞留视频异常: {exc}")
+        finally:
+            _LEGACY_VIDEOS_CLEANED = True
+        return removed_files
 
 
 def push_inbox_clip_to_topic_library(
@@ -1053,7 +1115,7 @@ def push_inbox_clip_to_topic_library(
                 detail_tmp = fetch_douyin_work_detail(clip["work_url"], cfg_enrich)
                 play_urls_tmp = detail_tmp.get("play_urls") or []
                 local_abs = _web_url_to_abs_path(clip.get("local_video_path") or "")
-                tmp_dir = os.path.join(INBOX_VIDEOS_DIR, f"_tmp_tx_{nid}")
+                tmp_dir = os.path.join(ROOT_DIR, "data", "tmp", f"inbox_tx_{nid}_{uuid.uuid4().hex[:6]}")
                 os.makedirs(tmp_dir, exist_ok=True)
                 try:
                     src_media = local_abs if (local_abs and os.path.isfile(local_abs)) else ""

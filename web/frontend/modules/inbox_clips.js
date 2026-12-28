@@ -168,13 +168,14 @@
             submitBtn.textContent = "仅保存灵感";
             return;
         }
+        const hasHook = modes.includes("好开头");
         const hasTopic = modes.includes("好选题");
         const hasStory = modes.includes("好故事");
         const hasIdea = modes.includes("好创意");
         if (hasStory && hasIdea) {
-            submitBtn.textContent = hasTopic ? "抓评 + 全片拉片与拆脑洞" : "下载全片：拉片 + 拆脑洞";
+            submitBtn.textContent = hasTopic ? "抓评 + 全片抽帧：拉片与拆脑洞" : "全片抽帧：拉片 + 拆脑洞";
         } else if (hasStory || hasIdea) {
-            submitBtn.textContent = hasTopic ? "抓评 + 下载全片拉片" : "下载全片并拉片";
+            submitBtn.textContent = hasTopic ? "抓评 + 全片抽帧拉片" : "全片抽帧拉片";
         } else if (hasHook && hasTopic) {
             submitBtn.textContent = "抓评入队 + 切前15秒拆解";
         } else if (hasTopic) {
@@ -400,6 +401,10 @@
 
         if (a && a.kind === "hook") {
             const formulas = Array.isArray(a.reusable_formulas) ? a.reusable_formulas : [];
+            const sheets = Array.isArray(a.contact_sheets) ? a.contact_sheets : [];
+            const sheetsHtml = sheets.length
+                ? `<div class="inbox-analysis-row" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">${sheets.map((u) => `<a href="${_esc(u)}" target="_blank" rel="noopener noreferrer" title="点击查看大图"><img src="${_esc(u)}" alt="关键帧拼图" style="height:64px;border-radius:4px;border:1px solid var(--border-color);object-fit:cover;"></a>`).join("")}</div>`
+                : "";
             blocks.push(`
                 <div class="inbox-analysis-box is-hook">
                     <div class="inbox-analysis-head">⚡ 前 15 秒开头拆解</div>
@@ -411,12 +416,17 @@
                     ? `<div class="inbox-analysis-row"><span>换题材照抄句式：</span><ul>${formulas.map((f) => `<li>${_esc(f)}</li>`).join("")}</ul></div>`
                     : ""
                 }
+                    ${sheetsHtml}
                 </div>
             `);
         } else if (a && a.kind === "idea") {
             const edits = Array.isArray(a.editing_techniques) ? a.editing_techniques : [];
             const tricks = Array.isArray(a.visual_tricks) ? a.visual_tricks : [];
             const angles = Array.isArray(a.adapt_angles) ? a.adapt_angles : [];
+            const sheets = Array.isArray(a.contact_sheets) ? a.contact_sheets : [];
+            const sheetsHtml = sheets.length
+                ? `<div class="inbox-analysis-row" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">${sheets.map((u) => `<a href="${_esc(u)}" target="_blank" rel="noopener noreferrer" title="点击查看大图"><img src="${_esc(u)}" alt="关键帧拼图" style="height:64px;border-radius:4px;border:1px solid var(--border-color);object-fit:cover;"></a>`).join("")}</div>`
+                : "";
             blocks.push(`
                 <div class="inbox-analysis-box is-idea">
                     <div class="inbox-analysis-head">💡 创意与剪辑手法拆解</div>
@@ -428,6 +438,7 @@
                     ? `<div class="inbox-analysis-row"><span>还能套到哪些题材：</span><ul>${angles.map((f) => `<li>${_esc(f)}</li>`).join("")}</ul></div>`
                     : ""
                 }
+                    ${sheetsHtml}
                 </div>
             `);
         }
@@ -457,7 +468,7 @@
             `
             : `
                 <div class="inbox-media-wrap is-empty">
-                    ${it.cover_url ? `<img src="${_esc(it.cover_url)}" alt="${_esc(it.title)}">` : `<span>暂无本地视频</span>`}
+                    ${it.cover_url ? `<img src="${_esc(it.cover_url)}" alt="${_esc(it.title)}">` : `<span>无封面 · 点击原链观看</span>`}
                 </div>
             `;
 

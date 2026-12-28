@@ -5,7 +5,7 @@ web/backend/services/video_keyframes.py
 1. resolve_douyin_work_url() / classify_douyin_share_text()：支持分享文案、v.douyin.com 短链、/video/、/note/、modal_id 链接规范化及单条视频/博主主页自动识别。
 2. fetch_douyin_work_detail()：通过隔离子进程调用 DouYin_Spider 的 DouyinAPI.get_work_info 获取作品元数据、作者主页、封面、视频直链与互动统计。
 3. download_douyin_video() & trim_video_head_ffmpeg()：流式下载视频至本地缓存目录，并支持 FFmpeg 精确裁切前 15 秒切片（供「好开头」分析与播放）。
-4. generate_contact_sheets_ffmpeg()：调用 ffmpeg 按 1 fps 抽帧并每 6 帧拼成一张 3x2 拼图（自动尝试绘制时间戳并具备无字体兜底）。
+4. generate_contact_sheets_ffmpeg()：调用 ffmpeg 按 1 fps 抽帧并每 6 帧拼成一张 3x2 拼图（自动尝试绘制时间戳并具备无字体兜底，支持 max_sheets 上限）。
 5. save_base64_images()：保存前端上传或粘贴的多张 Base64 图片到本地媒体目录。
 """
 
@@ -335,14 +335,16 @@ def _pick_drawtext_font() -> Optional[str]:
 def generate_contact_sheets_ffmpeg(
     video_path: str,
     out_dir: str,
-    fps: int = 1,
+    fps: float = 1,
     cols: int = 3,
     rows: int = 2,
     log_cb: Optional[Any] = None,
+    max_sheets: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """
     使用 FFmpeg 对视频按每秒 1 帧抽帧，并每 6 帧合并为一张 3x2 高清关键帧拼图（单格 480x360）。
     优先附带底部时间码；若环境缺少可用字体则自动降级为纯拼图命令。
+    支持 max_sheets 上限，超出时自动裁剪并删除多余拼图文件。
     """
     ffmpeg_bin = _resolve_ffmpeg_bin()
     if not ffmpeg_bin:
@@ -393,6 +395,15 @@ def generate_contact_sheets_ffmpeg(
 
     if not generated_files:
         raise RuntimeError(f"FFmpeg 抽帧拼图未产出图片: {last_err[:300]}")
+
+    if max_sheets is not None and int(max_sheets) > 0 and len(generated_files) > int(max_sheets):
+        limit_n = int(max_sheets)
+        for extra_f in generated_files[limit_n:]:
+            try:
+                os.remove(os.path.join(out_dir, extra_f))
+            except Exception:
+                pass
+        generated_files = generated_files[:limit_n]
 
     results: List[Dict[str, Any]] = []
     for idx, fname in enumerate(generated_files, 1):

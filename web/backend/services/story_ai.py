@@ -2,7 +2,7 @@
 web/backend/services/story_ai.py
 核心职责：爆款框架与母题素材工坊的双引擎（OpenAI 兼容接口 / 本地智能体 CLI）多模态分析与剧本生成服务。
 主要功能：
-1. extract_framework_pipeline()：支持纯文本、多图或 6 合 1 关键帧拼图（单批最多 10 张，超 10 张自动分批看图后汇总），完成去噪、槽位骨架抽离与大类/驱动自动归类。
+1. extract_framework_pipeline()：支持纯文本、多图或 6 合 1 关键帧拼图（单批最多 10 张，超 10 张自动分批看图后汇总），完成去噪、槽位骨架抽离与大类/驱动自动归类；当首选 agy CLI 遇到登录或代理异常时自动降级到已配置的 HTTP 第三方 OpenAI 兼容 API（含坏代理直连重试）。
 2. organize_material_with_ai()：支持将外部语料按指定大类（故事/商业/知识/锐评/自定义）浓缩为因果种子，或拆解为「1 条抽象母题 + N 条可复用细节」。
 3. brainstorm_story_seeds_with_ai()：结合大类规范、驱动标签与框架结构，批量生成原创种子或抽象母题模具。
 4. fuse_outline_with_ai() & generate_script_with_ai()：融合母题/细节/种子大纲，并扩写为「纯对白故事剧本」「AI 漫剧分镜剧本」或「口播干货逐字稿」。
@@ -16,7 +16,7 @@ import re
 import subprocess
 import time
 import uuid
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
@@ -270,6 +270,122 @@ def _encode_image_data_url(image_path: str) -> str:
     return f"data:{mime};base64,{b64}"
 
 
+class AgyAuthOrProxyError(RuntimeError):
+    """表示 agy CLI 因登录鉴权失效、代理异常或网络超时无法完成调用，可触发 HTTP API 自动降级。"""
+
+
+_AGY_AUTH_OR_PROXY_PATTERNS = (
+    "please sign in",
+    "not logged in",
+    "sign in",
+    "login required",
+    "unauthenticated",
+    "unauthorized",
+    "invalid_grant",
+    "token expired",
+    "oauth",
+    "authentication",
+    "尚未完成 google 账号登录",
+    "尚未登录",
+    "未登录",
+    "账号登录",
+    "认证失败",
+    "status 401",
+    "status 403",
+    "http 401",
+    "http 403",
+    "(401)",
+    "(403)",
+    "code=401",
+    "code=403",
+    "proxy",
+    "proxyconnect",
+    "socks",
+    "dial tcp",
+    "connection refused",
+    "connection reset",
+    "econnrefused",
+    "econnreset",
+    "etimedout",
+    "timed out",
+    "timeout",
+    "context deadline exceeded",
+    "tls",
+    "ssl",
+    "handshake",
+    "certificate",
+    "eof",
+    "no such host",
+    "network is unreachable",
+    "could not connect",
+    "failed to connect",
+    "fetch failed",
+    "502 bad gateway",
+    "503 service unavailable",
+    "504 gateway timeout",
+    "代理",
+    "拉取 agy 模型列表超时",
+)
+
+
+def is_agy_auth_or_proxy_error(err: Any) -> bool:
+    """判定错误是否属于 AGY 登录/鉴权或代理/网络/超时类异常。"""
+    if isinstance(err, (AgyAuthOrProxyError, subprocess.TimeoutExpired)):
+        return True
+    msg = str(err or "").lower()
+    if not msg:
+        return False
+    return any(pat in msg for pat in _AGY_AUTH_OR_PROXY_PATTERNS)
+
+
+def has_http_api_fallback(cfg: dict) -> bool:
+    """判断系统设置是否已配置可用的 HTTP 第三方 OpenAI 兼容 API Key。"""
+    return bool((cfg.get("openai_api_key") or "").strip())
+
+
+def resolve_openai_fallback_model(cfg: dict, need_images: bool = False) -> str:
+    """解析降级到 HTTP 第三方 API 时使用的模型名（绝不沿用 AGY 模型名）。"""
+    configured = (cfg.get("openai_model_name") or "").strip()
+    if configured:
+        return configured
+    try:
+        items, _ = fetch_openai_upstream_models(cfg, force_refresh=False, chat_only=True)
+    except Exception:
+        items = []
+    if items:
+        if need_images:
+            img_item = next((m for m in items if m.get("supports_images") is True), None)
+            if img_item and img_item.get("id"):
+                return str(img_item["id"])
+        def_item = next((m for m in items if m.get("is_default")), None)
+        if def_item and def_item.get("id"):
+            return str(def_item["id"])
+        if items[0].get("id"):
+            return str(items[0]["id"])
+    return "gpt-4o"
+
+
+def _post_openai(
+    url: str,
+    headers: Dict[str, str],
+    payload: Dict[str, Any],
+    timeout: int,
+    proxies: Optional[Dict[str, str]],
+):
+    """发送 OpenAI 兼容请求；若命中坏代理错误则自动绕过代理直连重试一次。"""
+    try:
+        return requests.post(url, headers=headers, json=payload, timeout=timeout, proxies=proxies)
+    except requests.exceptions.RequestException as exc:
+        if proxies and (isinstance(exc, requests.exceptions.ProxyError) or "proxy" in str(exc).lower()):
+            sess = requests.Session()
+            sess.trust_env = False
+            try:
+                return sess.post(url, headers=headers, json=payload, timeout=timeout)
+            finally:
+                sess.close()
+        raise
+
+
 def _call_openai(
     cfg: dict,
     system_prompt: str,
@@ -312,11 +428,11 @@ def _call_openai(
         proxies = {"http": proxy_url, "https": proxy_url}
 
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    resp = requests.post(url, headers=headers, json=payload, timeout=timeout, proxies=proxies)
+    resp = _post_openai(url, headers, payload, timeout, proxies)
     if resp.status_code != 200 and "response_format" in payload:
         # 部分中转站/多模态模型不支持 response_format，去掉后重试一次
         payload.pop("response_format", None)
-        resp = requests.post(url, headers=headers, json=payload, timeout=timeout, proxies=proxies)
+        resp = _post_openai(url, headers, payload, timeout, proxies)
 
     if resp.status_code != 200:
         raise RuntimeError(f"OpenAI 接口请求失败 ({resp.status_code}): {resp.text[:260]}")
@@ -348,7 +464,9 @@ def _call_cli(
             raise RuntimeError("未检测到本地 agy CLI 可执行文件。")
         google_token = (cfg.get("google_access_token") or "").strip()
         extra_env = {"GOOGLE_OAUTH_ACCESS_TOKEN": google_token} if google_token else {}
-        _, lookup, _ = fetch_agy_models(cfg)
+        _, lookup, agy_err = fetch_agy_models(cfg)
+        if agy_err and is_agy_auth_or_proxy_error(agy_err):
+            raise AgyAuthOrProxyError(f"agy 前置检测失败（登录/代理异常）: {agy_err}")
         desired = (model_override or cfg.get("google_model") or "").strip()
         if desired and lookup and desired in lookup:
             model_arg = lookup[desired]
@@ -365,6 +483,10 @@ def _call_cli(
         agent_cmd = "codex"
     else:
         agent_cmd, bin_path, model_arg, extra_env = select_cli_agent(cfg)
+        if agent_cmd == "agy":
+            _, _, agy_err = fetch_agy_models(cfg)
+            if agy_err and is_agy_auth_or_proxy_error(agy_err):
+                raise AgyAuthOrProxyError(f"agy 前置检测失败（登录/代理异常）: {agy_err}")
         if model_override and model_override.strip():
             model_arg = model_override.strip()
     env = build_cli_env(cfg, extra_env)
@@ -405,17 +527,24 @@ def _call_cli(
 
     try:
         cmd = build_cli_prompt_cmd(agent_cmd, bin_path, model_arg, cli_prompt_arg, ROOT_DIR)
-        proc = subprocess.run(
-            cmd,
-            shell=False,
-            cwd=ROOT_DIR,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-        )
+        try:
+            proc = subprocess.run(
+                cmd,
+                shell=False,
+                cwd=ROOT_DIR,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            if agent_cmd == "agy":
+                raise AgyAuthOrProxyError(
+                    f"CLI 智能体 (agy) 执行超时 ({timeout}s)，可能为代理或网络异常"
+                ) from exc
+            raise RuntimeError(f"CLI 智能体 ({agent_cmd}) 执行超时 ({timeout}s)") from exc
     finally:
         if prompt_file and os.path.exists(prompt_file):
             try:
@@ -439,8 +568,16 @@ def _call_cli(
 
     stdout = (proc.stdout or "").strip()
     stderr = (proc.stderr or "").strip()
+    combined_out = f"{stderr}\n{stdout}"
+    detail_out = (stderr or stdout)[:360]
     if proc.returncode != 0:
-        raise RuntimeError(f"CLI 智能体 ({agent_cmd}) 执行失败 (code={proc.returncode}): {(stderr or stdout)[:260]}")
+        if agent_cmd == "agy" and is_agy_auth_or_proxy_error(combined_out):
+            raise AgyAuthOrProxyError(
+                f"CLI 智能体 (agy) 登录/代理异常 (code={proc.returncode}): {detail_out}"
+            )
+        raise RuntimeError(f"CLI 智能体 ({agent_cmd}) 执行失败 (code={proc.returncode}): {detail_out[:260]}")
+    if agent_cmd == "agy" and is_agy_auth_or_proxy_error(combined_out):
+        raise AgyAuthOrProxyError(f"CLI 智能体 (agy) 登录/代理异常: {detail_out}")
     if stdout:
         return stdout
     raise RuntimeError(f"CLI 智能体 ({agent_cmd}) 未生成输出文件也未返回内容。")
@@ -475,6 +612,66 @@ def _run_llm(
         model_override=model_override,
         max_images=max_images,
     )
+
+
+def run_llm_with_agy_fallback(
+    engine: str,
+    cfg: dict,
+    system_prompt: str,
+    user_prompt: str,
+    image_paths: Optional[List[str]] = None,
+    expect_json: bool = True,
+    model_override: Optional[str] = None,
+    max_images: Optional[int] = MAX_IMAGES_PER_CALL,
+    allow_agy_http_fallback: bool = True,
+    progress_cb: Optional[Callable[[str, int], None]] = None,
+    log_cb: Optional[Callable[[str], None]] = None,
+) -> Tuple[str, Dict[str, str]]:
+    """调用 LLM；当 engine='agy' 因登录/代理异常失败且已配置 HTTP 第三方 API Key 时，自动降级至 OpenAI 兼容接口。"""
+    try:
+        raw_resp = _run_llm(
+            engine,
+            cfg,
+            system_prompt,
+            user_prompt,
+            image_paths=image_paths,
+            expect_json=expect_json,
+            model_override=model_override,
+            max_images=max_images,
+        )
+        return raw_resp, {
+            "engine": engine,
+            "model": (model_override or ""),
+            "fallback_from": "",
+            "fallback_reason": "",
+        }
+    except Exception as exc:
+        if engine == "agy" and allow_agy_http_fallback and is_agy_auth_or_proxy_error(exc):
+            if has_http_api_fallback(cfg):
+                fb_model = resolve_openai_fallback_model(cfg, need_images=bool(image_paths))
+                reason = str(exc)[:220]
+                if log_cb:
+                    log_cb(f"⚠️ AGY 登录/代理异常（{reason}），自动降级至 HTTP 第三方 API (model={fb_model})...")
+                if progress_cb:
+                    progress_cb(f"⚠️ AGY 登录/代理异常，自动降级至 HTTP 第三方 API ({fb_model})...", 72)
+                raw_resp = _call_openai(
+                    cfg,
+                    system_prompt,
+                    user_prompt,
+                    image_paths=image_paths,
+                    expect_json=expect_json,
+                    model_override=fb_model,
+                )
+                return raw_resp, {
+                    "engine": "openai",
+                    "model": fb_model,
+                    "fallback_from": "agy",
+                    "fallback_reason": reason,
+                }
+            raise RuntimeError(
+                f"{exc}（未配置 HTTP 第三方 API Key，无法自动降级；可在「系统设置」填写 OpenAI 兼容 API Key）"
+            ) from exc
+        raise
 
 
 FORENSIC_JUBEN_SYSTEM_PROMPT = """你是一个一线短视频爆款编剧兼剪辑导演，负责一边盯画面逐帧拉片，一边把剧情拆成普通人看一眼就能照着拍的套路。
@@ -1268,24 +1465,82 @@ def extract_framework_pipeline(
     domain_override: str = "auto",
     drive_tag_override: str = "",
     available_domains: Optional[List[Dict[str, Any]]] = None,
+    allow_agy_http_fallback: bool = True,
+    log_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """
     爆款拉片拆解总管线（同步产出法证报告 + 槽位骨架 + 大类归属）：
     - 本地 CLI (agy / codex / cli)：单次会话合并执行，内部读取全部拼图一次输出；
+      当 agy 因登录/代理异常失败且已配置 HTTP 第三方 API Key 时，自动降级为 OpenAI 兼容两段式分批识图管线。
     - OpenAI API：稳定分批识图（<=10张/批）法证拉片 -> 抽离骨架（两段式）。
     """
     if engine in ("agy", "codex", "cli"):
-        return run_cli_combined_pipeline(
-            raw_text=raw_text,
-            image_paths=image_paths,
-            engine=engine,
-            cfg=cfg,
-            progress_cb=progress_cb,
-            model_override=model_override,
-            domain_override=domain_override,
-            drive_tag_override=drive_tag_override,
-            available_domains=available_domains,
-        )
+        is_agy_target = engine == "agy"
+        if engine == "cli":
+            try:
+                is_agy_target = select_cli_agent(cfg)[0] == "agy"
+            except Exception:
+                is_agy_target = False
+        try:
+            res = run_cli_combined_pipeline(
+                raw_text=raw_text,
+                image_paths=image_paths,
+                engine=engine,
+                cfg=cfg,
+                progress_cb=progress_cb,
+                model_override=model_override,
+                domain_override=domain_override,
+                drive_tag_override=drive_tag_override,
+                available_domains=available_domains,
+            )
+            res["_runtime_meta"] = {
+                "engine": engine,
+                "model": model_override or "",
+                "fallback_from": "",
+                "fallback_reason": "",
+            }
+            return res
+        except Exception as exc:
+            if is_agy_target and allow_agy_http_fallback and is_agy_auth_or_proxy_error(exc):
+                if has_http_api_fallback(cfg):
+                    fb_model = resolve_openai_fallback_model(cfg, need_images=bool(image_paths))
+                    reason = str(exc)[:220]
+                    if log_cb:
+                        log_cb(
+                            f"⚠️ AGY 登录/代理异常（{reason}），自动降级至 HTTP 第三方 API (model={fb_model}) 继续拉片..."
+                        )
+                    if progress_cb:
+                        progress_cb(f"⚠️ AGY 登录/代理异常，自动降级至 HTTP API ({fb_model})...", 42)
+                    forensic_data = run_forensic_analysis(
+                        raw_text=raw_text,
+                        image_paths=image_paths,
+                        engine="openai",
+                        cfg=cfg,
+                        progress_cb=progress_cb,
+                        model_override=fb_model,
+                    )
+                    res = extract_framework_from_forensic(
+                        forensic_data=forensic_data,
+                        raw_text=raw_text,
+                        engine="openai",
+                        cfg=cfg,
+                        progress_cb=progress_cb,
+                        model_override=fb_model,
+                        domain_override=domain_override,
+                        drive_tag_override=drive_tag_override,
+                        available_domains=available_domains,
+                    )
+                    res["_runtime_meta"] = {
+                        "engine": "openai",
+                        "model": fb_model,
+                        "fallback_from": "agy",
+                        "fallback_reason": reason,
+                    }
+                    return res
+                raise RuntimeError(
+                    f"{exc}（未配置 HTTP 第三方 API Key，无法自动降级；可在「系统设置」填写 OpenAI 兼容 API Key）"
+                ) from exc
+            raise
 
     forensic_data = run_forensic_analysis(
         raw_text=raw_text,
@@ -1295,7 +1550,7 @@ def extract_framework_pipeline(
         progress_cb=progress_cb,
         model_override=model_override,
     )
-    return extract_framework_from_forensic(
+    res = extract_framework_from_forensic(
         forensic_data=forensic_data,
         raw_text=raw_text,
         engine=engine,
@@ -1306,6 +1561,13 @@ def extract_framework_pipeline(
         drive_tag_override=drive_tag_override,
         available_domains=available_domains,
     )
+    res["_runtime_meta"] = {
+        "engine": engine,
+        "model": model_override or "",
+        "fallback_from": "",
+        "fallback_reason": "",
+    }
+    return res
 
 
 def _pick_drive_tag(raw_tag: Any, explicit_tag: str, ctx: Dict[str, Any]) -> str:
