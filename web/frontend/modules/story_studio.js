@@ -498,6 +498,18 @@
                 if (box) box.style.display = box.style.display === "none" ? "block" : "none";
             });
         }
+        document.getElementById("ss-btn-motif-rules")?.addEventListener("click", () => openMotifRulesModal());
+        document.getElementById("ss-mr-btn-close")?.addEventListener("click", closeMotifRulesModal);
+        document.getElementById("ss-mr-btn-cancel")?.addEventListener("click", closeMotifRulesModal);
+        document.getElementById("ss-mr-btn-add")?.addEventListener("click", () => appendMotifRuleCriterionRow("", true));
+        document.getElementById("ss-mr-btn-save")?.addEventListener("click", handleSaveMotifRules);
+        document.getElementById("ss-mr-btn-reset")?.addEventListener("click", handleResetMotifRules);
+        const mrBackdrop = document.getElementById("ss-motif-rules-modal");
+        if (mrBackdrop) {
+            mrBackdrop.addEventListener("click", (e) => {
+                if (e.target === mrBackdrop) closeMotifRulesModal();
+            });
+        }
 
         const btnAiOrgMat = document.getElementById("ss-btn-ai-organize-mat");
         if (btnAiOrgMat) btnAiOrgMat.addEventListener("click", handleAiOrganizeMaterial);
@@ -2423,6 +2435,20 @@
             .forEach((det) => addMaterialToRecipe(det.id, "auto_blend"));
     }
 
+    function _formatMotifNicheBadges(mat) {
+        if (!mat || (mat.asset_kind || "seed") !== "motif") return "";
+        const raw = Array.isArray(mat.applicable_niches)
+            ? mat.applicable_niches
+            : (Array.isArray(mat.motif_meta?.applicable_niches) ? mat.motif_meta.applicable_niches : []);
+        const niches = raw.map((x) => String(x || "").trim()).filter(Boolean);
+        if (!niches.length) return "";
+        return niches
+            .map(
+                (n) => `<span class="ss-niche-pill" title="适用垂直领域（未标垂直标签的母题表示大部分赛道都适合）">🎯 ${_esc(n)}</span>`
+            )
+            .join("");
+    }
+
     function _formatMotifLifecycleBadge(mat) {
         if (!mat || (mat.asset_kind || "seed") !== "motif") return "";
         if (mat.lifecycle === "short_term") {
@@ -2487,7 +2513,7 @@
                             <div class="ss-mat-domain-sub">${_esc(driveSub)}</div>
                         </td>
                         <td class="ss-mat-col-main">
-                            <div class="ss-mat-row-title">${_esc(m.title)} ${_formatMotifLifecycleBadge(m)}</div>
+                            <div class="ss-mat-row-title">${_esc(m.title)} ${_formatMotifLifecycleBadge(m)}${_formatMotifNicheBadges(m)}</div>
                             ${coreTheme ? `<div class="ss-mat-row-sub" style="color:var(--accent-primary); font-weight:600;">主题：${_esc(coreTheme)}</div>` : ""}
                             ${coreLine ? `<div class="ss-mat-row-sub">${_esc(coreLine)}</div>` : ""}
                         </td>
@@ -2732,6 +2758,10 @@
                             <label for="ss-mat-edit-core-theme">核心主题（脱离原片道具/台词的 1 句道理，可演化多种拍法）</label>
                             <input type="text" id="ss-mat-edit-core-theme" value="${_esc(mm.core_theme || mat.core_theme || "")}" placeholder="如：为什么总是在等，而不是享受当下">
                         </div>
+                        <div class="form-group">
+                            <label for="ss-mat-edit-niches">适用垂直领域（逗号分隔，留空表示大部分赛道都适合）</label>
+                            <input type="text" id="ss-mat-edit-niches" value="${_esc((Array.isArray(mat.applicable_niches) ? mat.applicable_niches : (mm.applicable_niches || [])).join("，"))}" placeholder="如：AI工具/教程，职场管理（大部分通用则留空）">
+                        </div>
                         <div class="ss-seed-edit-grid">
                             <div class="form-group">
                                 <label for="ss-mat-edit-side-a" id="ss-mat-edit-side-a-label">${_esc(ms.side_a_label)}</label>
@@ -2915,7 +2945,7 @@
                 <div class="ss-seed-meta-row">
                     <span class="ss-domain-pill">${_esc(getDomainName(domId))}</span>
                     <span class="ss-seed-type-tag">${_esc(kindLabel)}</span>
-                    ${_formatMotifLifecycleBadge(mat)}
+                    ${_formatMotifLifecycleBadge(mat)}${_formatMotifNicheBadges(mat)}
                     ${mat.drive_tag ? `<span class="ss-drive-pill">${_esc(mat.drive_tag)}</span>` : ""}
                     ${tags.slice(0, 3).map((t) => `<span class="ss-seed-tag-inline">#${_esc(t)}</span>`).join("")}
                 </div>
@@ -2976,6 +3006,10 @@
         const drive_tag = document.getElementById("ss-mat-edit-drive")?.value || "";
         const asset_kind = document.getElementById("ss-mat-edit-kind")?.value || "seed";
         const motif_id = asset_kind === "motif" ? 0 : Number(document.getElementById("ss-mat-edit-motif")?.value || 0);
+        const rawNiches = asset_kind === "motif" ? (document.getElementById("ss-mat-edit-niches")?.value || "").trim() : "";
+        const applicable_niches = rawNiches
+            ? rawNiches.split(/[,，、;\s]+/).map((x) => x.trim()).filter(Boolean).slice(0, 3)
+            : [];
         const motif_meta =
             asset_kind === "motif"
                 ? {
@@ -2983,6 +3017,7 @@
                     side_a: (document.getElementById("ss-mat-edit-side-a")?.value || "").trim(),
                     side_b: (document.getElementById("ss-mat-edit-side-b")?.value || "").trim(),
                     engine: (document.getElementById("ss-mat-edit-engine")?.value || "").trim(),
+                    applicable_niches,
                 }
                 : {};
         const ttl_days = asset_kind === "motif" ? Number(document.getElementById("ss-mat-edit-ttl")?.value || 0) : 0;
@@ -3875,6 +3910,122 @@
             renderFusionConfigPanel();
         } catch (err) {
             _toast(`恢复失败: ${err.message}`, "error");
+        }
+    }
+
+    function appendMotifRuleCriterionRow(text = "", focusNew = false) {
+        const list = document.getElementById("ss-mr-criteria-list");
+        if (!list) return;
+        const row = document.createElement("div");
+        row.style.cssText = "display:flex; gap:0.45rem; align-items:center;";
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.className = "ss-mr-criterion-input";
+        inp.value = String(text || "");
+        inp.placeholder = "例如：去年就已经反复火过（不是今年刚冒出的冷门工具）";
+        inp.style.cssText = "flex:1;";
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn-text";
+        delBtn.textContent = "删";
+        delBtn.style.cssText = "padding:0.25rem 0.45rem; color:var(--accent-primary); flex-shrink:0;";
+        delBtn.addEventListener("click", () => row.remove());
+        row.appendChild(inp);
+        row.appendChild(delBtn);
+        list.appendChild(row);
+        if (focusNew) inp.focus();
+    }
+
+    function _renderMotifRulesModalData(rules) {
+        const data = rules || {};
+        const list = document.getElementById("ss-mr-criteria-list");
+        if (list) {
+            list.innerHTML = "";
+            const criteria = Array.isArray(data.evergreen_criteria) ? data.evergreen_criteria : [];
+            criteria.forEach((line) => appendMotifRuleCriterionRow(line, false));
+        }
+
+        const domWrap = document.getElementById("ss-mr-detail-only-domains");
+        if (domWrap) {
+            const selected = new Set(
+                (Array.isArray(data.auto_detail_only_x_domains) ? data.auto_detail_only_x_domains : [])
+                    .map((x) => String(x || "").trim().toLowerCase())
+            );
+            const doms = state.domains && state.domains.length ? state.domains : [];
+            domWrap.innerHTML = doms
+                .map((d) => {
+                    const checked = selected.has(String(d.id || "").toLowerCase()) ? "checked" : "";
+                    return `<label style="display:inline-flex; align-items:center; gap:0.35rem; font-size:0.84rem; cursor:pointer;">
+                        <input type="checkbox" class="ss-mr-domain-cb" value="${_esc(d.id)}" ${checked}>
+                        <span>${_esc(d.name || d.id)}</span>
+                    </label>`;
+                })
+                .join("");
+        }
+
+        const bmEl = document.getElementById("ss-mr-x-bookmarks");
+        const lkEl = document.getElementById("ss-mr-x-likes");
+        const bvEl = document.getElementById("ss-mr-bench-viral");
+        const blEl = document.getElementById("ss-mr-bench-likes");
+        if (bmEl) bmEl.value = String(data.auto_x_motif_min_bookmarks ?? 300);
+        if (lkEl) lkEl.value = String(data.auto_x_motif_min_likes ?? 1500);
+        if (bvEl) bvEl.value = String(data.auto_bench_motif_min_viral ?? 1.5);
+        if (blEl) blEl.value = String(data.auto_bench_motif_min_likes ?? 50000);
+    }
+
+    async function openMotifRulesModal() {
+        const modal = document.getElementById("ss-motif-rules-modal");
+        if (!modal) return;
+        try {
+            const resp = await _api("/api/story-studio/motif-rules");
+            _renderMotifRulesModalData(resp.data || {});
+            modal.style.display = "flex";
+        } catch (err) {
+            _toast(`读取母题标准失败: ${err.message}`, "error");
+        }
+    }
+
+    function closeMotifRulesModal() {
+        const modal = document.getElementById("ss-motif-rules-modal");
+        if (modal) modal.style.display = "none";
+    }
+
+    async function handleSaveMotifRules() {
+        const criteria = Array.from(document.querySelectorAll(".ss-mr-criterion-input"))
+            .map((inp) => String(inp.value || "").trim())
+            .filter(Boolean);
+        const detailOnlyDoms = Array.from(document.querySelectorAll(".ss-mr-domain-cb:checked"))
+            .map((cb) => String(cb.value || "").trim().toLowerCase())
+            .filter(Boolean);
+        const payload = {
+            evergreen_criteria: criteria,
+            auto_detail_only_x_domains: detailOnlyDoms,
+            auto_x_motif_min_bookmarks: Number(document.getElementById("ss-mr-x-bookmarks")?.value || 0),
+            auto_x_motif_min_likes: Number(document.getElementById("ss-mr-x-likes")?.value || 0),
+            auto_bench_motif_min_viral: Number(document.getElementById("ss-mr-bench-viral")?.value || 0),
+            auto_bench_motif_min_likes: Number(document.getElementById("ss-mr-bench-likes")?.value || 0),
+        };
+        try {
+            await _api("/api/story-studio/motif-rules", {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+            });
+            _toast("母题标准已保存，下次拆解立即生效", "success");
+            closeMotifRulesModal();
+        } catch (err) {
+            _toast(`保存母题标准失败: ${err.message}`, "error");
+        }
+    }
+
+    async function handleResetMotifRules() {
+        if (!confirm("确认将长青母题标准与自动入库门槛恢复为默认值吗？")) return;
+        try {
+            const resp = await _api("/api/story-studio/motif-rules/reset", { method: "POST" });
+            _renderMotifRulesModalData(resp.data || {});
+            _toast("已恢复默认母题标准", "success");
+        } catch (err) {
+            _toast(`恢复默认失败: ${err.message}`, "error");
         }
     }
 

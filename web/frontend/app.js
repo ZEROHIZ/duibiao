@@ -18,9 +18,252 @@ function canUseGsapMotion() {
 // 2. 初始化加载
 document.addEventListener("DOMContentLoaded", () => {
     initTheme();
+    initSidebarReorder();
     setupEventListeners();
     switchTab("dashboard", true); // 首屏强制加载仪表盘统计数据
 });
+
+// 2.5 左侧主导航手动排序（拖拽 + 上下箭头，双写 localStorage 与 /api/ui/sidebar-order）
+let _sidebarIsReordering = false;
+function initSidebarReorder() {
+    const nav = document.querySelector(".main-nav");
+    const toggleBtn = document.getElementById("btn-sidebar-reorder-toggle");
+    const resetBtn = document.getElementById("btn-sidebar-reorder-reset");
+    if (!nav || !toggleBtn || !resetBtn) return;
+
+    const STORAGE_KEY = "sidebar_nav_order_v1";
+    const defaultNodes = Array.from(nav.children);
+    const tabMap = new Map();
+    nav.querySelectorAll(".nav-tab").forEach(btn => {
+        const key = btn.getAttribute("data-tab");
+        if (key) {
+            tabMap.set(key, btn);
+            btn.setAttribute("data-default-label", btn.textContent.trim());
+        }
+    });
+
+    let dragSrcEl = null;
+
+    function _clearDragIndicators() {
+        nav.querySelectorAll(".nav-tab").forEach(el => {
+            el.classList.remove("is-dragging", "is-drag-over-top", "is-drag-over-bottom");
+        });
+    }
+
+    function _restoreDefaultText() {
+        nav.querySelectorAll(".nav-tab").forEach(btn => {
+            const orig = btn.getAttribute("data-default-label") || btn.textContent.trim();
+            btn.textContent = orig;
+            btn.removeAttribute("draggable");
+        });
+    }
+
+    function applySidebarOrder(orderList) {
+        const list = Array.isArray(orderList) ? orderList.filter(k => tabMap.has(k)) : [];
+        if (!list.length) {
+            defaultNodes.forEach(node => {
+                if (node.classList.contains("nav-group-label")) node.style.display = "";
+                nav.appendChild(node);
+            });
+            return;
+        }
+        defaultNodes.forEach(node => {
+            if (node.classList.contains("nav-group-label")) node.style.display = "none";
+        });
+        const used = new Set();
+        list.forEach(key => {
+            const btn = tabMap.get(key);
+            if (btn && !used.has(key)) {
+                nav.appendChild(btn);
+                used.add(key);
+            }
+        });
+        tabMap.forEach((btn, key) => {
+            if (!used.has(key)) nav.appendChild(btn);
+        });
+    }
+
+    function _getCurrentOrder() {
+        return Array.from(nav.querySelectorAll(".nav-tab"))
+            .map(b => b.getAttribute("data-tab"))
+            .filter(Boolean);
+    }
+
+    function _moveTab(btn, dir) {
+        const tabs = Array.from(nav.querySelectorAll(".nav-tab"));
+        const idx = tabs.indexOf(btn);
+        const targetIdx = idx + dir;
+        if (idx < 0 || targetIdx < 0 || targetIdx >= tabs.length) return;
+        const target = tabs[targetIdx];
+        if (dir < 0) nav.insertBefore(btn, target);
+        else nav.insertBefore(btn, target.nextSibling);
+    }
+
+    function _enterReorderMode() {
+        _sidebarIsReordering = true;
+        nav.classList.add("is-reordering");
+        toggleBtn.textContent = "✓ 完成排序";
+        toggleBtn.classList.add("is-active");
+        resetBtn.style.display = "inline-block";
+        defaultNodes.forEach(node => {
+            if (node.classList.contains("nav-group-label")) node.style.display = "none";
+        });
+        nav.querySelectorAll(".nav-tab").forEach(btn => {
+            const labelText = btn.getAttribute("data-default-label") || btn.textContent.trim();
+            btn.setAttribute("draggable", "true");
+            btn.innerHTML = "";
+
+            const handle = document.createElement("span");
+            handle.className = "nav-drag-handle";
+            handle.textContent = "⠿";
+            handle.setAttribute("aria-hidden", "true");
+
+            const label = document.createElement("span");
+            label.className = "nav-tab-label";
+            label.textContent = labelText;
+
+            const ops = document.createElement("span");
+            ops.className = "nav-move-ops";
+
+            const upBtn = document.createElement("span");
+            upBtn.className = "nav-move-btn";
+            upBtn.setAttribute("role", "button");
+            upBtn.setAttribute("tabindex", "0");
+            upBtn.setAttribute("title", "上移");
+            upBtn.textContent = "↑";
+            upBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                _moveTab(btn, -1);
+            });
+
+            const downBtn = document.createElement("span");
+            downBtn.className = "nav-move-btn";
+            downBtn.setAttribute("role", "button");
+            downBtn.setAttribute("tabindex", "0");
+            downBtn.setAttribute("title", "下移");
+            downBtn.textContent = "↓";
+            downBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                _moveTab(btn, 1);
+            });
+
+            ops.appendChild(upBtn);
+            ops.appendChild(downBtn);
+            btn.appendChild(handle);
+            btn.appendChild(label);
+            btn.appendChild(ops);
+        });
+    }
+
+    async function _persistOrder(orderList) {
+        if (orderList.length) localStorage.setItem(STORAGE_KEY, JSON.stringify(orderList));
+        else localStorage.removeItem(STORAGE_KEY);
+        try {
+            await fetch(`${API_BASE}/api/ui/sidebar-order`, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ order: orderList }),
+            });
+        } catch (_) { }
+    }
+
+    async function _exitReorderMode(save = true) {
+        const orderList = _getCurrentOrder();
+        _sidebarIsReordering = false;
+        nav.classList.remove("is-reordering");
+        toggleBtn.textContent = "⇅ 调整排序";
+        toggleBtn.classList.remove("is-active");
+        resetBtn.style.display = "none";
+        _clearDragIndicators();
+        _restoreDefaultText();
+        if (save) {
+            await _persistOrder(orderList);
+            if (typeof showToast === "function") showToast("已保存左侧菜单顺序", "success");
+        }
+    }
+
+    nav.addEventListener("dragstart", (e) => {
+        if (!_sidebarIsReordering) return;
+        const tab = e.target.closest(".nav-tab");
+        if (!tab) return;
+        dragSrcEl = tab;
+        tab.classList.add("is-dragging");
+        if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", tab.getAttribute("data-tab") || "");
+        }
+    });
+
+    nav.addEventListener("dragover", (e) => {
+        if (!_sidebarIsReordering || !dragSrcEl) return;
+        const target = e.target.closest(".nav-tab");
+        if (!target || target === dragSrcEl) return;
+        e.preventDefault();
+        _clearDragIndicators();
+        dragSrcEl.classList.add("is-dragging");
+        const rect = target.getBoundingClientRect();
+        const isTop = (e.clientY - rect.top) < rect.height / 2;
+        target.classList.add(isTop ? "is-drag-over-top" : "is-drag-over-bottom");
+    });
+
+    nav.addEventListener("dragleave", (e) => {
+        const target = e.target.closest(".nav-tab");
+        if (target) target.classList.remove("is-drag-over-top", "is-drag-over-bottom");
+    });
+
+    nav.addEventListener("drop", (e) => {
+        if (!_sidebarIsReordering || !dragSrcEl) return;
+        const target = e.target.closest(".nav-tab");
+        if (!target || target === dragSrcEl) return;
+        e.preventDefault();
+        const rect = target.getBoundingClientRect();
+        const isTop = (e.clientY - rect.top) < rect.height / 2;
+        if (isTop) nav.insertBefore(dragSrcEl, target);
+        else nav.insertBefore(dragSrcEl, target.nextSibling);
+        _clearDragIndicators();
+    });
+
+    nav.addEventListener("dragend", () => {
+        dragSrcEl = null;
+        _clearDragIndicators();
+    });
+
+    toggleBtn.addEventListener("click", () => {
+        if (_sidebarIsReordering) _exitReorderMode(true);
+        else _enterReorderMode();
+    });
+
+    resetBtn.addEventListener("click", async () => {
+        _sidebarIsReordering = false;
+        nav.classList.remove("is-reordering");
+        toggleBtn.textContent = "⇅ 调整排序";
+        toggleBtn.classList.remove("is-active");
+        resetBtn.style.display = "none";
+        _clearDragIndicators();
+        _restoreDefaultText();
+        applySidebarOrder([]);
+        await _persistOrder([]);
+        if (typeof showToast === "function") showToast("已恢复默认菜单顺序", "success");
+    });
+
+    // 同步读取 localStorage 立即应用（避免刷新闪烁），再与服务端配置对齐
+    try {
+        const cached = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+        if (Array.isArray(cached) && cached.length) applySidebarOrder(cached);
+    } catch (_) { }
+    fetch(`${API_BASE}/api/ui/sidebar-order`)
+        .then(r => (r.ok ? r.json() : null))
+        .then(data => {
+            const remoteOrder = data && Array.isArray(data.order) ? data.order : null;
+            if (remoteOrder && remoteOrder.length && !_sidebarIsReordering) {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(remoteOrder));
+                applySidebarOrder(remoteOrder);
+            }
+        })
+        .catch(() => { });
+}
 
 // 3. 主题系统 (Dark / Light Mode Toggle)
 function initTheme() {
@@ -88,6 +331,10 @@ function setupEventListeners() {
     // 顶栏 Tab 导航点击事件
     document.querySelectorAll(".nav-tab").forEach(tab => {
         tab.addEventListener("click", (e) => {
+            if (_sidebarIsReordering) {
+                e.preventDefault();
+                return;
+            }
             const tabId = e.currentTarget.getAttribute("data-tab");
             switchTab(tabId);
         });

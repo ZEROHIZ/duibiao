@@ -61,6 +61,7 @@ else
 fi
 sleep 1
 
-# 6. 启动 FastAPI 后端服务
+# 6. 启动 FastAPI 后端服务（生产容器关闭 uvicorn reload，防止双进程重复跑定时任务）
 echo "[5/5] 启动 FastAPI 主后台应用 (app.py)..."
+export UVICORN_RELOAD=${UVICORN_RELOAD:-false}
 exec python web/backend/app.py

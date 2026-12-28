@@ -1259,3 +1259,19 @@
 * **解决方案**：
   1. **全链路不留本地 MP4**：[inbox_clips_service.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/inbox_clips_service.py) 与 [story_studio.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/story_studio.py) 改为仅在抽帧拼图或转录期间临时下载至 `data/tmp/` 并在 `finally` 无条件删除；新增 `cleanup_inbox_local_video()` 与 `cleanup_stale_inbox_videos_once()` 自动清理历史滞留 MP4 与 `local_video_path`（保留 `.jpg` 关键帧拼图）；[video_keyframes.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/video_keyframes.py) 补齐 `max_sheets` 可选上限；[inbox_clips.js](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/modules/inbox_clips.js) 同步修复 `hasHook` 未定义并支持在 `hook`/`idea` 拆解卡展示关键帧拼图缩略图。
   2. **AGY 登录/代理异常自动降级 HTTP API**：在 [story_ai.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/story_ai.py) 新增 `AgyAuthOrProxyError`、`is_agy_auth_or_proxy_error()`、`resolve_openai_fallback_model()`、`_post_openai()`（坏代理直连重试一次）与 `run_llm_with_agy_fallback()`；在 `extract_framework_pipeline()` 捕获 AGY 登录/代理失败后自动切至 HTTP 两段式分批识图管线，并在 [story_studio.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/story_studio.py) 将降级后的引擎与模型粘性传递给下游母本归并与母题连拆步骤。
+
+
+---
+
+## Bug: `uvicorn reload=True` + 模块顶层启动后台监控导致定时任务双进程并发执行、母题翻倍与伪母题泛滥
+
+* **发生时间**：2026-12-29
+* **问题现象**：8899 线上 `task_runs` 中 `rec_auto_ingest`、`daily_briefing`、`x_ai_classify` 每天都在 0~6 秒内成对并发执行 2 遍；同一条 X 推文被同时拆出 2 条近义双胞胎母题（25 条母题中有 7 对/14 条重复），且大量 X 海外 AI 极客技巧帖被误标为 `evergreen` 长青母题。
+* **主要根源**：
+  1. [app.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/app.py) 在模块顶层直接调用 `start_spider_update_monitor()`、`start_my_accounts_monitor()`、`start_trending_sync_monitor()`、`start_x_list_sync_monitor()`、`start_recommendations_monitor()`，而 `uvicorn.run(..., reload=True)` 会在 reloader 父进程和 worker 子进程各导入一次模块，导致两套不共享线程锁的定时器并行跑任务；
+  2. `recommender.py` 的 `_is_viral_enough_for_motif()` 对 X 推文门槛过松（`bookmarks>=100` 或 `bookmark_ratio>=0.025`），`ingest_recommendation_item()` 缺乏 DB 级来源幂等与 X 推文原子占位锁；
+  3. 母题守门 Prompt 未硬性卡住“符合大众需求/SEO、高频重复遇到、去年火过”3 条标准，且未区分“通用母题”与“垂直领域母题”。
+* **解决方案**：
+  1. **根治双进程定时器**：将全部 5 个 `start_*_monitor()` 移入 `startup_event()`，[app.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/app.py) 支持 `UVICORN_RELOAD` 环境变量控制，并在 [entrypoint.sh](file:///d:/daima/codex/蒸馏/blogger-distiller-main/entrypoint.sh) 默认置为 `false`（Docker 生产单进程）；在 [recommender.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/recommender.py) 增加 `source_info` 去重检查与 `x_tweets.status = 'processing'` 原子占位（异常自动回滚 `'new'`）。
+  2. **收紧长青母题门槛与增加垂直领域标签**：自动模式下 `knowledge` 赛道 X 推文锁定 `detail_only`，其余 X 推文爆款门槛提高至 `bookmarks>=300` 或 `likes>=1500`；在 [story_ai.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/story_ai.py)、[prompt_store.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/prompt_store.py)、[story_studio.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/story_studio.py) 与 [story_studio.js](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/modules/story_studio.js) 落地长青 3 条硬标准与 `applicable_niches`（留空=通用，有值=在 `🌲 长青` 旁显示 `🎯 <领域>` 标签）。
+  3. **清理 8899 存量**：删除 7 对重复双胞胎母题（含子细节）及 12 条不合格 AI 技巧伪母题（保留并解绑其子细节为独立 `detail`），仅保留 8 条高质量母题。

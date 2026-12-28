@@ -30,6 +30,10 @@ try:
         resolve_codex_bin,
         select_cli_agent,
     )
+    from web.backend.services.motif_rules_store import (
+        format_evergreen_criteria_for_prompt,
+        get_motif_rules,
+    )
     from web.backend.services.prompt_store import (
         DEFAULT_CLASSIFY_MOTIF_ROUTE_PROMPT,
         DEFAULT_EXTRACT_DETAILS_GATE_PROMPT,
@@ -49,6 +53,10 @@ except ImportError:
         resolve_agy_bin,
         resolve_codex_bin,
         select_cli_agent,
+    )
+    from services.motif_rules_store import (
+        format_evergreen_criteria_for_prompt,
+        get_motif_rules,
     )
     from services.prompt_store import (
         DEFAULT_CLASSIFY_MOTIF_ROUTE_PROMPT,
@@ -928,13 +936,40 @@ def _resolve_prompt_domain_ctx(domain_pack: Optional[Dict[str, Any]] = None) -> 
     return build_domain_prompt_context(pack)
 
 
-def _normalize_motif_meta(raw: Any) -> Dict[str, str]:
+def _normalize_applicable_niches(raw: Any) -> List[str]:
+    """标准化母题适用垂直领域标签；若为空或属于配置中的通用过滤词则返回 []（表示大部分赛道都适合）。"""
+    stopwords = {
+        str(x).strip().lower()
+        for x in (get_motif_rules().get("universal_niche_stopwords") or [])
+        if str(x).strip()
+    }
+    if isinstance(raw, list):
+        parts = [str(x).strip() for x in raw]
+    elif isinstance(raw, str):
+        parts = [x.strip() for x in re.split(r"[,，、;|/\n\s]+", raw) if x.strip()]
+    else:
+        parts = []
+    out: List[str] = []
+    seen = set()
+    for p in parts:
+        clean = p.lstrip("#").strip()
+        if not clean or clean.lower() in stopwords or clean in seen:
+            continue
+        seen.add(clean)
+        out.append(clean[:16])
+        if len(out) >= 3:
+            break
+    return out
+
+
+def _normalize_motif_meta(raw: Any) -> Dict[str, Any]:
     src = raw if isinstance(raw, dict) else {}
     return {
         "core_theme": str(src.get("core_theme") or "").strip(),
         "side_a": str(src.get("side_a") or "").strip(),
         "side_b": str(src.get("side_b") or "").strip(),
         "engine": str(src.get("engine") or "").strip(),
+        "applicable_niches": _normalize_applicable_niches(src.get("applicable_niches")),
     }
 
 
@@ -1876,16 +1911,21 @@ def organize_material_with_ai(
 - ❌ 拿空泛分类词当母题（错误）：`避坑打假`、`干货教程`、`商业拆解`
 - ✅ 仅某个软件按钮步骤 / 一次性行情数字 -> decision="detail_only", existing_motif_id=0, motif=null
 - ✅ 库里已有等价母题（换了近义词也算） -> decision="attach_existing", existing_motif_id=<已有ID>, motif=null
-- ✅ 行业长青母题（lifecycle="evergreen", ttl_days=0）：
-  - 生活示例：title="过年总被问对象" / "过年总被问成绩"（每年都能反复拍 10 条不同标题！）
-  - 商业示例：title="看起来排第一或很火的东西，到底是不是刷出来的"，side_a="大家看到排第一、下载多、标着安全，就觉得靠谱直接信"，side_b="用真例子或 3 步自查法戳破刷量和水分"，engine="帮普通人省钱避坑，今年拍AI榜、明年拍餐厅榜、后年拍家电榜都有人看"，content="照着拍凑齐3样：1) 大家最爱信的榜单/认证/排队现象；2) 1个翻车或刷量真例子；3) 普通人1分钟照抄的验真办法。可换：AI插件榜、网红餐厅榜、家电数码评测榜。"
-  - AI效率示例：title="别反复叮嘱AI，怎么让它一次干对"，lifecycle="evergreen", ttl_days=0
+- ✅ 行业长青母题（lifecycle="evergreen", ttl_days=0，必须逐条通过下方【当前生效的长青母题判定标准】）：
+  - 生活示例：title="过年总被问对象" / "过年总被问成绩"（applicable_niches=[]，大部分赛道都能套，每年都能反复拍 10 条不同标题！）
+  - 商业示例：title="看起来排第一或很火的东西，到底是不是刷出来的"，applicable_niches=[]，side_a="大家看到排第一、下载多、标着安全，就觉得靠谱直接信"，side_b="用真例子或 3 步自查法戳破刷量和水分"，engine="帮普通人省钱避坑，今年拍AI榜、明年拍餐厅榜、后年拍家电榜都有人看"，content="照着拍凑齐3样：1) 大家最爱信的榜单/认证/排队现象；2) 1个翻车或刷量真例子；3) 普通人1分钟照抄的验真办法。可换：AI插件榜、网红餐厅榜、家电数码评测榜。"
+  - 垂直长青示例：title="同一个工具，别人神你用蠢，差在喂给它的规矩文档"，applicable_niches=["AI工具/教程"]，lifecycle="evergreen", ttl_days=0（只有垂直赛道合适时才标 applicable_niches）
+- ❌ 不符合下方【当前生效的长青母题判定标准】的，严禁标 evergreen，只能选 `detail_only` 或 `short_term`！
 - ✅ 短期热点母题（lifecycle="short_term", ttl_days=7/14/30）：title="某新功能刚上线，普通人到底值不值得冲"，ttl_days=14（这半个月能拍好几条不同角度，过期自动删除）"""
             motif_content_hint = "90~150字真大白话，按“照着拍凑齐3样：1) 大家最常信/最常踩的坑；2) 真例子或对比；3) 普通人照抄的几步做法；可换哪3个行业或工具再拍”来写，确保下面能一口气写出5个不同标题"
 
+        criteria_block = format_evergreen_criteria_for_prompt()
         round2_sys = get_prompt("story_classify_motif_route", DEFAULT_CLASSIFY_MOTIF_ROUTE_PROMPT)
         round2_user = f"""已判定所属大类：【{eff_dom_name}】（{eff_dom_id}｜轨道：{eff_track}）
 可选驱动标签：[{' / '.join(eff_ctx.get('drive_tags') or [])}]{eff_guidelines}
+
+【当前生效的长青母题判定标准（可在前端随时增删改，请严格逐条核对）】
+{criteria_block}
 
 【第 1 轮提炼结果】
 - 原文核心：{core_gist}
@@ -1917,11 +1957,15 @@ def organize_material_with_ai(
       "core_theme": "1句大白话核心主题/人生命题（完全脱离原片具体人物、道具和台词，如：为什么总是在等而不是享受当下；同一主题可演化多种完全不同的拍法）",
       "side_a": "{eff_ms['side_a_label']}（25字以内大白话）",
       "side_b": "{eff_ms['side_b_label']}（25字以内大白话）",
-      "engine": "{eff_ms['engine_label']}（25字以内大白话，说清为啥能反复火）"
+      "engine": "{eff_ms['engine_label']}（25字以内大白话，说清为啥能反复火）",
+      "applicable_niches": []
     }}
   }}
 }}
-注意：若 lifecycle="evergreen"，ttl_days 固定填 0；若 lifecycle="short_term"，ttl_days 只能从 7 / 14 / 30 里选一个（到期系统自动删除）。"""
+注意：
+1. 若要标 lifecycle="evergreen"，必须逐条满足上方【当前生效的长青母题判定标准】；不满足则只能选 `detail_only` 或 `short_term`；
+2. 若 lifecycle="evergreen"，ttl_days 固定填 0；若 lifecycle="short_term"，ttl_days 只能从 7 / 14 / 30 里选一个（到期系统自动删除）；
+3. `applicable_niches`：大部分赛道/普通人都能套用的通用母题**必须填空数组 `[]`**；仅适合特定垂直领域的母题才填 1~2 个简短中文领域名（如 `["AI工具/教程"]`、`["职场管理"]`）。"""
 
         raw_r2 = _run_llm(engine, cfg, round2_sys, round2_user, expect_json=True, model_override=model_override)
         parsed_r2 = _extract_json_block(raw_r2) if isinstance(raw_r2, str) else {}

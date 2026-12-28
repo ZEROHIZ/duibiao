@@ -10658,6 +10658,109 @@ body {
     color: #B06A22;
 }
 
+.ss-niche-pill {
+    display: inline-block;
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 0.1rem 0.42rem;
+    border: 1px solid #9A5B25;
+    background: rgba(154, 91, 37, 0.08);
+    color: #8A4B16;
+    vertical-align: middle;
+    margin-left: 0.3rem;
+}
+
+/* 左侧导航栏手动排序工具栏与拖拽态 */
+.sidebar-order-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem;
+    padding: 0.35rem 1.05rem;
+    border-bottom: 1px dashed rgba(122, 110, 101, 0.32);
+}
+
+.sidebar-order-btn {
+    font-size: 0.74rem;
+    padding: 0.12rem 0.25rem;
+    color: var(--ink-tertiary);
+    white-space: nowrap;
+}
+
+.sidebar-order-btn:hover {
+    color: var(--accent-primary);
+}
+
+.sidebar-order-btn.is-active {
+    color: var(--accent-primary);
+    font-weight: 700;
+}
+
+.main-nav.is-reordering .nav-tab {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem;
+    cursor: grab;
+    user-select: none;
+    padding: 0.48rem 0.65rem 0.48rem 0.75rem;
+}
+
+.main-nav.is-reordering .nav-tab.is-dragging {
+    opacity: 0.45;
+    background: var(--bg-primary);
+}
+
+.main-nav.is-reordering .nav-tab.is-drag-over-top {
+    border-top: 2px solid var(--accent-primary);
+}
+
+.main-nav.is-reordering .nav-tab.is-drag-over-bottom {
+    border-bottom: 2px solid var(--accent-primary);
+}
+
+.nav-drag-handle {
+    font-size: 0.85rem;
+    color: var(--ink-tertiary);
+    flex-shrink: 0;
+    margin-right: 0.25rem;
+}
+
+.nav-tab-label {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.nav-move-ops {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.18rem;
+    flex-shrink: 0;
+}
+
+.nav-move-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 19px;
+    height: 19px;
+    font-size: 0.7rem;
+    line-height: 1;
+    border: 1px solid rgba(122, 110, 101, 0.38);
+    background: var(--bg-primary);
+    color: var(--ink-primary);
+    cursor: pointer;
+}
+
+.nav-move-btn:hover {
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+}
+
 /* ==========================================================
  * 全局快捷投喂弹窗 & 单条灵感库（Editorial Flat Style）
  * ========================================================== */

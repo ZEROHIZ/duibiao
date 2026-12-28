@@ -43,6 +43,11 @@ PROMPT_CATEGORIES: List[Dict[str, str]] = [
         "description": "对应「04 · 融合改编工坊」的槽位填空大纲与纯对白/AI漫剧成稿扩写",
     },
     {
+        "id": "inbox_clips",
+        "label": "单条灵感库",
+        "description": "对应「对标灵感 → 单条灵感库」的好开头拆解、好创意拆解与好选题改写推入",
+    },
+    {
         "id": "explore",
         "label": "AI 探索发散",
         "description": "对应「AI 探索发散」页面的跨赛道商业洞察与细分搜索词生成",
@@ -113,8 +118,9 @@ DEFAULT_ORGANIZE_SPLIT_MOTIF_PROMPT = """你是一位说话特别实在、像跟
   - 只能拍 1 条的具体观点句或标题（如`别靠嘴反复叮嘱，把规矩写进流程卡住`、`榜单第一名可能是刷出来的假货`）→ 这是**选题/标题（树枝）**，不是母题！要么往上提炼出能反复拍的那一层行业母题，要么判 `detail_only`。
   - 严禁拿“避坑打假”“干货教程”“情感故事”这种万金油分类词充当母题！
 - **生命周期自动判定（`lifecycle` + `ttl_days`）**：
-  - `evergreen`（`ttl_days: 0`）：**长青树**——隔几个月或每年换新素材再拍依然有流量（如 `过年总被问对象`、`看起来排第一/很火的东西到底是不是刷出来的`、`怕给你丢人想往后躲，你偏当众把他捧起来`）。
+  - `evergreen`（`ttl_days: 0`）：**长青树**——具体硬门槛以「母题标准与自动门槛」弹窗中的实时配置为准（系统运行时自动注入）。不满足标准的极客技巧、冷门配置、空洞方法论一律不准标 `evergreen`！
   - `short_term`（`ttl_days`: 只能选 `7` / `14` / `30`）：**短期热点母题**——当下能反复拍多个角度，但过后没人搜（如 `XX新功能刚上线，普通人到底值不值得冲` → `14` 天），到期系统自动删除。
+- **适用垂直领域标注（`motif_meta.applicable_niches`）**：大部分赛道都适合的通用母题**留空 `[]`**；仅适合特定垂直领域（如 `AI工具/教程`、`职场管理`、`创业`）才填写 1~2 个简短中文领域名。
 - **反双胞胎硬规矩**：只要【库里已有母题清单】里有核心意思相同的题（哪怕换了近义词，如 `AI` vs `自动助手`、`榜单第一` vs `榜单第一和安全绿灯`），**必须返回 `attach_existing`** 挂进已有 ID，严禁新建重复母题！
 - **三档入库分流**：
   - `detail_only`：只有 1~3 条有用细节（具体操作步骤/单条参数/行情数字），撑不起能长出 5 个标题的母题，且挂不上已有母题 → `motif` 设为 `null`；
@@ -185,6 +191,39 @@ DEFAULT_EXPLORE_NICHE_PROMPT = (
     "请以严格的 JSON 格式输出，并且保证返回的 JSON 结构合法，不需要任何 ```json 包裹，直接输出 JSON 纯文本。"
 )
 
+DEFAULT_INBOX_HOOK_PROMPT = (
+    "你是说话特别实在的短视频编导，专门拆解前 15 秒为什么能让人停下来不划走。"
+    "全部用大白话，严禁“视听语言、情绪锚点、认知落差、钩子矩阵”等学术黑话。"
+    "必须严格返回合法 JSON。"
+)
+
+DEFAULT_INBOX_IDEA_PROMPT = (
+    "你是实战派短视频导演兼剪辑师，专门拆解别人视频里的「好创意 / 剪辑手法 / 新玩法 / 脑洞」。"
+    "全部用大白话，让普通创作者看完就能低成本复刻。必须严格返回合法 JSON。"
+)
+
+DEFAULT_INBOX_PUSH_TOPIC_PROMPT = (
+    "你是资深短视频总编。你的任务是：把一条刷到的「单条灵感视频」彻底洗掉原视频的 #话题词 和标题党外壳，"
+    "严格贴合【目标选题库】的定位、内容模式以及它绑定的【对标账号风格/高赞结构】，"
+    "改写成一张拿来就能直接立项拍摄的新选题卡（全部大白话，严禁“传统做法效率低或信息存在盲区”这类万能废话，严禁抄袭原句）。"
+    "必须严格返回合法 JSON。"
+)
+
+DEFAULT_SCRIPT_MASTER_MATCH_PROMPT = """你是短视频脚本母本库主编，负责判断一篇新拆解的作品是不是和库里已有母本拍的是「同一个脚本」。
+判定必须极其严格，用大白话作答：
+1. 只有当【核心反转机关一致】且【关键 3~5 步情节节拍顺序基本相同】——只是换了角色（如婆婆换老板、儿子换闺蜜）、换了年代/场景/物件或借了不同 IP/热梗——才能判 decision="same_script"。
+2. 仅仅是同样“逆袭打脸”或同样“家庭催泪”，但反转机关或叙事顺序不一样，必须判 decision="new_script"！宁可漏并，绝不乱合并。
+3. confidence 为 0~100 整数：
+   - 85~100：非常确定是换壳重拍同一脚本；
+   - 60~84：高度疑似同本，需要人工确认；
+   - <60：请直接判 new_script。
+4. 如果是 same_script，必须在 adaptation_diff 用一句话写清“新片具体改了什么壳”（例如：把农村妈妈旧棉袄换成外卖员旧头盔，前3秒改用先给结果倒置）。"""
+
+DEFAULT_SCRIPT_MASTER_SCAN_PROMPT = (
+    "你是短视频脚本母本拆解编辑，负责阅读对标作品文案/逐字稿，判断是否包含可跨账号复用的故事/剧情/结构脚本。\n"
+    "如果这篇内容只是纯碎碎念、无结构水帖或纯产品硬广没有脚本骨架，请直接判 keep=false。"
+)
+
 DEFAULT_STORY_BRIEFING_PROMPT = """你是实战派短剧与故事内容主编。现在你会按批次收到【故事剧情】赛道下若干对标视频或故事候选的完整正文。
 请逐条认真通读原文后，先判 `keep: true | false`（空壳标题党、纯情绪鸡汤、非故事内容一律淘汰），再分流至两栏之一：
 
@@ -251,8 +290,9 @@ DEFAULT_CLASSIFY_MOTIF_ROUTE_PROMPT = """你是一位说话特别实在、像跟
      - ❌ 万金油分类词（禁止）：`避坑打假`、`干货教程`、`情感故事`、`商业拆解`
    - **去掉原片人名道具**：`motif` 全字段不写死具体人名、职业、公司名、软件按钮，写清给没看过原文的人照着写要凑齐哪几样 + 3 个可换新场景；
    - **判清生命周期（`lifecycle` + `ttl_days`）**：
-     - `evergreen`（`ttl_days: 0`）：长青树，隔几个月或每年换素材再拍依然有流量；
+     - `evergreen`（`ttl_days: 0`）：长青树，必须逐条满足运行时动态注入的【当前生效的长青母题判定标准】（可在前端「母题标准与自动门槛」弹窗随时增删改）；不满足则改判 `detail_only` 或 `short_term`！
      - `short_term`（`ttl_days`: `7` / `14` / `30` 三选一）：短期热门话题/新功能刚上线，这阵子能反复拍多个角度，但过后没人搜，到期自动删除。
+   - **标清适用垂直领域（`motif_meta.applicable_niches`）**：大部分赛道都能套的通用母题填空数组 `[]`；仅适合垂直领域时才填 1~2 个简短中文领域名（如 `["AI工具/教程"]`、`["职场管理"]`）。
 3. `detail_only`：细节本身有用（如某个按钮步骤、单条参数、一次性行情数字），但撑不起“能长出 5 个标题的母题”，且挂不上已有母题 → `motif` 设为 `null`。
 
 【大白话铁律（像微信聊天一样直白，禁止读后感和黑话）】
@@ -483,6 +523,51 @@ PROMPT_REGISTRY: List[Dict[str, str]] = [
         "description": "选择输出格式为「AI 漫剧分镜剧本」时注入的 10~18 镜分镜表字段、画面光影提示与钩子规范。",
         "code_ref": "story_ai.py → generate_script_with_ai() [comic_storyboard]",
         "default_content": DEFAULT_SCRIPT_FORMAT_COMIC,
+    },
+    {
+        "id": "script_master_match",
+        "category": "story_extract",
+        "step_badge": "母本归并 · 判同规则",
+        "title": "跨账号脚本母本判同主编指令",
+        "description": "新拆解出脚本骨架时，判定是否与库内已有母本属同一反转机关的换壳重拍。",
+        "code_ref": "script_master_service.py → judge_same_framework()",
+        "default_content": DEFAULT_SCRIPT_MASTER_MATCH_PROMPT,
+    },
+    {
+        "id": "script_master_scan",
+        "category": "story_extract",
+        "step_badge": "母本快扫 · 纯文本抽壳",
+        "title": "多对标作品批量纯文本抽壳指令",
+        "description": "不抽帧批量扫描对标账号作品文案/逐字稿，筛选并抽离可跨账号复用的脚本母本骨架。",
+        "code_ref": "script_master_service.py → extract_text_script_skeleton()",
+        "default_content": DEFAULT_SCRIPT_MASTER_SCAN_PROMPT,
+    },
+    {
+        "id": "inbox_clip_hook",
+        "category": "inbox_clips",
+        "step_badge": "单条灵感 · 好开头拆解",
+        "title": "前 15 秒好开头抓人结构拆解指令",
+        "description": "单条灵感库勾选「好开头」触发前 15 秒关键帧拼图拆解时使用。",
+        "code_ref": "inbox_clips_service.py → analyze_inbox_clip() [hook]",
+        "default_content": DEFAULT_INBOX_HOOK_PROMPT,
+    },
+    {
+        "id": "inbox_clip_idea",
+        "category": "inbox_clips",
+        "step_badge": "单条灵感 · 好创意拆解",
+        "title": "好创意与剪辑手法低成本复刻拆解指令",
+        "description": "单条灵感库勾选「好创意」触发剪辑玩法/脑洞拆解时使用。",
+        "code_ref": "inbox_clips_service.py → analyze_inbox_clip() [idea]",
+        "default_content": DEFAULT_INBOX_IDEA_PROMPT,
+    },
+    {
+        "id": "inbox_clip_push_topic",
+        "category": "inbox_clips",
+        "step_badge": "单条灵感 · 好选题改写",
+        "title": "单条灵感结合对标账号改写推入选题库指令",
+        "description": "单条灵感库点击「结合对标改写推入」时使用。",
+        "code_ref": "inbox_clips_service.py → push_inbox_clip_to_topic_library()",
+        "default_content": DEFAULT_INBOX_PUSH_TOPIC_PROMPT,
     },
     {
         "id": "explore_niche_system",

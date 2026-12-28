@@ -18,7 +18,7 @@
         rel="stylesheet">
 
     <!-- Custom Style Sheet -->
-    <link rel="stylesheet" href="style.css?v=20261224_9">
+    <link rel="stylesheet" href="style.css?v=20261229_1">
 
     <!-- GSAP for Smooth Stagger Animations -->
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.2/dist/gsap.min.js"></script>
@@ -49,6 +49,11 @@
             <div class="sidebar-brand">
                 <span class="eyebrow-text">MONITORING SUITE</span>
                 <h1 class="logo-title">信息源监控看板</h1>
+            </div>
+
+            <div class="sidebar-order-bar" id="sidebar-order-bar">
+                <button type="button" id="btn-sidebar-reorder-toggle" class="btn-text sidebar-order-btn" title="拖拽或上下调整左侧菜单顺序">⇅ 调整排序</button>
+                <button type="button" id="btn-sidebar-reorder-reset" class="btn-text sidebar-order-btn" style="display:none;" title="恢复默认分组与顺序">↺ 恢复默认</button>
             </div>
 
             <nav class="main-nav">
@@ -606,6 +611,7 @@
                     <div id="ss-subview-materials" class="ss-subview">
                         <div class="ss-toolbar-row" style="gap:0.6rem; flex-wrap:wrap;">
                             <button type="button" id="ss-btn-toggle-mat-form" class="btn-primary" style="width:auto; padding:0.45rem 1.05rem;">+ 投喂语料拆母题 / 手工录入</button>
+                            <button type="button" id="ss-btn-motif-rules" class="btn-outline-flat" style="padding:0.42rem 0.9rem;" title="随时增删长青母题判定标准与自动入库门槛">⚙ 母题标准与自动门槛</button>
                             <span class="ss-bench-subhint">把真实新闻、热评、对标故事拆成「1条底层冲突母题 + N条画面/数据细节」，跨题材反复复用</span>
                         </div>
 
@@ -3532,6 +3538,62 @@
         </div>
     </div>
 
+    <!-- 母题判定标准与自动门槛弹窗（置于 body 根节点下） -->
+    <div id="ss-motif-rules-modal" class="ss-modal-backdrop" style="display:none;">
+        <div class="ss-modal-card" style="max-width:720px; width:94%;">
+            <div class="ss-modal-head">
+                <div>
+                    <span class="section-label" style="margin:0;">MOTIF GATE RULES</span>
+                    <h3 class="aside-title" style="margin:0.15rem 0 0 0;">母题判定标准与自动门槛</h3>
+                </div>
+                <button type="button" id="ss-mr-btn-close" class="btn-text" style="font-size:1.15rem; border:none;">✕</button>
+            </div>
+            <div style="margin-top:0.85rem;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.45rem;">
+                    <label class="k-label" style="margin:0;">长青母题硬标准（AI 拆解时逐条核对，保存即生效）</label>
+                    <button type="button" id="ss-mr-btn-add" class="btn-text" style="border:1px solid var(--ink-primary); padding:0.18rem 0.55rem; font-size:0.78rem;">+ 添加一条标准</button>
+                </div>
+                <div id="ss-mr-criteria-list" style="display:flex; flex-direction:column; gap:0.45rem;"></div>
+                <div style="margin-top:0.35rem; font-size:0.76rem; color:var(--ink-tertiary);">全部删空表示不设额外硬门槛，由 AI 按大类规范自行判断。</div>
+
+                <div style="margin-top:1.1rem; padding-top:0.9rem; border-top:1px dashed var(--border-primary);">
+                    <label class="k-label" style="margin-bottom:0.45rem;">以下赛道的 X 海外推文自动入库仅存「实操细节」，不自动建母题</label>
+                    <div id="ss-mr-detail-only-domains" style="display:flex; flex-wrap:wrap; gap:0.55rem 1rem;"></div>
+                </div>
+
+                <div style="margin-top:1.1rem; padding-top:0.9rem; border-top:1px dashed var(--border-primary);">
+                    <label class="k-label" style="margin-bottom:0.45rem;">自动升级进入「两轮母题守门」的爆款门槛（填 0 表示该项不限）</label>
+                    <div class="ss-seed-edit-grid" style="grid-template-columns:1fr 1fr; gap:0.7rem;">
+                        <div class="form-group" style="margin:0;">
+                            <label for="ss-mr-x-bookmarks">X 推文最低收藏数</label>
+                            <input type="number" id="ss-mr-x-bookmarks" min="0" step="10" value="300">
+                        </div>
+                        <div class="form-group" style="margin:0;">
+                            <label for="ss-mr-x-likes">X 推文最低点赞数</label>
+                            <input type="number" id="ss-mr-x-likes" min="0" step="50" value="1500">
+                        </div>
+                        <div class="form-group" style="margin:0;">
+                            <label for="ss-mr-bench-viral">对标作品最低爆款倍率</label>
+                            <input type="number" id="ss-mr-bench-viral" min="0" step="0.1" value="1.5">
+                        </div>
+                        <div class="form-group" style="margin:0;">
+                            <label for="ss-mr-bench-likes">对标作品最低点赞数</label>
+                            <input type="number" id="ss-mr-bench-likes" min="0" step="1000" value="50000">
+                        </div>
+                    </div>
+                </div>
+
+                <div style="margin-top:1.15rem; display:flex; justify-content:space-between; align-items:center; gap:0.6rem;">
+                    <button type="button" id="ss-mr-btn-reset" class="btn-text" style="color:var(--ink-tertiary);">↺ 恢复默认</button>
+                    <div style="display:flex; gap:0.55rem;">
+                        <button type="button" id="ss-mr-btn-cancel" class="btn-outline-flat" style="padding:0.4rem 0.9rem;">取消</button>
+                        <button type="button" id="ss-mr-btn-save" class="btn-primary" style="width:auto; padding:0.42rem 1.25rem;">保存并生效</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- 拉片报告弹窗（4 视图） -->
     <div id="ss-forensic-modal" class="ss-modal-backdrop" style="display:none;">
         <div class="ss-modal-card ss-forensic-modal-card">
@@ -3708,13 +3770,13 @@
     <script src="modules/my_accounts.js?v=20261224_8"></script>
     <script src="modules/task_logs.js?v=20261126_2"></script>
     <script src="modules/note_works.js?v=20261224_9"></script>
-    <script src="modules/story_studio.js?v=20261228_2"></script>
+    <script src="modules/story_studio.js?v=20261229_2"></script>
     <script src="modules/prompts_ui.js?v=20261201_1"></script>
     <script src="modules/x_lists.js?v=20261209_3"></script>
     <script src="modules/recommendations.js?v=20261218_1"></script>
     <script src="modules/api_docs.js?v=20261217_1"></script>
     <script src="modules/inbox_clips.js?v=20261228_2"></script>
-    <script src="app.js?v=20261224_11"></script>
+    <script src="app.js?v=20261229_1"></script>
 </body>
 
 </html>

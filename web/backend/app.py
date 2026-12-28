@@ -113,11 +113,6 @@ app.include_router(prompts_router)
 app.include_router(inbox_clips_router)
 app.include_router(x_lists_router)
 app.include_router(recommendations_router)
-start_spider_update_monitor()
-start_my_accounts_monitor()
-start_trending_sync_monitor()
-start_x_list_sync_monitor()
-start_recommendations_monitor()
 
 # 支持跨域访问 (CORS)
 app.add_middleware(
@@ -954,6 +949,12 @@ def startup_event():
         ensure_story_studio_seeded()
     except Exception as se:
         print(f"[StoryStudio] seed skipped: {se}")
+    # 8. 在真正提供服务的 worker 进程内启动周期性后台监控（避免 uvicorn reloader 父进程重复启动）
+    start_spider_update_monitor()
+    start_my_accounts_monitor()
+    start_trending_sync_monitor()
+    start_x_list_sync_monitor()
+    start_recommendations_monitor()
 
 
 class KnowledgeCreate(BaseModel):
@@ -5907,10 +5908,40 @@ else:
     print(f"[FastAPI] Warning: Frontend directory '{FRONTEND_DIR}' does not exist yet. Please create it.")
 
 
+class SidebarOrderUpdate(BaseModel):
+    order: List[str] = []
+
+
+@app.get("/api/ui/sidebar-order")
+def get_sidebar_order_endpoint():
+    """读取用户自定义的左侧导航栏顺序（空数组表示默认分组顺序）。"""
+    cfg = load_settings()
+    raw = cfg.get("sidebar_nav_order")
+    order = [str(x).strip() for x in raw if str(x).strip()] if isinstance(raw, list) else []
+    return {"status": "success", "order": order}
+
+
+@app.put("/api/ui/sidebar-order")
+def update_sidebar_order_endpoint(body: SidebarOrderUpdate):
+    """保存或重置用户自定义的左侧导航栏顺序（通过 save_settings 增量原子合并）。"""
+    seen = set()
+    clean_order: List[str] = []
+    for item in body.order or []:
+        tok = str(item or "").strip()
+        if tok and tok not in seen:
+            seen.add(tok)
+            clean_order.append(tok)
+    save_settings({"sidebar_nav_order": clean_order})
+    return {"status": "success", "order": clean_order}
+
+
 if __name__ == "__main__":
     import uvicorn
-    # 支持从环境变量读取 HOST 和 PORT，方便 Docker 部署时绑定 0.0.0.0
+    # 支持从环境变量读取 HOST、PORT 和 UVICORN_RELOAD（Docker 生产环境默认关闭 reload，避免双进程）
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", 8000))
-    # 端口绑定，同时监控 web 和 scripts 目录，确保修改 biji_browser.py 能自动热重载生效
-    uvicorn.run("app:app", host=host, port=port, reload=True, reload_dirs=["web", "scripts"])
+    reload_enabled = os.environ.get("UVICORN_RELOAD", "true").strip().lower() not in ("0", "false", "no", "off")
+    if reload_enabled:
+        uvicorn.run("app:app", host=host, port=port, reload=True, reload_dirs=["web", "scripts"])
+    else:
+        uvicorn.run("app:app", host=host, port=port, reload=False)

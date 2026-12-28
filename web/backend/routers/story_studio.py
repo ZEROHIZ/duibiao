@@ -24,6 +24,12 @@ from pydantic import BaseModel
 
 try:
     from web.backend.database import get_db_connection, init_db
+    from web.backend.services.motif_rules_store import (
+        DEFAULT_MOTIF_RULES,
+        get_motif_rules,
+        reset_motif_rules,
+        save_motif_rules,
+    )
     from web.backend.services.script_master_service import (
         backfill_existing_framework_variants,
         compute_framework_stats_map,
@@ -66,6 +72,12 @@ try:
     )
 except ImportError:
     from database import get_db_connection, init_db
+    from services.motif_rules_store import (
+        DEFAULT_MOTIF_RULES,
+        get_motif_rules,
+        reset_motif_rules,
+        save_motif_rules,
+    )
     from services.script_master_service import (
         backfill_existing_framework_variants,
         compute_framework_stats_map,
@@ -209,13 +221,39 @@ def _normalize_asset_kind(raw: Any) -> str:
     return "seed"
 
 
-def _normalize_motif_meta(raw: Any) -> Dict[str, str]:
+def _normalize_applicable_niches(raw: Any) -> List[str]:
+    stopwords = {
+        str(x).strip().lower()
+        for x in (get_motif_rules().get("universal_niche_stopwords") or [])
+        if str(x).strip()
+    }
+    if isinstance(raw, list):
+        parts = [str(x).strip() for x in raw]
+    elif isinstance(raw, str):
+        parts = [x.strip() for x in re.split(r"[,，、;|/\n\s]+", raw) if x.strip()]
+    else:
+        parts = []
+    out: List[str] = []
+    seen = set()
+    for p in parts:
+        clean = p.lstrip("#").strip()
+        if not clean or clean.lower() in stopwords or clean in seen:
+            continue
+        seen.add(clean)
+        out.append(clean[:16])
+        if len(out) >= 3:
+            break
+    return out
+
+
+def _normalize_motif_meta(raw: Any) -> Dict[str, Any]:
     src = raw if isinstance(raw, dict) else {}
     return {
         "core_theme": str(src.get("core_theme") or "").strip(),
         "side_a": str(src.get("side_a") or "").strip(),
         "side_b": str(src.get("side_b") or "").strip(),
         "engine": str(src.get("engine") or "").strip(),
+        "applicable_niches": _normalize_applicable_niches(src.get("applicable_niches")),
     }
 
 
@@ -478,6 +516,7 @@ def _serialize_material(row) -> Dict[str, Any]:
         "motif_title": "",
         "linked_details_count": 0,
         "core_theme": motif_meta.get("core_theme", ""),
+        "applicable_niches": motif_meta.get("applicable_niches", []),
         "motif_meta": motif_meta,
         "lifecycle": lc,
         "ttl_days": ttl,
@@ -729,6 +768,36 @@ def get_story_studio_engines(refresh: bool = Query(False)):
     cfg = _load_cfg()
     data = list_available_engines(cfg, force_refresh=refresh)
     return {"status": "success", "data": data}
+
+
+class MotifRulesUpdateBody(BaseModel):
+    evergreen_criteria: Optional[List[str]] = None
+    auto_detail_only_x_domains: Optional[List[str]] = None
+    auto_x_motif_min_bookmarks: Optional[int] = None
+    auto_x_motif_min_likes: Optional[int] = None
+    auto_bench_motif_min_viral: Optional[float] = None
+    auto_bench_motif_min_likes: Optional[int] = None
+    universal_niche_stopwords: Optional[List[str]] = None
+
+
+@router.get("/api/story-studio/motif-rules")
+def get_story_studio_motif_rules():
+    """读取当前生效的「长青母题判定标准与自动门槛」配置及默认值。"""
+    return {"status": "success", "data": get_motif_rules(), "defaults": DEFAULT_MOTIF_RULES}
+
+
+@router.put("/api/story-studio/motif-rules")
+def update_story_studio_motif_rules(body: MotifRulesUpdateBody):
+    """更新「长青母题判定标准与自动门槛」配置（原子写入 data/config.json，即时生效）。"""
+    payload = body.model_dump(exclude_none=True)
+    saved = save_motif_rules(payload)
+    return {"status": "success", "data": saved}
+
+
+@router.post("/api/story-studio/motif-rules/reset")
+def reset_story_studio_motif_rules():
+    """恢复「长青母题判定标准与自动门槛」为系统默认值。"""
+    return {"status": "success", "data": reset_motif_rules()}
 
 
 @router.get("/api/story-studio/domains")

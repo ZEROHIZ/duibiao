@@ -18,6 +18,11 @@ import sqlite3
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
+    from web.backend.services.prompt_store import (
+        DEFAULT_SCRIPT_MASTER_MATCH_PROMPT,
+        DEFAULT_SCRIPT_MASTER_SCAN_PROMPT,
+        get_prompt,
+    )
     from web.backend.services.story_ai import (
         PLAIN_SPEECH_FRAMEWORK_RULES,
         _build_domain_classification_hint,
@@ -30,6 +35,11 @@ try:
     )
     from web.backend.services.studio_taxonomy import list_domains
 except ImportError:
+    from services.prompt_store import (
+        DEFAULT_SCRIPT_MASTER_MATCH_PROMPT,
+        DEFAULT_SCRIPT_MASTER_SCAN_PROMPT,
+        get_prompt,
+    )
     from services.story_ai import (
         PLAIN_SPEECH_FRAMEWORK_RULES,
         _build_domain_classification_hint,
@@ -342,15 +352,7 @@ def _judge_same_script_with_llm(
     model_override: Optional[str] = None,
 ) -> Dict[str, Any]:
     """用 LLM 严判新片与候选母本是否属于「同一个可复用脚本母本」。"""
-    sys_prompt = """你是短视频脚本母本库主编，负责判断一篇新拆解的作品是不是和库里已有母本拍的是「同一个脚本」。
-判定必须极其严格，用大白话作答：
-1. 只有当【核心反转机关一致】且【关键 3~5 步情节节拍顺序基本相同】——只是换了角色（如婆婆换老板、儿子换闺蜜）、换了年代/场景/物件或借了不同 IP/热梗——才能判 decision="same_script"。
-2. 仅仅是同样“逆袭打脸”或同样“家庭催泪”，但反转机关或叙事顺序不一样，必须判 decision="new_script"！宁可漏并，绝不乱合并。
-3. confidence 为 0~100 整数：
-   - 85~100：非常确定是换壳重拍同一脚本；
-   - 60~84：高度疑似同本，需要人工确认；
-   - <60：请直接判 new_script。
-4. 如果是 same_script，必须在 adaptation_diff 用一句话写清“新片具体改了什么壳”（例如：把农村妈妈旧棉袄换成外卖员旧头盔，前3秒改用先给结果倒置）。"""
+    sys_prompt = get_prompt("script_master_match", DEFAULT_SCRIPT_MASTER_MATCH_PROMPT)
 
     new_view = {
         "title": new_skeleton.get("title") or "",
@@ -665,9 +667,7 @@ def extract_lightweight_script_skeleton(
     body_txt = "\n".join(x for x in [f"标题：{title}", f"AI摘要：{summary[:900]}" if summary else "", f"文案/逐字稿：{desc[:2200]}" if desc else ""] if x)
 
     dom_hint = _build_domain_classification_hint(available_domains, domain_override)
-    sys_prompt = f"""你是短视频脚本母本拆解编辑，负责阅读对标作品文案/逐字稿，判断是否包含可跨账号复用的故事/剧情/结构脚本。
-{PLAIN_SPEECH_FRAMEWORK_RULES}
-如果这篇内容只是纯碎碎念、无结构水帖或纯产品硬广没有脚本骨架，请直接判 keep=false。"""
+    sys_prompt = f"{get_prompt('script_master_scan', DEFAULT_SCRIPT_MASTER_SCAN_PROMPT)}\n{PLAIN_SPEECH_FRAMEWORK_RULES}"
 
     user_prompt = f"""{dom_hint}
 

@@ -23,11 +23,13 @@ from urllib.parse import quote, urlparse
 
 try:
     from web.backend.database import get_db_connection, init_db
+    from web.backend.services.motif_rules_store import get_motif_rules
     from web.backend.services.story_ai import organize_material_with_ai, resolve_engine
     from web.backend.services.studio_taxonomy import list_domains, resolve_domain_pack, resolve_domain_track
     from web.backend.services.task_logger import create_task_run, finish_task_run
 except ImportError:
     from database import get_db_connection, init_db
+    from services.motif_rules_store import get_motif_rules
     from services.story_ai import organize_material_with_ai, resolve_engine
     from services.studio_taxonomy import list_domains, resolve_domain_pack, resolve_domain_track
     from services.task_logger import create_task_run, finish_task_run
@@ -1517,20 +1519,26 @@ def _get_item_raw_text_for_split(conn: sqlite3.Connection, item_type: str, item_
     raise ValueError(f"不支持的条目类型: {item_type}")
 
 
-def _is_viral_enough_for_motif(item: Dict[str, Any]) -> bool:
-    """判断一条推荐内容是否属于“已经大爆过、值得提炼常青/短期母题”的高信号内容。"""
+def _is_viral_enough_for_motif(item: Dict[str, Any], rules: Optional[Dict[str, Any]] = None) -> bool:
+    """按前端可配置的爆款门槛，判断一条推荐内容是否值得进入两轮母题守门。"""
+    active = rules if isinstance(rules, dict) else get_motif_rules()
     st = str(item.get("source_type") or "").strip().lower()
     m = item.get("metrics") or {}
     likes = int(m.get("likes") or 0)
     if st == "x":
         bookmarks = int(m.get("bookmarks") or 0)
-        b_ratio = float(m.get("bookmark_ratio") or 0.0)
-        reasons_str = " ".join(str(x) for x in (item.get("reasons") or [])).lower()
-        has_hot_sig = any(k in reasons_str for k in ("dark_horse", "both", "gem", "viral", "high_signal", "hot"))
-        return bool(bookmarks >= 100 or likes >= 500 or b_ratio >= 0.025 or has_hot_sig)
+        min_bm = int(active.get("auto_x_motif_min_bookmarks") or 0)
+        min_lk = int(active.get("auto_x_motif_min_likes") or 0)
+        if min_bm <= 0 and min_lk <= 0:
+            return True
+        return bool((min_bm > 0 and bookmarks >= min_bm) or (min_lk > 0 and likes >= min_lk))
     if st == "benchmark":
         viral_mult = float(m.get("viral_multiple") or 0.0)
-        return bool(viral_mult >= 1.5 or likes >= 50000)
+        min_vm = float(active.get("auto_bench_motif_min_viral") or 0.0)
+        min_lk = int(active.get("auto_bench_motif_min_likes") or 0)
+        if min_vm <= 0 and min_lk <= 0:
+            return True
+        return bool((min_vm > 0 and viral_mult >= min_vm) or (min_lk > 0 and likes >= min_lk))
     return False
 
 
@@ -1588,54 +1596,89 @@ def ingest_recommendation_item(
             conn.close()
         return {"status": "success", "mode": "video_extract", "job_id": res["job_id"], "engine": res["engine"]}
 
-    # X 推文幂等防重（保留）：同一条推文若已入库直接跳过，不再重复调 LLM；
-    # 但不再一刀切硬锁 detail_only，让大爆推文与手动拆解可进入两轮母题守门（判长青/短期7-14-30天+反双胞胎）。
-    if t == "x":
-        conn_chk = get_db_connection()
-        try:
-            x_row = conn_chk.execute(
-                "SELECT status, COALESCE(material_id, 0) AS material_id FROM x_tweets WHERE tweet_id = ?",
+    # DB 级来源幂等防重 + X 推文原子占位（防止并发/重启重复拆出双胞胎母题）
+    marker_tag = f"#NOTE-{iid}" if t in ("note", "benchmark") else (f"#TREND-{iid}" if t in ("trend", "trending") else f"#X-{iid}")
+    claimed_x = False
+    conn_chk = get_db_connection()
+    try:
+        dup_mat = conn_chk.execute(
+            "SELECT id FROM story_materials WHERE source_info LIKE ? LIMIT 1",
+            (f"%({marker_tag})%",),
+        ).fetchone()
+        if dup_mat:
+            return {
+                "status": "skipped",
+                "mode": act,
+                "decision": "skip",
+                "skip_reason": f"该来源 ({marker_tag}) 已入库，跳过重复拆解",
+                "motif": None,
+                "details": [],
+                "details_count": 0,
+            }
+        if t == "x":
+            cur_claim = conn_chk.execute(
+                """
+                UPDATE x_tweets
+                SET status = 'processing'
+                WHERE tweet_id = ?
+                  AND COALESCE(status, '') NOT IN ('used', 'processing')
+                  AND COALESCE(material_id, 0) = 0
+                """,
                 (iid,),
-            ).fetchone()
-            if x_row and (str(x_row["status"] or "") == "used" or int(x_row["material_id"] or 0) > 0):
+            )
+            conn_chk.commit()
+            if cur_claim.rowcount == 0:
                 return {
                     "status": "skipped",
                     "mode": "detail_only",
                     "decision": "skip",
-                    "skip_reason": "该 X 推文已入库，自动跳过避免重复添加",
+                    "skip_reason": "该 X 推文已入库或正在拆解中，自动跳过避免重复添加",
                     "motif": None,
                     "details": [],
                     "details_count": 0,
                 }
-        finally:
-            conn_chk.close()
-
-    # 纯文本拆解：detail_only（轻量存步骤/数字/金句弹药）或 text_split（两轮守门+常青/短期母题提炼）
-    app_cfg = _load_app_cfg()
-    resolved_eng = resolve_engine(engine or "auto", app_cfg)
-    conn = get_db_connection()
-    try:
-        raw_text, source_prefix, inferred_dom, meta = _get_item_raw_text_for_split(conn, t, iid)
-        target_dom = (inferred_dom or "story") if (not domain or domain in ("auto", "all")) else domain
-        dom_pack = resolve_domain_pack(conn, target_dom)
-        existing_motifs = [] if act == "detail_only" else list_existing_motifs_brief(conn, limit=60)
-        avail_domains = list_domains(conn)
-        rec_cfg = get_rec_config(conn)
-        allowed_doms = rec_cfg.get("focus_domains") if enforce_focus_domains else None
+            claimed_x = True
     finally:
-        conn.close()
+        conn_chk.close()
 
-    organized = organize_material_with_ai(
-        raw_text,
-        resolved_eng,
-        app_cfg,
-        model_override=model or None,
-        domain_pack=dom_pack,
-        mode="detail_only" if act == "detail_only" else "split_motif_details",
-        existing_motifs=existing_motifs,
-        available_domains=avail_domains,
-        allowed_domains=allowed_doms,
-    )
+    try:
+        # 纯文本拆解：detail_only（轻量存步骤/数字/金句弹药）或 text_split（两轮守门+常青/短期母题提炼）
+        app_cfg = _load_app_cfg()
+        resolved_eng = resolve_engine(engine or "auto", app_cfg)
+        conn = get_db_connection()
+        try:
+            raw_text, source_prefix, inferred_dom, meta = _get_item_raw_text_for_split(conn, t, iid)
+            target_dom = (inferred_dom or "story") if (not domain or domain in ("auto", "all")) else domain
+            dom_pack = resolve_domain_pack(conn, target_dom)
+            existing_motifs = [] if act == "detail_only" else list_existing_motifs_brief(conn, limit=60)
+            avail_domains = list_domains(conn)
+            rec_cfg = get_rec_config(conn)
+            allowed_doms = rec_cfg.get("focus_domains") if enforce_focus_domains else None
+        finally:
+            conn.close()
+
+        organized = organize_material_with_ai(
+            raw_text,
+            resolved_eng,
+            app_cfg,
+            model_override=model or None,
+            domain_pack=dom_pack,
+            mode="detail_only" if act == "detail_only" else "split_motif_details",
+            existing_motifs=existing_motifs,
+            available_domains=avail_domains,
+            allowed_domains=allowed_doms,
+        )
+    except Exception:
+        if claimed_x:
+            conn_rb = get_db_connection()
+            try:
+                conn_rb.execute("UPDATE x_tweets SET status = 'new' WHERE tweet_id = ? AND status = 'processing'", (iid,))
+                conn_rb.commit()
+            except Exception:
+                pass
+            finally:
+                conn_rb.close()
+        raise
 
     decision = str(organized.get("decision") or "new_motif").strip().lower()
     skip_reason = str(organized.get("skip_reason") or "").strip()
@@ -1724,6 +1767,12 @@ def run_auto_ingest_cycle(force_text: bool = False, force_video: bool = False) -
             except Exception:
                 pass
             cfg = get_rec_config(conn)
+            motif_rules = get_motif_rules()
+            detail_only_x_doms = {
+                str(d).strip().lower()
+                for d in (motif_rules.get("auto_detail_only_x_domains") or [])
+                if str(d).strip()
+            }
             dcs = cfg.get("domain_configs") if isinstance(cfg.get("domain_configs"), dict) else {}
             domains_list = list_domains(conn, include_disabled=False)
             seen_intel_keys = set()
@@ -1753,9 +1802,14 @@ def run_auto_ingest_cycle(force_text: bool = False, force_video: bool = False) -
                         # 故事轨依然跳过 X 资讯，避免 AI 推文混入情感故事库
                         if dom_track == "story" and st_low == "x":
                             continue
-                        # 只有“大爆过”的内容才送进两轮母题守门（自动判长青/短期7-14-30天+反双胞胎）；其余轻量只存细节
-                        is_viral = _is_viral_enough_for_motif(it)
-                        ingest_act = "text_split" if (dom_track == "story" or is_viral) else "detail_only"
+                        # 自动模式：按前端「母题标准与自动门槛」配置的赛道与数值动态决定是否进入两轮母题守门
+                        is_viral = _is_viral_enough_for_motif(it, rules=motif_rules)
+                        if st_low == "x" and dom_id.lower() in detail_only_x_doms:
+                            ingest_act = "detail_only"
+                        elif dom_track == "story" or is_viral:
+                            ingest_act = "text_split"
+                        else:
+                            ingest_act = "detail_only"
                         it_copy = dict(it)
                         it_copy["_target_domain"] = dom_id
                         it_copy["_ingest_action"] = ingest_act

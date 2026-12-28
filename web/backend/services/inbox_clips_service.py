@@ -20,6 +20,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from web.backend.database import get_db_connection, init_db
+    from web.backend.services.prompt_store import (
+        DEFAULT_INBOX_HOOK_PROMPT,
+        DEFAULT_INBOX_IDEA_PROMPT,
+        DEFAULT_INBOX_PUSH_TOPIC_PROMPT,
+        get_prompt,
+    )
     from web.backend.services.story_ai import (
         _extract_json_block,
         _run_llm,
@@ -39,6 +45,12 @@ try:
     )
 except ImportError:
     from database import get_db_connection, init_db
+    from services.prompt_store import (
+        DEFAULT_INBOX_HOOK_PROMPT,
+        DEFAULT_INBOX_IDEA_PROMPT,
+        DEFAULT_INBOX_PUSH_TOPIC_PROMPT,
+        get_prompt,
+    )
     from services.story_ai import (
         _extract_json_block,
         _run_llm,
@@ -766,11 +778,7 @@ def analyze_inbox_clip(
             progress_cb("正在调用 AI 拆解...", 68)
 
         if target_mode == "hook":
-            sys_prompt = (
-                "你是说话特别实在的短视频编导，专门拆解前 15 秒为什么能让人停下来不划走。"
-                "全部用大白话，严禁“视听语言、情绪锚点、认知落差、钩子矩阵”等学术黑话。"
-                "必须严格返回合法 JSON。"
-            )
+            sys_prompt = get_prompt("inbox_clip_hook", DEFAULT_INBOX_HOOK_PROMPT)
             user_prompt = f"""请仔细看这几张前 15 秒的关键帧拼图（每秒 1 帧，6 格一张）并结合文案，拆解这个开头为什么抓人：
 标题：{title_str}
 作者备注：{user_note_str or '无'}
@@ -789,10 +797,7 @@ def analyze_inbox_clip(
   ]
 }}"""
         else:
-            sys_prompt = (
-                "你是实战派短视频导演兼剪辑师，专门拆解别人视频里的「好创意 / 剪辑手法 / 新玩法 / 脑洞」。"
-                "全部用大白话，让普通创作者看完就能低成本复刻。必须严格返回合法 JSON。"
-            )
+            sys_prompt = get_prompt("inbox_clip_idea", DEFAULT_INBOX_IDEA_PROMPT)
             user_prompt = f"""请仔细看这批关键帧拼图并结合文案，拆解这条视频最值钱的创意与剪辑玩法：
 标题：{title_str}
 作者备注：{user_note_str or '无'}
@@ -1300,12 +1305,7 @@ def push_inbox_clip_to_topic_library(
     )
 
     try:
-        sys_prompt = (
-            "你是资深短视频总编。你的任务是：把一条刷到的「单条灵感视频」彻底洗掉原视频的 #话题词 和标题党外壳，"
-            "严格贴合【目标选题库】的定位、内容模式以及它绑定的【对标账号风格/高赞结构】，"
-            "改写成一张拿来就能直接立项拍摄的新选题卡（全部大白话，严禁“传统做法效率低或信息存在盲区”这类万能废话，严禁抄袭原句）。"
-            "必须严格返回合法 JSON。"
-        )
+        sys_prompt = get_prompt("inbox_clip_push_topic", DEFAULT_INBOX_PUSH_TOPIC_PROMPT)
         user_prompt = f"""【目标选题库】
 - 库名称：{acc_name}
 - 赛道/分类：{acc.get('category') or '通用'}
