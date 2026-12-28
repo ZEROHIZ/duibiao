@@ -317,6 +317,140 @@ def cleanup_expired_motifs(conn) -> int:
     return len(exp_ids)
 
 
+def _attach_material_source_links(conn, items: List[Dict[str, Any]]) -> None:
+    """批量解析 story_materials.source_info 中的来源编号与 URL，挂上可点击跳转字段。"""
+    if not items:
+        return
+
+    x_ids = set()
+    note_ids = set()
+    fw_ids = set()
+    trend_ids = set()
+    parsed_meta: List[Tuple[str, str, str, str, str]] = []
+
+    for it in items:
+        src = str(it.get("source_info") or "").strip()
+        it["source_url"] = ""
+        it["source_framework_id"] = 0
+        it["source_link_label"] = ""
+
+        m_url = re.search(r"https?://[^\s)\"'<>]+", src)
+        emb_url = m_url.group(0).rstrip(".,;，。；") if m_url else ""
+        m_x = re.search(r"#X-([A-Za-z0-9_-]+)", src)
+        m_note = re.search(r"#NOTE-([A-Za-z0-9_-]+)", src)
+        m_fw = re.search(r"#FW-(\d+)", src)
+        m_trend = re.search(r"#TREND-(\d+)", src)
+
+        x_id = m_x.group(1) if m_x else ""
+        n_id = m_note.group(1) if m_note else ""
+        f_id = m_fw.group(1) if m_fw else ""
+        t_id = m_trend.group(1) if m_trend else ""
+
+        if x_id:
+            x_ids.add(x_id)
+        if n_id:
+            note_ids.add(n_id)
+        if f_id:
+            fw_ids.add(int(f_id))
+        if t_id:
+            trend_ids.add(int(t_id))
+        parsed_meta.append((emb_url, x_id, n_id, f_id, t_id))
+
+    x_url_map: Dict[str, str] = {}
+    if x_ids:
+        try:
+            ph = ",".join("?" for _ in x_ids)
+            for r in conn.execute(f"SELECT tweet_id, url FROM x_tweets WHERE tweet_id IN ({ph})", list(x_ids)).fetchall():
+                if r["url"]:
+                    x_url_map[str(r["tweet_id"])] = str(r["url"]).strip()
+        except Exception:
+            pass
+
+    fw_info_map: Dict[int, Tuple[str, str]] = {}
+    if fw_ids:
+        try:
+            ph = ",".join("?" for _ in fw_ids)
+            for r in conn.execute(
+                f"SELECT id, source_url, source_note_id FROM story_frameworks WHERE id IN ({ph})",
+                list(fw_ids),
+            ).fetchall():
+                s_url = str(r["source_url"] or "").strip()
+                s_nid = str(r["source_note_id"] or "").strip()
+                fw_info_map[int(r["id"])] = (s_url, s_nid)
+                if not s_url and s_nid:
+                    note_ids.add(s_nid)
+        except Exception:
+            pass
+
+    note_url_map: Dict[str, str] = {}
+    if note_ids:
+        try:
+            ph = ",".join("?" for _ in note_ids)
+            for r in conn.execute(
+                f"SELECT id, original_video_url FROM blogger_notes WHERE id IN ({ph})",
+                list(note_ids),
+            ).fetchall():
+                if r["original_video_url"]:
+                    note_url_map[str(r["id"])] = str(r["original_video_url"]).strip()
+        except Exception:
+            pass
+
+    trend_url_map: Dict[int, str] = {}
+    if trend_ids:
+        try:
+            ph = ",".join("?" for _ in trend_ids)
+            for r in conn.execute(f"SELECT id, url FROM trending_topics WHERE id IN ({ph})", list(trend_ids)).fetchall():
+                if r["url"]:
+                    trend_url_map[int(r["id"])] = str(r["url"]).strip()
+        except Exception:
+            pass
+
+    for it, (emb_url, x_id, n_id, f_id, t_id) in zip(items, parsed_meta):
+        resolved_url = ""
+        label = ""
+
+        if f_id:
+            fw_int = int(f_id)
+            it["source_framework_id"] = fw_int
+            s_url, s_nid = fw_info_map.get(fw_int, ("", ""))
+            if s_url:
+                resolved_url = s_url
+                label = "原视频 ↗"
+            elif s_nid:
+                resolved_url = note_url_map.get(s_nid) or (
+                    f"https://www.douyin.com/video/{s_nid}" if s_nid.isdigit() else ""
+                )
+                if resolved_url:
+                    label = "原视频 ↗"
+
+        if not resolved_url and x_id:
+            resolved_url = x_url_map.get(x_id) or emb_url or f"https://x.com/i/web/status/{x_id}"
+            label = "原推文 ↗"
+        elif not resolved_url and n_id:
+            resolved_url = note_url_map.get(n_id) or emb_url or (
+                f"https://www.douyin.com/video/{n_id}" if n_id.isdigit() else ""
+            )
+            if resolved_url:
+                label = "原视频 ↗"
+        elif not resolved_url and t_id:
+            resolved_url = trend_url_map.get(int(t_id)) or emb_url
+            if resolved_url:
+                label = "原文章 ↗"
+
+        if not resolved_url and emb_url:
+            resolved_url = emb_url
+            low = emb_url.lower()
+            if "x.com/" in low or "twitter.com/" in low:
+                label = "原推文 ↗"
+            elif "douyin.com/" in low or "bilibili.com/" in low:
+                label = "原视频 ↗"
+            else:
+                label = "原文 ↗"
+
+        it["source_url"] = resolved_url
+        it["source_link_label"] = label
+
+
 def _serialize_material(row) -> Dict[str, Any]:
     d = dict(row)
     mtype = d.get("material_type") or "story_seed"
@@ -2342,6 +2476,7 @@ def list_materials(
         cleanup_expired_motifs(conn)
         rows = conn.execute("SELECT * FROM story_materials ORDER BY updated_at DESC, id DESC").fetchall()
         all_items = [_serialize_material(r) for r in rows]
+        _attach_material_source_links(conn, all_items)
 
         # 单趟汇总母题标题与挂载细节计数，避免 N+1 查询
         title_map = {it["id"]: it["title"] for it in all_items}
@@ -2456,7 +2591,9 @@ def create_material(body: MaterialSaveBody):
     try:
         mat_id = _insert_material_row(conn, body.model_dump())
         row = conn.execute("SELECT * FROM story_materials WHERE id = ?", (mat_id,)).fetchone()
-        return {"status": "success", "data": _serialize_material(row)}
+        ser = _serialize_material(row)
+        _attach_material_source_links(conn, [ser])
+        return {"status": "success", "data": ser}
     finally:
         conn.close()
 
@@ -2662,7 +2799,7 @@ def create_material_from_note(body: MaterialFromNoteBody):
         full_text = desc_text or title
 
     blogger_name = (note.get("blogger_name") or "").strip()
-    source_info = f"对标作品 · {blogger_name}" if blogger_name else f"对标作品 #{note['id']}"
+    source_info = f"对标作品 · {blogger_name} (#NOTE-{note['id']})" if blogger_name else f"对标作品 (#NOTE-{note['id']})"
     mode_norm = (body.mode or "seed").strip().lower()
 
     if body.ai_extract and mode_norm == "split_motif_details":
@@ -2826,7 +2963,9 @@ def extract_material_elements(mat_id: int, body: MaterialExtractElementsBody):
         )
         conn.commit()
         updated_row = conn.execute("SELECT * FROM story_materials WHERE id = ?", (mat_id,)).fetchone()
-        return {"status": "success", "data": _serialize_material(updated_row)}
+        ser = _serialize_material(updated_row)
+        _attach_material_source_links(conn, [ser])
+        return {"status": "success", "data": ser}
     finally:
         conn.close()
 
@@ -2885,7 +3024,9 @@ def update_material(mat_id: int, body: MaterialSaveBody):
         )
         conn.commit()
         row = conn.execute("SELECT * FROM story_materials WHERE id = ?", (mat_id,)).fetchone()
-        return {"status": "success", "data": _serialize_material(row)}
+        ser = _serialize_material(row)
+        _attach_material_source_links(conn, [ser])
+        return {"status": "success", "data": ser}
     finally:
         conn.close()
 

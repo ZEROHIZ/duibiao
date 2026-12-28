@@ -2276,8 +2276,28 @@
 
     function _formatMatSourceShort(rawSource) {
         return String(rawSource || "手工录入")
+            .replace(/\s*\|\s*https?:\/\/\S+/gi, "")
             .replace(/\s*·\s*(母题拆解|细节拆解)\s*$/g, "")
             .trim() || "手工录入";
+    }
+
+    function _renderMatSourceHtml(mat, compact = false) {
+        const label = _esc(_formatMatSourceShort(mat?.source_info));
+        const srcUrl = String(mat?.source_url || "").trim();
+        const linkLabel = _esc(mat?.source_link_label || "原文 ↗");
+        const fwId = Number(mat?.source_framework_id || 0);
+        const parts = [`<span>${label}</span>`];
+        if (srcUrl) {
+            parts.push(
+                `<a href="${_esc(srcUrl)}" target="_blank" rel="noopener noreferrer" class="ss-source-jump-link" onclick="event.stopPropagation()" style="margin-left:${compact ? "0.3rem" : "0.45rem"};color:var(--accent-primary);text-decoration:underline;font-weight:600;white-space:nowrap;">${linkLabel}</a>`
+            );
+        }
+        if (fwId > 0) {
+            parts.push(
+                `<button type="button" class="btn-text ss-btn-jump-fw-inline" data-jump-fw-id="${fwId}" onclick="event.stopPropagation()" style="margin-left:${compact ? "0.3rem" : "0.4rem"};padding:0;font-size:${compact ? "0.74rem" : "0.8rem"};color:var(--accent-primary);white-space:nowrap;">${compact ? `#FW-${fwId}` : `🎬 拉片报告 #FW-${fwId}`}</button>`
+            );
+        }
+        return parts.join("");
     }
 
     function _formatMatTimeShort(rawTs) {
@@ -2472,7 +2492,7 @@
                             ${coreLine ? `<div class="ss-mat-row-sub">${_esc(coreLine)}</div>` : ""}
                         </td>
                         <td class="ss-mat-col-rel" onclick="event.stopPropagation()">${relHtml}</td>
-                        <td class="ss-mat-col-src">${_esc(srcShort)}</td>
+                        <td class="ss-mat-col-src" onclick="event.stopPropagation()">${_renderMatSourceHtml(m, true)}</td>
                         <td class="ss-mat-col-time" title="${_esc(m.created_at || "")}">${_esc(timeShort)}</td>
                         <td class="ss-mat-col-ops" onclick="event.stopPropagation()">
                             <button type="button" class="btn-text ss-btn-go-fusion-row" data-mat-id="${m.id}" data-kind="${_esc(kind)}">去融合</button>
@@ -2504,6 +2524,14 @@
             row.addEventListener("click", () => {
                 const id = Number(row.getAttribute("data-open-mat-id"));
                 openMaterialDetail(id);
+            });
+        });
+
+        container.querySelectorAll(".ss-btn-jump-fw-inline").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                const fwId = Number(btn.getAttribute("data-jump-fw-id") || 0);
+                if (fwId > 0) jumpToFrameworkDetail(fwId);
             });
         });
 
@@ -2840,7 +2868,7 @@
                                     ${linkedDetails
                         .map(
                             (d) => `<tr data-jump-mat-id="${d.id}" style="cursor:pointer;">
-                                                <td><strong>${_esc(d.title)}</strong></td>
+                                                <td><strong>${_esc(d.title)}</strong>${d.source_url ? ` <a href="${_esc(d.source_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" style="margin-left:0.35rem;font-size:0.75rem;color:var(--accent-primary);white-space:nowrap;">${_esc(d.source_link_label || "原文 ↗")}</a>` : ""}</td>
                                                 <td>${_esc(d.content || d.summary || "—")}</td>
                                                 <td class="ss-mat-col-time" title="${_esc(d.created_at || "")}">${_esc(_formatMatTimeShort(d.created_at))}</td>
                                             </tr>`
@@ -2878,7 +2906,7 @@
                 <header class="ss-seed-header">
                     <h2 class="ss-seed-title">${_esc(mat.title)}</h2>
                     <div class="ss-seed-header-actions">
-                        <span class="ss-seed-source">${_esc(_formatMatSourceShort(mat.source_info))}</span>
+                        <span class="ss-seed-source">${_renderMatSourceHtml(mat, false)}</span>
                         ${mat.created_at ? `<span class="ss-seed-time" title="${_esc(mat.created_at)}">写入于 ${_esc(_formatMatTimeShort(mat.created_at))}</span>` : ""}
                         <button type="button" id="ss-btn-toggle-mat-edit" class="btn-text ss-seed-edit-btn">✎ 编辑</button>
                     </div>
@@ -2924,6 +2952,13 @@
         document.getElementById("ss-btn-detail-jump-motif")?.addEventListener("click", () => openMaterialDetail(mat.motif_id));
         container.querySelectorAll("[data-jump-mat-id]").forEach((el) => {
             el.addEventListener("click", () => openMaterialDetail(Number(el.getAttribute("data-jump-mat-id"))));
+        });
+        container.querySelectorAll(".ss-btn-jump-fw-inline").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                const fwId = Number(btn.getAttribute("data-jump-fw-id") || 0);
+                if (fwId > 0) jumpToFrameworkDetail(fwId);
+            });
         });
         const btnExtract = document.getElementById("ss-btn-ai-extract-elems");
         if (btnExtract) {

@@ -5,7 +5,8 @@
  * 1. 全局快捷投喂弹窗（#modal-quick-feed）：粘贴分享口令自动识别「单条视频」或「博主主页」，
  *    支持中文多选分类（好开头[切前15秒] / 好故事 / 好创意 / 好选题 / 仅收藏）、手打标签（带历史快选）、备注与自动拆解开关。
  * 2. 单条灵感库（#inbox-clips-root）：两排筛选（固定类型 + 动态手打标签汇总）、关键词搜索、
- *    本地原视频/15秒切片原地播放、原地多选编辑分类/标签/备注、轮询 AI 拆解结果、已拉片态展示与直达报告、转存细节库、
+ *    独立 AI 引擎/模型选择器（复用 /api/story-studio/engines 并持久化到 localStorage）、
+ *    关键帧拼图缩略图展示、原地多选编辑分类/标签/备注、轮询 AI 拆解结果、已拉片态展示与直达报告、转存细节库、
  *    仅对勾选「好选题」的条目开放目标选题库选择并结合对标账号 AI 改写推入、以及一键关注作者。
  */
 
@@ -44,6 +45,9 @@
         detectTimer: null,
         editingId: "",
         activeJobs: {},
+        enginesMeta: null,
+        selectedEngine: localStorage.getItem("inbox_clips_ai_engine") || "auto",
+        selectedModel: localStorage.getItem("inbox_clips_ai_model") || "",
     };
 
     function _esc(str) {
@@ -269,6 +273,8 @@
                     tags: (document.getElementById("qf-tags-input")?.value || "").trim(),
                     note: (document.getElementById("qf-note-input")?.value || "").trim(),
                     auto_analyze: Boolean(document.getElementById("qf-auto-analyze")?.checked),
+                    engine: state.selectedEngine || "auto",
+                    model: state.selectedEngine === "auto" ? "" : (state.selectedModel || ""),
                 };
             const res = await _api(url, {
                 method: "POST",
@@ -343,16 +349,113 @@
         }
     }
 
+    async function loadEngines(forceRefresh = false) {
+        try {
+            const res = await _api(`/api/story-studio/engines${forceRefresh ? "?refresh=true" : ""}`);
+            state.enginesMeta = res.data || null;
+            const engines = state.enginesMeta?.engines || [];
+            if (state.selectedEngine !== "auto" && !engines.some((x) => x.id === state.selectedEngine)) {
+                state.selectedEngine = "auto";
+                state.selectedModel = "";
+                localStorage.setItem("inbox_clips_ai_engine", "auto");
+                localStorage.setItem("inbox_clips_ai_model", "");
+            } else if (state.selectedEngine !== "auto") {
+                const curEng = engines.find((x) => x.id === state.selectedEngine);
+                const models = curEng?.models || [];
+                if (state.selectedModel && !models.some((m) => m.id === state.selectedModel)) {
+                    state.selectedModel = curEng?.default_model || models[0]?.id || "";
+                    localStorage.setItem("inbox_clips_ai_model", state.selectedModel);
+                }
+            }
+            if (forceRefresh) {
+                _toast("已刷新可用引擎与模型列表", "success");
+                renderInboxView();
+            }
+        } catch (err) {
+            if (forceRefresh) _toast(`刷新模型列表失败：${err.message}`, "error");
+        }
+    }
+
+    function _buildGroupedModelOptionsHtml(models) {
+        if (!models || !models.length) {
+            return `<option value="">默认模型</option>`;
+        }
+        const providers = [];
+        const byProvider = new Map();
+        models.forEach((m) => {
+            const p = String(m?.provider || "").trim() || "默认服务商";
+            if (!byProvider.has(p)) {
+                byProvider.set(p, []);
+                providers.push(p);
+            }
+            byProvider.get(p).push(m);
+        });
+        const hasRealProviders = providers.length > 1 || (providers.length === 1 && providers[0] !== "默认服务商");
+        if (!hasRealProviders) {
+            return models.map((m) => `<option value="${_esc(m.id)}">${_esc(m.label || m.id)}</option>`).join("");
+        }
+        return providers
+            .map((p) => {
+                const list = byProvider.get(p) || [];
+                const visCnt = list.filter((x) => x.supports_images === true).length;
+                const grpLabel = visCnt > 0 ? `${p}（${list.length} 个 · ${visCnt} 识图）` : `${p}（${list.length} 个）`;
+                const opts = list.map((m) => `<option value="${_esc(m.id)}">${_esc(m.label || m.id)}</option>`).join("");
+                return `<optgroup label="${_esc(grpLabel)}">${opts}</optgroup>`;
+            })
+            .join("");
+    }
+
+    function _syncInboxModelSelect() {
+        const modSel = document.getElementById("inbox-ai-model");
+        if (!modSel) return;
+        if (state.selectedEngine === "auto") {
+            modSel.innerHTML = `<option value="">跟随系统默认模型</option>`;
+            modSel.disabled = true;
+            return;
+        }
+        const eng = (state.enginesMeta?.engines || []).find((x) => x.id === state.selectedEngine);
+        const models = eng?.models || [];
+        modSel.disabled = false;
+        modSel.innerHTML = _buildGroupedModelOptionsHtml(models);
+        if (state.selectedModel && models.some((m) => m.id === state.selectedModel)) {
+            modSel.value = state.selectedModel;
+        } else if (eng?.default_model && models.some((m) => m.id === eng.default_model)) {
+            state.selectedModel = eng.default_model;
+            modSel.value = state.selectedModel;
+            localStorage.setItem("inbox_clips_ai_model", state.selectedModel);
+        } else if (models[0]?.id) {
+            state.selectedModel = models[0].id;
+            modSel.value = state.selectedModel;
+            localStorage.setItem("inbox_clips_ai_model", state.selectedModel);
+        }
+    }
+
+    function _renderEngineToolbarHtml() {
+        const engines = state.enginesMeta?.engines || [];
+        const engOptions = `<option value="auto" ${state.selectedEngine === "auto" ? "selected" : ""}>智能自动优选 (优先 agy → 降级 HTTP)</option>` +
+            engines.map((eng) => `<option value="${_esc(eng.id)}" ${state.selectedEngine === eng.id ? "selected" : ""}>${_esc(eng.label)}</option>`).join("");
+        return `
+            <div class="inbox-tag-row" style="align-items:center; gap:0.5rem; flex-wrap:wrap; margin-top:0.45rem;">
+                <span class="inbox-tag-label">拆解/拉片模型：</span>
+                <select id="inbox-ai-engine" class="input-search" style="width:auto; min-width:190px; padding:0.25rem 0.5rem;">${engOptions}</select>
+                <select id="inbox-ai-model" class="input-search" style="width:auto; min-width:190px; max-width:340px; padding:0.25rem 0.5rem;" ${state.selectedEngine === "auto" ? "disabled" : ""}><option value="">跟随系统默认模型</option></select>
+                <button type="button" id="inbox-btn-refresh-engines" class="btn-text" title="刷新可用引擎与模型列表">↻ 刷新模型</button>
+            </div>
+        `;
+    }
+
     async function loadItems() {
         const params = new URLSearchParams();
         if (state.kind && state.kind !== "all") params.set("kind", state.kind);
         if (state.tag) params.set("tag", state.tag);
         if (state.q.trim()) params.set("q", state.q.trim());
         try {
-            const [res] = await Promise.all([
+            const jobs = [
                 _api(`/api/inbox/items${params.toString() ? `?${params.toString()}` : ""}`),
                 loadTopicAccounts(),
-            ]);
+            ];
+            if (!state.enginesMeta) jobs.push(loadEngines(false));
+            const [res] = await Promise.all(jobs);
             const data = res.data || {};
             state.items = data.items || [];
             state.counts = data.counts || { all: 0, hook: 0, story: 0, idea: 0, topic: 0, ai_pick: 0, inbox: 0 };
@@ -640,9 +743,36 @@
                     <span class="inbox-tag-label">手打标签：</span>
                     <div class="inbox-tag-list">${tagPills}</div>
                 </div>
+                ${_renderEngineToolbarHtml()}
             </div>
             <div class="inbox-list">${listHtml}</div>
         `;
+
+        _syncInboxModelSelect();
+        const aiEngSel = document.getElementById("inbox-ai-engine");
+        if (aiEngSel) {
+            aiEngSel.addEventListener("change", () => {
+                state.selectedEngine = aiEngSel.value || "auto";
+                localStorage.setItem("inbox_clips_ai_engine", state.selectedEngine);
+                if (state.selectedEngine === "auto") {
+                    state.selectedModel = "";
+                    localStorage.setItem("inbox_clips_ai_model", "");
+                } else {
+                    const eng = (state.enginesMeta?.engines || []).find((x) => x.id === state.selectedEngine);
+                    state.selectedModel = eng?.default_model || eng?.models?.[0]?.id || "";
+                    localStorage.setItem("inbox_clips_ai_model", state.selectedModel);
+                }
+                _syncInboxModelSelect();
+            });
+        }
+        const aiModSel = document.getElementById("inbox-ai-model");
+        if (aiModSel) {
+            aiModSel.addEventListener("change", () => {
+                state.selectedModel = aiModSel.value || "";
+                localStorage.setItem("inbox_clips_ai_model", state.selectedModel);
+            });
+        }
+        document.getElementById("inbox-btn-refresh-engines")?.addEventListener("click", () => loadEngines(true));
 
         // 绑定工具栏事件
         root.querySelectorAll("[data-inbox-kind]").forEach((btn) => {
@@ -818,10 +948,12 @@
 
     async function startAnalyze(noteId, mode) {
         try {
+            const engine = state.selectedEngine || "auto";
+            const model = engine === "auto" ? "" : (state.selectedModel || "");
             const res = await _api(`/api/inbox/items/${noteId}/analyze`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ mode }),
+                body: JSON.stringify({ mode, engine, model }),
             });
             const jobId = res.job_id;
             state.activeJobs[noteId] = { jobId, step: "已启动后台拆解...", progress: 10, jobKind: "analyze" };
@@ -834,10 +966,12 @@
 
     async function startPushTopic(noteId, accountId) {
         try {
+            const engine = state.selectedEngine || "auto";
+            const model = engine === "auto" ? "" : (state.selectedModel || "");
             const res = await _api(`/api/inbox/items/${noteId}/push-topic`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ account_id: accountId }),
+                body: JSON.stringify({ account_id: accountId, engine, model }),
             });
             const jobId = res.job_id;
             state.activeJobs[noteId] = {
