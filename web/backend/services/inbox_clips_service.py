@@ -766,7 +766,7 @@ def analyze_inbox_clip(
 
         if progress_cb:
             progress_cb("正在抽帧拼图（每秒 1 帧 6 合 1）...", 40)
-        sheets = generate_contact_sheets_ffmpeg(sheet_video, sheet_dir, fps=1, max_sheets=3 if target_mode == "hook" else 8)
+        sheets = generate_contact_sheets_ffmpeg(sheet_video, sheet_dir, fps=1, max_sheets=3 if target_mode == "hook" else None)
         image_paths = [s["abs_path"] for s in (sheets or []) if s.get("abs_path") and os.path.isfile(s["abs_path"])]
         sheet_web_urls = [s["web_url"] for s in (sheets or []) if s.get("web_url")]
 
@@ -801,7 +801,7 @@ def analyze_inbox_clip(
             user_prompt = f"""请仔细看这批关键帧拼图并结合文案，拆解这条视频最值钱的创意与剪辑玩法：
 标题：{title_str}
 作者备注：{user_note_str or '无'}
-逐字稿/文案：{tx_text[:2000]}
+逐字稿/文案：{tx_text[:6000]}
 
 严格返回如下 JSON：
 {{
@@ -823,9 +823,11 @@ def analyze_inbox_clip(
             sys_prompt,
             user_prompt,
             expect_json=True,
-            image_paths=image_paths[:10],
+            image_paths=image_paths,
             model_override=model or None,
+            max_images=None,
             progress_cb=progress_cb,
+            chunk_overflow_images=(target_mode != "hook"),
         )
         parsed = _extract_json_block(raw_resp) if isinstance(raw_resp, str) else {}
         if not isinstance(parsed, dict):
@@ -839,7 +841,7 @@ def analyze_inbox_clip(
             "kind": target_mode,
             "analyzed_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "engine": actual_eng,
-            "contact_sheets": sheet_web_urls[:4],
+            "contact_sheets": sheet_web_urls,
         }
         if fallback_from:
             analysis_obj["fallback_from"] = fallback_from
@@ -860,9 +862,14 @@ def analyze_inbox_clip(
                 "UPDATE blogger_notes SET inbox_analysis_json = ?, inbox_kind = ? WHERE id = ?",
                 (json.dumps(analysis_obj, ensure_ascii=False), target_mode, nid),
             )
-            # 若原视频无逐字稿且好创意拆解顺带提取到了字幕，直接回写 desc 并清除转录排队标记
+            # 若原视频无逐字稿，或重拆后拿到了明显更完整的全片字幕，则回写 desc 并清除转录排队标记
             extracted_subs = str(parsed.get("extracted_subtitles") or "").strip()
-            if (not _is_valid_transcript(note.get("desc"))) and len(extracted_subs) >= 15:
+            cur_desc_clean = str(note.get("desc") or "").strip()
+            should_write_subs = len(extracted_subs) >= 15 and (
+                (not _is_valid_transcript(cur_desc_clean))
+                or (len(extracted_subs) > len(cur_desc_clean) + 20)
+            )
+            if should_write_subs:
                 n_cols = {c[1] for c in conn_w.execute("PRAGMA table_info(blogger_notes);").fetchall()}
                 if "transcribe_requested" in n_cols:
                     conn_w.execute(

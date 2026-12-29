@@ -1275,3 +1275,19 @@
   1. **根治双进程定时器**：将全部 5 个 `start_*_monitor()` 移入 `startup_event()`，[app.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/app.py) 支持 `UVICORN_RELOAD` 环境变量控制，并在 [entrypoint.sh](file:///d:/daima/codex/蒸馏/blogger-distiller-main/entrypoint.sh) 默认置为 `false`（Docker 生产单进程）；在 [recommender.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/recommender.py) 增加 `source_info` 去重检查与 `x_tweets.status = 'processing'` 原子占位（异常自动回滚 `'new'`）。
   2. **收紧长青母题门槛与增加垂直领域标签**：自动模式下 `knowledge` 赛道 X 推文锁定 `detail_only`，其余 X 推文爆款门槛提高至 `bookmarks>=300` 或 `likes>=1500`；在 [story_ai.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/story_ai.py)、[prompt_store.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/prompt_store.py)、[story_studio.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/story_studio.py) 与 [story_studio.js](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/modules/story_studio.js) 落地长青 3 条硬标准与 `applicable_niches`（留空=通用，有值=在 `🌲 长青` 旁显示 `🎯 <领域>` 标签）。
   3. **清理 8899 存量**：删除 7 对重复双胞胎母题（含子细节）及 12 条不合格 AI 技巧伪母题（保留并解绑其子细节为独立 `detail`），仅保留 8 条高质量母题。
+
+
+---
+
+## Bug: 「好创意 (`idea`)」模式三处硬截断导致超过 48 秒的视频后半段丢失
+
+* **发生时间**：2026-12-29
+* **问题现象**：单条灵感库中 79 秒的视频在「好创意」拆解后，字幕与分析在中间截断，且卡片底部只显示前 4 张关键帧拼图。
+* **主要根源**：
+  1. [inbox_clips_service.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/inbox_clips_service.py) 对 `idea` 模式传入了 `max_sheets=8`（每张 6 秒，最多 48 秒）；
+  2. 调用 LLM 时硬截断 `image_paths[:10]`（最多 60 秒）且未接入超 10 张拼图分批识图；
+  3. 结果对象写死了 `"contact_sheets": sheet_web_urls[:4]`，且已有半截旧字幕时不会在重拆后自动升级为更完整的全片字幕。
+* **解决方案**：
+  1. 在 [story_ai.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/story_ai.py) 新增 `_run_openai_with_optional_chunking()` 并为 `run_llm_with_agy_fallback()` 增加 `chunk_overflow_images` 开关，支持 OpenAI 直连与 AGY 降级场景在超过 10 张拼图时自动分批扫完全片再汇总；
+  2. 在 [inbox_clips_service.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/inbox_clips_service.py) 对 `idea` 模式改为 `max_sheets=None`、`image_paths=image_paths`、`max_images=None`、`chunk_overflow_images=True`、`tx_text[:6000]`、保留全部 `sheet_web_urls`，并在重拆返回更完整字幕（比旧值长 20 字以上）时覆盖升级 `desc`；
+  3. 在 [inbox_clips.js](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/modules/inbox_clips.js) 将关键帧拼图改为单行横向滚动展示并标注总张数（[index.html](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/index.html) 更新为 `?v=20261229_1`）。

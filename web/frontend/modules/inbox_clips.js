@@ -506,7 +506,7 @@
             const formulas = Array.isArray(a.reusable_formulas) ? a.reusable_formulas : [];
             const sheets = Array.isArray(a.contact_sheets) ? a.contact_sheets : [];
             const sheetsHtml = sheets.length
-                ? `<div class="inbox-analysis-row" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">${sheets.map((u) => `<a href="${_esc(u)}" target="_blank" rel="noopener noreferrer" title="点击查看大图"><img src="${_esc(u)}" alt="关键帧拼图" style="height:64px;border-radius:4px;border:1px solid var(--border-color);object-fit:cover;"></a>`).join("")}</div>`
+                ? `<div class="inbox-analysis-row" style="margin-top:6px;"><div style="font-size:0.76rem;color:var(--ink-tertiary);margin-bottom:4px;">关键帧拼图（共 ${sheets.length} 张，横向滚动 · 点击查看大图）</div><div style="display:flex;gap:6px;overflow-x:auto;padding-bottom:4px;">${sheets.map((u, idx) => `<a href="${_esc(u)}" target="_blank" rel="noopener noreferrer" title="第 ${idx + 1} 张，点击查看大图" style="flex-shrink:0;"><img src="${_esc(u)}" alt="关键帧拼图 ${idx + 1}" style="height:64px;border-radius:4px;border:1px solid var(--border-color);object-fit:cover;display:block;"></a>`).join("")}</div></div>`
                 : "";
             blocks.push(`
                 <div class="inbox-analysis-box is-hook">
@@ -528,7 +528,7 @@
             const angles = Array.isArray(a.adapt_angles) ? a.adapt_angles : [];
             const sheets = Array.isArray(a.contact_sheets) ? a.contact_sheets : [];
             const sheetsHtml = sheets.length
-                ? `<div class="inbox-analysis-row" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">${sheets.map((u) => `<a href="${_esc(u)}" target="_blank" rel="noopener noreferrer" title="点击查看大图"><img src="${_esc(u)}" alt="关键帧拼图" style="height:64px;border-radius:4px;border:1px solid var(--border-color);object-fit:cover;"></a>`).join("")}</div>`
+                ? `<div class="inbox-analysis-row" style="margin-top:6px;"><div style="font-size:0.76rem;color:var(--ink-tertiary);margin-bottom:4px;">关键帧拼图（共 ${sheets.length} 张，横向滚动 · 点击查看大图）</div><div style="display:flex;gap:6px;overflow-x:auto;padding-bottom:4px;">${sheets.map((u, idx) => `<a href="${_esc(u)}" target="_blank" rel="noopener noreferrer" title="第 ${idx + 1} 张，点击查看大图" style="flex-shrink:0;"><img src="${_esc(u)}" alt="关键帧拼图 ${idx + 1}" style="height:64px;border-radius:4px;border:1px solid var(--border-color);object-fit:cover;display:block;"></a>`).join("")}</div></div>`
                 : "";
             blocks.push(`
                 <div class="inbox-analysis-box is-idea">

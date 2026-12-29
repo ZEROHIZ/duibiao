@@ -622,6 +622,57 @@ def _run_llm(
     )
 
 
+def _run_openai_with_optional_chunking(
+    cfg: dict,
+    system_prompt: str,
+    user_prompt: str,
+    image_paths: Optional[List[str]] = None,
+    expect_json: bool = True,
+    model_override: Optional[str] = None,
+    progress_cb: Optional[Callable[[str, int], None]] = None,
+) -> str:
+    """调用 OpenAI 兼容接口；当拼图超过 MAX_IMAGES_PER_CALL (10张) 时自动分批看完全片再汇总。"""
+    valid_imgs = [p for p in (image_paths or []) if p and os.path.isfile(p)]
+    if len(valid_imgs) <= MAX_IMAGES_PER_CALL:
+        return _call_openai(
+            cfg,
+            system_prompt,
+            user_prompt,
+            image_paths=valid_imgs,
+            expect_json=expect_json,
+            model_override=model_override,
+        )
+
+    batches = [valid_imgs[i : i + MAX_IMAGES_PER_CALL] for i in range(0, len(valid_imgs), MAX_IMAGES_PER_CALL)]
+    total_b = len(batches)
+    batch_summaries: List[str] = []
+    for b_idx, batch in enumerate(batches, 1):
+        if progress_cb:
+            pct = 50 + int((b_idx - 1) / max(1, total_b) * 28)
+            progress_cb(f"正在分批识图第 {b_idx}/{total_b} 批（共 {len(valid_imgs)} 张拼图，覆盖全片）...", pct)
+        summary = _summarize_image_batch(
+            batch, b_idx, total_b, "", "openai", cfg, model_override=model_override
+        )
+        batch_summaries.append(f"【第 {b_idx}/{total_b} 批画面与字幕扫描】\n{summary.strip()}")
+
+    visual_notes = "\n\n".join(batch_summaries)
+    augmented_user_prompt = (
+        f"{user_prompt}\n\n"
+        f"【全片分批关键帧扫描汇总（共 {len(valid_imgs)} 张拼图，完整覆盖全片，请务必结合全部批次画面与字幕汇总，不要遗漏后半段）】\n"
+        f"{visual_notes}"
+    )
+    if progress_cb:
+        progress_cb("全片分批识图完成，正在汇总输出拆解结果...", 82)
+    return _call_openai(
+        cfg,
+        system_prompt,
+        augmented_user_prompt,
+        image_paths=None,
+        expect_json=expect_json,
+        model_override=model_override,
+    )
+
+
 def run_llm_with_agy_fallback(
     engine: str,
     cfg: dict,
@@ -634,19 +685,31 @@ def run_llm_with_agy_fallback(
     allow_agy_http_fallback: bool = True,
     progress_cb: Optional[Callable[[str, int], None]] = None,
     log_cb: Optional[Callable[[str], None]] = None,
+    chunk_overflow_images: bool = False,
 ) -> Tuple[str, Dict[str, str]]:
-    """调用 LLM；当 engine='agy' 因登录/代理异常失败且已配置 HTTP 第三方 API Key 时，自动降级至 OpenAI 兼容接口。"""
+    """调用 LLM；支持 >10 张拼图自动分批看完全片，且 engine='agy' 登录/代理异常时自动降级至 OpenAI 兼容接口。"""
     try:
-        raw_resp = _run_llm(
-            engine,
-            cfg,
-            system_prompt,
-            user_prompt,
-            image_paths=image_paths,
-            expect_json=expect_json,
-            model_override=model_override,
-            max_images=max_images,
-        )
+        if engine == "openai" and chunk_overflow_images:
+            raw_resp = _run_openai_with_optional_chunking(
+                cfg,
+                system_prompt,
+                user_prompt,
+                image_paths=image_paths,
+                expect_json=expect_json,
+                model_override=model_override,
+                progress_cb=progress_cb,
+            )
+        else:
+            raw_resp = _run_llm(
+                engine,
+                cfg,
+                system_prompt,
+                user_prompt,
+                image_paths=image_paths,
+                expect_json=expect_json,
+                model_override=model_override,
+                max_images=max_images,
+            )
         return raw_resp, {
             "engine": engine,
             "model": (model_override or ""),
@@ -661,15 +724,26 @@ def run_llm_with_agy_fallback(
                 if log_cb:
                     log_cb(f"⚠️ AGY 登录/代理异常（{reason}），自动降级至 HTTP 第三方 API (model={fb_model})...")
                 if progress_cb:
-                    progress_cb(f"⚠️ AGY 登录/代理异常，自动降级至 HTTP 第三方 API ({fb_model})...", 72)
-                raw_resp = _call_openai(
-                    cfg,
-                    system_prompt,
-                    user_prompt,
-                    image_paths=image_paths,
-                    expect_json=expect_json,
-                    model_override=fb_model,
-                )
+                    progress_cb(f"⚠️ AGY 登录/代理异常，自动降级至 HTTP 第三方 API ({fb_model})...", 50)
+                if chunk_overflow_images:
+                    raw_resp = _run_openai_with_optional_chunking(
+                        cfg,
+                        system_prompt,
+                        user_prompt,
+                        image_paths=image_paths,
+                        expect_json=expect_json,
+                        model_override=fb_model,
+                        progress_cb=progress_cb,
+                    )
+                else:
+                    raw_resp = _call_openai(
+                        cfg,
+                        system_prompt,
+                        user_prompt,
+                        image_paths=image_paths,
+                        expect_json=expect_json,
+                        model_override=fb_model,
+                    )
                 return raw_resp, {
                     "engine": "openai",
                     "model": fb_model,
