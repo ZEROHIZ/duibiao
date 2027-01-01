@@ -132,7 +132,7 @@ def get_binding_options():
         bloggers = [
             dict(r)
             for r in conn.execute(
-                "SELECT id, name, COALESCE(category, '') AS category FROM bloggers ORDER BY id ASC"
+                "SELECT id, name, COALESCE(category, '') AS category FROM bloggers WHERE COALESCE(LOWER(platform), '') != 'inbox' ORDER BY id ASC"
             ).fetchall()
         ]
         x_lists = [

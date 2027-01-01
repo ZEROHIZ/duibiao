@@ -97,13 +97,24 @@ def load_bloggers_from_db():
     try:
         conn = sqlite3.connect(db_path)
         conn.row_factory = sqlite3.Row
-        rows = conn.execute("SELECT name, home_url, platform FROM bloggers").fetchall()
+        rows = conn.execute(
+            """
+            SELECT name, home_url, platform
+            FROM bloggers
+            WHERE COALESCE(LOWER(platform), '') != 'inbox'
+              AND COALESCE(home_url, '') NOT LIKE 'inbox://%'
+            """
+        ).fetchall()
         conn.close()
         bloggers = []
         for r in rows:
             name = r["name"]
             url = r["home_url"]
             platform = r["platform"] if "platform" in r.keys() else "douyin"
+            plat_norm = (platform or "douyin").strip().lower()
+            url_norm = (url or "").strip().lower()
+            if plat_norm == "inbox" or url_norm.startswith("inbox://"):
+                continue
             if name and "示例" not in name:
                 bloggers.append({"name": name, "url": url, "platform": platform or "douyin"})
         return bloggers
@@ -229,6 +240,9 @@ def process_single_blogger(blogger, max_videos, whisper_url, url=None, platform=
     """串联执行单个博主的全部处理流程"""
 
     platform = platform or "douyin"
+    if str(platform).strip().lower() == "inbox" or str(url or "").strip().lower().startswith("inbox://"):
+        print(f"[Pipeline] 跳过虚拟收件箱账号【{blogger}】（不参与定时爬虫采集）。")
+        return True
     print(f"\n##################################################")
     print(f" 正在启动博主【{blogger}】的流水线任务 ({platform})")
     if url:

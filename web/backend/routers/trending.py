@@ -567,7 +567,7 @@ def get_trending_endpoint(
         my_categories = [
             r[0]
             for r in cur.execute(
-                "SELECT DISTINCT category FROM bloggers WHERE category IS NOT NULL AND category != '' AND category != '待诊断';"
+                "SELECT DISTINCT category FROM bloggers WHERE category IS NOT NULL AND category != '' AND category != '待诊断' AND COALESCE(LOWER(platform), '') != 'inbox';"
             ).fetchall()
         ]
 

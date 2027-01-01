@@ -1291,3 +1291,15 @@
   1. 在 [story_ai.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/story_ai.py) 新增 `_run_openai_with_optional_chunking()` 并为 `run_llm_with_agy_fallback()` 增加 `chunk_overflow_images` 开关，支持 OpenAI 直连与 AGY 降级场景在超过 10 张拼图时自动分批扫完全片再汇总；
   2. 在 [inbox_clips_service.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/services/inbox_clips_service.py) 对 `idea` 模式改为 `max_sheets=None`、`image_paths=image_paths`、`max_images=None`、`chunk_overflow_images=True`、`tx_text[:6000]`、保留全部 `sheet_web_urls`，并在重拆返回更完整字幕（比旧值长 20 字以上）时覆盖升级 `desc`；
   3. 在 [inbox_clips.js](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/modules/inbox_clips.js) 将关键帧拼图改为单行横向滚动展示并标注总张数（[index.html](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/frontend/index.html) 更新为 `?v=20261229_1`）。
+
+
+---
+
+## Bug: 定时爬虫流水线误抓虚拟账号「单条灵感收件箱」，报错找不到 `inbox_crawler.py`
+
+* **发生时间**：2027-01-01
+* **问题现象**：每日定时抓取日志输出 `开始执行阶段: 1. inbox 数据爬取 [浏览器方式] (单条灵感收件箱)` 并报错 `can't open file '/app/scripts/pachopngjiaoben/inbox_crawler.py': [Errno 2] No such file or directory`，退出码 `2`。
+* **主要根源**：`bloggers` 表中为复用 `blogger_notes` 存在 `platform='inbox'`、`home_url='inbox://local'` 的隐藏虚拟账号；[pipeline.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/pachopngjiaoben/pipeline.py) 的 `load_bloggers_from_db()` 未排除该记录，导致按 `f"{platform}_crawler.py"` 拼出不存在的 `inbox_crawler.py`。同时 [biji_browser.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/biji_browser.py)、[recommendations.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/recommendations.py)、[explore.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/explore.py)、[trending.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/trending.py) 也漏了 `platform != 'inbox'` 过滤。
+* **解决方案**：
+  1. 在 [pipeline.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/pachopngjiaoben/pipeline.py) 的 `load_bloggers_from_db()` 中过滤 `COALESCE(LOWER(platform), '') != 'inbox'` 与 `COALESCE(home_url, '') NOT LIKE 'inbox://%'`，并在 `process_single_blogger()` 入口增加防御跳过；
+  2. 在 [biji_browser.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/scripts/biji_browser.py)、[recommendations.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/recommendations.py)、[explore.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/explore.py)、[trending.py](file:///d:/daima/codex/蒸馏/blogger-distiller-main/web/backend/routers/trending.py) 同步补齐 `COALESCE(LOWER(platform), '') != 'inbox'` 过滤。

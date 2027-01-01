@@ -72,7 +72,7 @@ def get_niches_exploration():
             conn = sqlite3.connect(db_path, timeout=10.0)
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                "SELECT DISTINCT category FROM bloggers WHERE category != '' AND category IS NOT NULL AND category != '待诊断';"
+                "SELECT DISTINCT category FROM bloggers WHERE category != '' AND category IS NOT NULL AND category != '待诊断' AND COALESCE(LOWER(platform), '') != 'inbox';"
             ).fetchall()
             covered_categories = [r["category"] for r in rows]
             conn.close()
@@ -112,7 +112,7 @@ def refresh_niches_exploration():
                 """
                 SELECT category, COUNT(*) as cnt
                 FROM bloggers
-                WHERE category != '' AND category IS NOT NULL AND category != '待诊断'
+                WHERE category != '' AND category IS NOT NULL AND category != '待诊断' AND COALESCE(LOWER(platform), '') != 'inbox'
                 GROUP BY category
                 ORDER BY cnt DESC;
                 """

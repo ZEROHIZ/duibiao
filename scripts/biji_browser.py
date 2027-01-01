@@ -433,7 +433,7 @@ class BijiBrowserEngine:
             SELECT DISTINCT b.id, b.name, b.home_url, b.biji_url, b.biji_follow_id, b.biji_topic_alias
             FROM bloggers b
             JOIN blogger_notes n ON n.blogger_id = b.id
-            WHERE n.type = 'video' AND (
+            WHERE COALESCE(LOWER(b.platform), '') != 'inbox' AND n.type = 'video' AND (
                 n.desc LIKE 'http://%' OR 
                 n.desc LIKE 'https://%' OR 
                 n.desc LIKE '[转录失败%'
@@ -445,6 +445,7 @@ class BijiBrowserEngine:
             rows = cursor.execute("""
                 SELECT id, name, home_url, biji_url, biji_follow_id, biji_topic_alias
                 FROM bloggers
+                WHERE COALESCE(LOWER(platform), '') != 'inbox'
             """).fetchall()
 
         conn.close()
